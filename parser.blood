@@ -1,0 +1,356 @@
+namespace blean
+
+priv fn letter(c: u8) -> bool {
+    (c >= 'a' && c <= 'z') || (c >= 'A' && c <= 'Z') || c == '_'
+}
+
+priv fn digit(c: u8) -> bool { c >= '0' && c <= '9' }
+
+priv fn word(c: u8) -> bool {
+    letter(c) || digit(c) || c == 39 || c >= 128
+}
+
+priv fn symbol(text: str, pos: u64) -> u64 {
+    let c = text.byte(pos)
+    if pos + 1 < text.len() {
+        let d = text.byte(pos + 1)
+        if (c == ':' && d == '=') || ((c == '=' || c == '-') && d == '>') {
+            return 2
+        }
+    }
+    if c == 226 && pos + 2 < text.len() {
+        let part = text[pos..pos + 3]
+        if part == "→" || part == "∀" || part == "⇒" { return 3 }
+    }
+    if word(c) { 0 } else { 1 }
+}
+
+priv struct Parser {
+    source: str,
+    start: u64 = 0,
+    end: u64 = 0,
+    line: u64 = 1,
+    unterminated: bool = false,
+    scope: Vec<str> = [],
+    globals: Map<str, u32> = Map.new(),
+    ids: Map<Term, u32> = Map.new(),
+    data: Module = Module {},
+}
+
+// One token of lookahead. The current token borrows the source, including
+// identifiers wider than the inline string capacity.
+priv fn Parser.peek(p: Parser) -> view str { p.source[p.start..p.end] }
+
+priv fn Parser.advance(mut p: Parser) {
+    let i = p.end
+    let comments: u64 = 0
+    let n = p.source.len()
+    while i < n {
+        let c = p.source.byte(i)
+        let d: u8 = if i + 1 < n { p.source.byte(i + 1) } else { 0 }
+        if c == '\n' { p.line += 1 }
+        if c == '/' && d == '-' {
+            comments += 1
+            i += 2
+        } else if comments > 0 {
+            if c == '-' && d == '/' {
+                comments -= 1
+                i += 2
+            } else {
+                i += 1
+            }
+        } else if c == '-' && d == '-' {
+            while i < n && p.source.byte(i) != '\n' { i += 1 }
+        } else if c == ' ' || c == '\n' || c == '\t' || c == '\r' {
+            i += 1
+        } else {
+            break
+        }
+    }
+    p.start = i
+    if i < n {
+        let width = symbol(p.source, i)
+        if width == 0 {
+            i += 1
+            while i < n && symbol(p.source, i) == 0 { i += 1 }
+        } else {
+            i += width
+        }
+    }
+    p.end = i
+    p.unterminated = comments > 0
+}
+
+priv fn Parser.error(p: Parser, why: str) -> Problem {
+    Problem { message: "line ${p.line}: $why at '${p.peek()}'" }
+}
+priv fn Parser.eat(mut p: Parser, text: str) -> bool {
+    if p.peek() != text { return false }
+    p.advance()
+    true
+}
+priv fn Parser.expect(mut p: Parser, text: str) fails { Problem } {
+    if !p.eat(text) { fail p.error("expected '$text'") }
+}
+
+priv fn identifier(s: str) -> bool {
+    if s.is_empty() || (!letter(s.byte(0)) && s.byte(0) < 128) { return false }
+    match s {
+        "def" | "theorem" | "axiom" | "opaque" | "fun" | "forall" | "∀" |
+        "let" | "→" | "⇒" | "by" | "Prop" | "Type" | "Sort" | "prelude" |
+        "import" | "unsafe" | "partial" | "sorry" | "admit" => false,
+        _ => true,
+    }
+}
+
+priv fn Parser.name(mut p: Parser) -> str fails { Problem } {
+    if !identifier(p.peek()) { fail p.error("expected identifier") }
+    let s = p.peek().to_owned()
+    p.advance()
+    s
+}
+
+priv fn Parser.add(mut p: Parser, node: Term) -> u32 fails { Problem } {
+    if p.ids.lookup(node) is .Some(id) { return id }
+    if p.data.terms.len() >= std.u32.MAX.to_u64() { fail limit("expression") }
+    let id = p.data.terms.len().to_u32()
+    let loose = loose_count(p.data, node)
+    p.data.loose.push(loose)
+    p.data.terms.push(node)
+    p.ids.insert(node, id)
+    id
+}
+
+priv fn Parser.resolve(mut p: Parser) -> u32 fails { Problem } {
+    let name = p.peek().to_owned()
+    if name == "_" { fail p.error("placeholders are unsupported") }
+    for i in 0..p.scope.len() {
+        if p.scope[p.scope.len() - 1 - i] == name {
+            p.advance()
+            return p.add(.Var(i.to_u32()))?
+        }
+    }
+    if p.globals.lookup(name) is .Some(id) {
+        p.advance()
+        return p.add(.Const(id))?
+    }
+    fail p.error("unknown identifier")
+}
+
+priv fn atom_start(s: str) -> bool {
+    identifier(s) || s == "(" || s == "Prop" || s == "Type" || s == "Sort"
+}
+
+priv fn Parser.atom(mut p: Parser, depth: u64) -> u32 fails { Problem } {
+    if p.eat("(") {
+        let id = p.expr(depth + 1)?
+        p.expect(")")?
+        return id
+    }
+    if p.eat("Prop") { return p.add(.Sort(0))? }
+    let is_type = p.eat("Type")
+    if is_type || p.eat("Sort") {
+        let n: u64 = 0
+        if !p.peek().is_empty() && digit(p.peek().byte(0)) {
+            n = std.num.parse_u64(p.peek()) ?? 65536
+            if n > 65534 { fail limit("universe") }
+            p.advance()
+        } else if !is_type {
+            fail p.error("expected a numeric universe")
+        }
+        if is_type { n += 1 }
+        return p.add(.Sort(n.to_u32()))?
+    }
+    if !identifier(p.peek()) { fail p.error("expected term") }
+    p.resolve()?
+}
+
+priv fn Parser.pop(mut p: Parser) fails { Problem } {
+    if p.scope.is_empty() { fail p.error("unbalanced scope") }
+    let _ = p.scope.pop() ?? ""
+}
+
+// In (x y : T), both occurrences of T see the outer scope. In the
+// nested Pi representation, the second T lives under one more binder.
+priv fn Parser.lift(mut p: Parser, id: u32, by: u32, cutoff: u32, depth: u64) -> u32 fails { Problem } {
+    if by == 0 || p.data.loose[id.to_u64()] <= cutoff { return id }
+    if depth > 256 { fail limit("binder type depth") }
+    let node = p.data.terms[id.to_u64()]
+    match node {
+        .Var(i) => p.add(.Var(i + by))?,
+        .Sort(_) | .Const(_) => id,
+        .App(f, a) => {
+            let fn_id = p.lift(f, by, cutoff, depth + 1)?
+            let arg = p.lift(a, by, cutoff, depth + 1)?
+            p.add(.App(fn_id, arg))?
+        },
+        .Lam(ty, b) | .Pi(ty, b) => {
+            let dom = p.lift(ty, by, cutoff, depth + 1)?
+            let body = p.lift(b, by, cutoff + 1, depth + 1)?
+            if node is .Pi(_, _) { p.add(.Pi(dom, body))? }
+            else { p.add(.Lam(dom, body))? }
+        },
+        .Let(ty, v, b) => {
+            let dom = p.lift(ty, by, cutoff, depth + 1)?
+            let val = p.lift(v, by, cutoff, depth + 1)?
+            let body = p.lift(b, by, cutoff + 1, depth + 1)?
+            p.add(.Let(dom, val, body))?
+        },
+    }
+}
+
+priv fn Parser.domains(mut p: Parser, depth: u64) -> Vec<u32> fails { Problem } {
+    let domains: Vec<u32> = []
+    while p.eat("(") {
+        let first = p.name()?
+        let rest: Vec<str> = []
+        while identifier(p.peek()) { rest.push(p.name()?) }
+        if p.scope.len() + 1 + rest.len() > 512 { fail limit("binder depth") }
+        p.expect(":")?
+        let ty = p.expr(depth + 1)?
+        p.expect(")")?
+        let start = p.scope.len()
+        domains.push(ty)
+        p.scope.push(move first)
+        for name in move rest {
+            let offset = (p.scope.len() - start).to_u32()
+            domains.push(p.lift(ty, offset, 0, 0)?)
+            p.scope.push(move name)
+        }
+    }
+    domains
+}
+
+priv fn Parser.close(mut p: Parser, types: Vec<u32>, term: u32, lambda: bool) -> u32 fails { Problem } {
+    let body = term
+    for i in 0..types.len() {
+        let ty = types[types.len() - 1 - i]
+        body = p.add(if lambda { Term.Lam(ty, body) } else { Term.Pi(ty, body) })?
+    }
+    body
+}
+
+priv fn Parser.expr(mut p: Parser, depth: u64) -> u32 fails { Problem } {
+    if depth > 192 { fail limit("syntax depth") }
+    let lambda = p.eat("fun")
+    if lambda || p.eat("∀") || p.eat("forall") {
+        let domains = p.domains(depth)?
+        if domains.is_empty() {
+            let name = p.name()?
+            p.expect(":")?
+            let ty = p.expr(depth + 1)?
+            domains.push(ty)
+            p.scope.push(move name)
+        }
+        if lambda {
+            if !p.eat("⇒") { p.expect("=>")? }
+        } else {
+            p.expect(",")?
+        }
+        let body = p.expr(depth + 1)?
+        for _ in 0..domains.len() { p.pop()? }
+        return p.close(domains, body, lambda)?
+    }
+    if p.eat("let") {
+        let name = p.name()?
+        p.expect(":")?
+        let ty = p.expr(depth + 1)?
+        p.expect(":=")?
+        let val = p.expr(depth + 1)?
+        p.expect(";")?
+        p.scope.push(move name)
+        let body = p.expr(depth + 1)?
+        p.pop()?
+        return p.add(.Let(ty, val, body))?
+    }
+    if p.eat("by") { p.expect("exact")?; return p.expr(depth + 1)? }
+    let lhs = p.atom(depth)?
+    while atom_start(p.peek()) {
+        let arg = p.atom(depth)?
+        lhs = p.add(.App(lhs, arg))?
+    }
+    if p.eat("→") || p.eat("->") {
+        p.scope.push("")
+        let rhs = p.expr(depth + 1)?
+        p.pop()?
+        return p.add(.Pi(lhs, rhs))?
+    }
+    lhs
+}
+
+// An intro consumes one visible Pi from the expected type. Renaming
+// the binder changes only the context used to resolve the proof text.
+priv fn Parser.value(mut p: Parser, expected: u32) -> u32 fails { Problem } {
+    if !p.eat("by") { return p.expr(0)? }
+    let domains: Vec<u32> = []
+    let goal = expected
+    while p.eat("intro") {
+        let before = domains.len()
+        while identifier(p.peek()) && p.peek() != "exact" && p.peek() != "intro" {
+            let .Pi(ty, body) = p.data.terms[goal.to_u64()] else {
+                fail p.error("intro requires a function type")
+            }
+            let name = p.name()?
+            p.scope.push(move name)
+            domains.push(ty)
+            goal = body
+        }
+        if domains.len() == before { fail p.error("expected a name after intro") }
+        let _ = p.eat(";")
+    }
+    p.expect("exact")?
+    let proof = p.expr(0)?
+    p.close(domains, proof, true)?
+}
+
+priv fn Parser.declaration(mut p: Parser) fails { Problem } {
+    let kind = match p.peek() {
+        "def" => Kind.Def,
+        "theorem" => Kind.Theorem,
+        "opaque" => Kind.Opaque,
+        "axiom" => Kind.Axiom,
+        _ => { fail p.error("expected def, axiom, opaque or theorem") },
+    }
+    p.advance()
+    let name = p.name()?
+    if name == "_" || p.globals.contains(name) { fail p.error("invalid or duplicate name '$name'") }
+    let domains = p.domains(0)?
+    p.expect(":")?
+    let result = p.expr(0)?
+    let type_id = p.close(domains, result, false)?
+    let body: u32 = 0
+    if kind != .Axiom {
+        p.expect(":=")?
+        let value = p.value(result)?
+        body = p.close(domains, value, true)?
+    }
+    p.scope.clear()
+    let id = p.data.decls.len()
+    if id >= std.u32.MAX.to_u64() { fail limit("declaration") }
+    p.globals.insert(name.clone(), id.to_u32())
+    p.data.decls.push(Declaration { name, kind, type_id, body, end: p.data.terms.len() })
+}
+
+priv fn parse_source(move source: str) -> Module fails { Problem } {
+    let p = Parser { source }
+    p.advance()
+    let _ = p.eat("prelude")
+    while !p.peek().is_empty() { p.declaration()? }
+    if p.unterminated { fail p.error("unclosed comment") }
+    if p.data.decls.is_empty() { fail p.error("expected at least one declaration") }
+    p.data
+}
+
+test "alpha-equivalent syntax shares term ids" {
+    let m = parse_source("def a (P : Prop) : Prop := P\ndef b (Q : Prop) : Prop := Q")?
+    assert m.decls[0].body == m.decls[1].body
+    assert m.terms.len() == 4
+}
+
+test "scopes include anonymous arrows and let binders" {
+    let m = parse_source("prelude /- /- nested -/ -/ axiom a (P : Prop) : P→P")?
+    assert m.terms.contains(.Var(1))
+    assert (try parse_source("def f : Type := f")).is_err()
+    assert (try parse_source("axiom A : Prop axiom A : Prop")).is_err()
+    assert (try parse_source("def bad : Prop := sorry")).is_err()
+}

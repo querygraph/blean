@@ -1,0 +1,319 @@
+namespace blean
+
+// Normalization by evaluation. A closure stores its domain value, body
+// term and environment. Inferred Pi types compute the type of the body
+// in an extended environment instead of reifying a new syntax tree.
+@derive(Copy, Eq, Hash)
+priv enum Value {
+    Sort(u32),
+    Local(u32),
+    Global(u32),
+    App(u32, u32),
+    Lambda(u32, u32, u32),
+    Pi(u32, u32, u32, bool),
+}
+
+@derive(Copy, Eq, Hash)
+priv struct Binding {
+    parent: u32,
+    value: u32,
+    type_id: u32,
+}
+
+// Environment 0 is empty. Nonempty environments use one-based handles.
+// An open term's cache key includes its entire lexical environment.
+priv struct Machine {
+    values: Vec<Value> = [],
+    ids: Map<Value, u32> = Map.new(),
+    envs: Vec<Binding> = [],
+    env_ids: Map<Binding, u32> = Map.new(),
+    evals: Map<u64, u32> = Map.new(),
+    types: Map<u64, u32> = Map.new(),
+    steps: u64 = 0,
+}
+
+priv fn Machine.tick(mut k: Machine, depth: u64) fails { Problem } {
+    if depth > 512 { fail limit("evaluation depth") }
+    if k.steps >= 2000000 { fail limit("declaration work") }
+    k.steps += 1
+}
+
+priv fn Machine.push(mut k: Machine, v: Value) -> u32 fails { Problem } {
+    if k.values.len() >= std.u32.MAX.to_u64() { fail limit("value arena") }
+    let id = k.values.len().to_u32()
+    k.values.push(v)
+    id
+}
+
+priv fn Machine.intern(mut k: Machine, v: Value) -> u32 fails { Problem } {
+    if k.ids.lookup(v) is .Some(id) { return id }
+    let id = k.push(v)?
+    k.ids.insert(v, id)
+    id
+}
+
+priv fn Machine.local(mut k: Machine, ty: u32) -> u32 fails { Problem } {
+    // The arena slot itself is the fresh identity. Interning a local
+    // by type would identify distinct hypotheses of the same type.
+    k.push(.Local(ty))?
+}
+
+priv fn Machine.bind(mut k: Machine, env: u32, arg: u32, ty: u32) -> u32 fails { Problem } {
+    let b = Binding { parent: env, value: arg, type_id: ty }
+    if k.env_ids.lookup(b) is .Some(id) { return id }
+    if k.envs.len() >= std.u32.MAX.to_u64() { fail limit("environment") }
+    k.envs.push(b)
+    let id = k.envs.len().to_u32()
+    k.env_ids.insert(b, id)
+    id
+}
+
+priv fn Machine.lookup(k: Machine, env: u32, index: u32) -> Binding fails { Problem } {
+    let current = env
+    for i in 0..=index.to_u64() {
+        if current == 0 { fail Problem { message: "unbound variable" } }
+        let b = k.envs[current.to_u64() - 1]
+        if i == index.to_u64() { return b }
+        current = b.parent
+    }
+    fail Problem { message: "unbound variable" }
+}
+
+priv fn key(term: u32, env: u32) -> u64 {
+    (env.to_u64() << 32) | term.to_u64()
+}
+
+priv fn Machine.apply(mut k: Machine, m: Module, f: u32, arg: u32, depth: u64) -> u32 fails { Problem } {
+    if k.values[f.to_u64()] is .Lambda(domain, body, env) {
+        let extended = k.bind(env, arg, domain)?
+        return k.eval(m, body, extended, depth + 1)?
+    }
+    k.intern(.App(f, arg))?
+}
+
+priv fn Machine.eval(mut k: Machine, m: Module, term: u32, context: u32, depth: u64) -> u32 fails { Problem } {
+    k.tick(depth)?
+    let env: u32 = if m.loose[term.to_u64()] == 0 { 0 } else { context }
+    let cache_key = key(term, env)
+    let node = m.terms[term.to_u64()]
+    if k.evals.lookup(cache_key) is .Some(hit) { return hit }
+    let result = match node {
+        .Sort(n) => k.intern(.Sort(n))?,
+        .Var(i) => { return k.lookup(env, i)?.value },
+        .Const(i) => {
+            let d = m.decls[i.to_u64()]
+            if d.kind == .Def { k.eval(m, d.body, 0, depth + 1)? }
+            else { k.intern(.Global(i))? }
+        },
+        .App(f, a) => {
+            let fun_id = k.eval(m, f, env, depth + 1)?
+            let arg = k.eval(m, a, env, depth + 1)?
+            k.apply(m, fun_id, arg, depth + 1)?
+        },
+        .Lam(dom, body) => {
+            let ty = k.eval(m, dom, env, depth + 1)?
+            k.intern(.Lambda(ty, body, env))?
+        },
+        .Pi(dom, body) => {
+            let ty = k.eval(m, dom, env, depth + 1)?
+            k.intern(.Pi(ty, body, env, false))?
+        },
+        .Let(dom, val, body) => {
+            let ty = k.eval(m, dom, env, depth + 1)?
+            let arg = k.eval(m, val, env, depth + 1)?
+            let extended = k.bind(env, arg, ty)?
+            k.eval(m, body, extended, depth + 1)?
+        },
+    }
+    k.evals.insert(cache_key, result)
+    result
+}
+
+priv fn Machine.codomain(mut k: Machine, m: Module, pi: u32, arg: u32, depth: u64) -> u32 fails { Problem } {
+    let .Pi(ty, body, env, inferred) = k.values[pi.to_u64()] else {
+        fail Problem { message: "expected a function type" }
+    }
+    let extended = k.bind(env, arg, ty)?
+    if inferred { k.infer(m, body, extended, depth + 1)? }
+    else { k.eval(m, body, extended, depth + 1)? }
+}
+
+// The head of a stuck application is a local or an opaque constant.
+// Recover its type on demand, only after ordinary argument equality fails.
+priv fn Machine.neutral_type(mut k: Machine, m: Module, v: u32, depth: u64) -> u32 fails { Problem } {
+    k.tick(depth)?
+    match k.values[v.to_u64()] {
+        .Local(ty) => ty,
+        .Global(i) => k.eval(m, m.decls[i.to_u64()].type_id, 0, depth + 1)?,
+        .App(f, arg) => {
+            let pi = k.neutral_type(m, f, depth + 1)?
+            k.codomain(m, pi, arg, depth + 1)?
+        },
+        _ => { fail Problem { message: "expected neutral value" } },
+    }
+}
+
+priv fn Machine.is_prop(mut k: Machine, m: Module, v: u32, depth: u64) -> bool fails { Problem } {
+    k.tick(depth)?
+    match k.values[v.to_u64()] {
+        .Sort(_) | .Lambda(_, _, _) => false,
+        .Pi(dom, _, _, _) => {
+            let x = k.local(dom)?
+            let body = k.codomain(m, v, x, depth + 1)?
+            k.is_prop(m, body, depth + 1)?
+        },
+        _ => {
+            let ty = k.neutral_type(m, v, depth + 1)?
+            k.values[ty.to_u64()] is .Sort(0)
+        },
+    }
+}
+
+// Only identical handles may bypass conversion. Under two binders use
+// the same fresh neutral on both sides, even if their closures differ.
+priv fn Machine.equal(mut k: Machine, m: Module, x: u32, y: u32, depth: u64) -> bool fails { Problem } {
+    if x == y { return true }
+    k.tick(depth)?
+    let left = k.values[x.to_u64()]
+    let right = k.values[y.to_u64()]
+    match (left, right) {
+        (.App(f, a), .App(g, b)) => {
+            if !k.equal(m, f, g, depth + 1)? { return false }
+            if k.equal(m, a, b, depth + 1)? { return true }
+            // The common function fixes the argument's type. In a Prop
+            // domain, any two well-typed arguments are proof irrelevant.
+            let pi = k.neutral_type(m, f, depth + 1)?
+            let .Pi(domain, _, _, _) = k.values[pi.to_u64()] else { return false }
+            k.is_prop(m, domain, depth + 1)?
+        },
+        (.Pi(a, _, _, _), .Pi(b, _, _, _)) => {
+            if !k.equal(m, a, b, depth + 1)? { return false }
+            let v = k.local(a)?
+            let l = k.codomain(m, x, v, depth + 1)?
+            let r = k.codomain(m, y, v, depth + 1)?
+            k.equal(m, l, r, depth + 1)?
+        },
+        (.Lambda(dom, _, _), _) | (_, .Lambda(dom, _, _)) => {
+            let v = k.local(dom)?
+            let l = k.apply(m, x, v, depth + 1)?
+            let r = k.apply(m, y, v, depth + 1)?
+            k.equal(m, l, r, depth + 1)?
+        },
+        _ => false,
+    }
+}
+
+priv fn Machine.universe(k: Machine, ty: u32) -> u32 fails { Problem } {
+    if k.values[ty.to_u64()] is .Sort(level) { return level }
+    fail Problem { message: "expected a type" }
+}
+
+priv fn Machine.check_term(mut k: Machine, m: Module, term: u32, env: u32,
+                           expected: u32, depth: u64) fails { Problem } {
+    let actual = k.infer(m, term, env, depth + 1)?
+    if !k.equal(m, actual, expected, depth + 1)? {
+        fail Problem { message: "type mismatch at expression $term" }
+    }
+}
+
+priv fn Machine.infer(mut k: Machine, m: Module, term: u32, context: u32, depth: u64) -> u32 fails { Problem } {
+    k.tick(depth)?
+    let env: u32 = if m.loose[term.to_u64()] == 0 { 0 } else { context }
+    let cache_key = key(term, env)
+    if k.types.lookup(cache_key) is .Some(hit) { return hit }
+    let node = m.terms[term.to_u64()]
+    let result = match node {
+        .Sort(n) => k.intern(.Sort(n + 1))?,
+        .Var(i) => { return k.lookup(env, i)?.type_id },
+        .Const(i) => k.eval(m, m.decls[i.to_u64()].type_id, 0, depth + 1)?,
+        .App(f, a) => {
+            let ty = k.infer(m, f, env, depth + 1)?
+            let .Pi(domain, _, _, _) = k.values[ty.to_u64()] else {
+                fail Problem { message: "application of a non-function" }
+            }
+            k.check_term(m, a, env, domain, depth + 1)?
+            let arg = k.eval(m, a, env, depth + 1)?
+            k.codomain(m, ty, arg, depth + 1)?
+        },
+        .Let(dom, val, body) => {
+            let domain_type = k.infer(m, dom, env, depth + 1)?
+            let _ = k.universe(domain_type)?
+            let ty = k.eval(m, dom, env, depth + 1)?
+            k.check_term(m, val, env, ty, depth + 1)?
+            let value = k.eval(m, val, env, depth + 1)?
+            let extended = k.bind(env, value, ty)?
+            k.infer(m, body, extended, depth + 1)?
+        },
+        .Lam(dom, body) | .Pi(dom, body) => {
+            let domain_type = k.infer(m, dom, env, depth + 1)?
+            let u = k.universe(domain_type)?
+            let ty = k.eval(m, dom, env, depth + 1)?
+            let v = k.local(ty)?
+            let extended = k.bind(env, v, ty)?
+            let body_type = k.infer(m, body, extended, depth + 1)?
+            if node is .Lam(_, _) {
+                k.intern(.Pi(ty, body, env, true))?
+            } else {
+                let w = k.universe(body_type)?
+                // Lean's imax: quantifying into Prop stays in Prop.
+                k.intern(.Sort(if w == 0 || w >= u { w } else { u }))?
+            }
+        },
+    }
+    k.types.insert(cache_key, result)
+    result
+}
+
+priv fn Machine.declare(mut k: Machine, m: Module, decl: Declaration) fails { Problem } {
+    k.steps = 0
+    let type_type = k.infer(m, decl.type_id, 0, 0)?
+    let level = k.universe(type_type)?
+    if decl.kind == .Theorem && level != 0 {
+        fail Problem { message: "theorem statement must be a proposition" }
+    }
+    let ty = k.eval(m, decl.type_id, 0, 0)?
+    if decl.kind != .Axiom { k.check_term(m, decl.body, 0, ty, 0)? }
+}
+
+// All indices are resolved in source order by the parser. A worker can
+// read the signature or unfold a definition from an earlier chunk without
+// waiting for it. Acceptance still requires *every* chunk to succeed.
+priv fn check_range(m: Module, start: u64, end: u64) fails { Problem } {
+    // Reserve once per chunk. These are initial capacities only. Both
+    // open-term memo tables and the value arena grow on demand.
+    let n = end - start
+    let machine = Machine {
+        values: Vec.with_capacity(n * 12),
+        ids: Map.with_capacity(n * 8),
+        envs: Vec.with_capacity(n * 4),
+        env_ids: Map.with_capacity(n * 4),
+        evals: Map.with_capacity(n * 8),
+        types: Map.with_capacity(n * 8),
+    }
+    for index in start..end {
+        let d = m.decls[index]
+        try { machine.declare(m, d)? } catch {
+            Problem { message, declined } => {
+                fail Problem { message: "${d.name}: $message", declined }
+            },
+        }
+    }
+}
+
+priv const GRAIN: u64 = 256
+
+priv fn check_module(m: Module, requested: u64) needs { std.tasks.Tasks } fails { Problem } {
+    let n = m.decls.len()
+    if n == 0 { return }
+    let width = std.tasks.Tasks.width()
+    let jobs = if requested == 0 || requested > width { width } else { requested }
+    let chunks = 1 + (n - 1) / GRAIN
+    if chunks == 1 { check_range(m, 0, n)?; return }
+    let results = std.tasks.for_n_bounded(chunks, jobs) { i =>
+        let start = i * GRAIN
+        let end = std.num.min(start + GRAIN, n)
+        try check_range(m, start, end)
+    }
+    // The returned slots follow file order, independent of work stealing.
+    for r in move results { r? }
+}

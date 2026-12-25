@@ -9,3 +9,4 @@
 *.kompot
 __pycache__/
 .DS_Store
+/build-core.ndjson

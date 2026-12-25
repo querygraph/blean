@@ -1,0 +1,68 @@
+namespace blean
+
+// Names 1..n follow declaration order, level 0 and name 0 are implicit.
+// Binder spelling is erased. All expression ids are the parser's own ids.
+priv fn write_term(mut out: str, id: u64, node: Term) {
+    match node {
+        .Sort(n) => out.push("{\"ie\":$id,\"sort\":$n}\n"),
+        .Var(i) => out.push("{\"bvar\":$i,\"ie\":$id}\n"),
+        .Const(i) => out.push("{\"const\":{\"name\":${i + 1},\"us\":[]},\"ie\":$id}\n"),
+        .App(f, a) => out.push("{\"app\":{\"arg\":$a,\"fn\":$f},\"ie\":$id}\n"),
+        .Pi(ty, b) => out.push("{\"forallE\":{\"binderInfo\":\"default\",\"body\":$b,\"name\":0,\"type\":$ty},\"ie\":$id}\n"),
+        .Lam(ty, b) => out.push("{\"ie\":$id,\"lam\":{\"binderInfo\":\"default\",\"body\":$b,\"name\":0,\"type\":$ty}}\n"),
+        .Let(ty, v, b) => out.push("{\"ie\":$id,\"letE\":{\"body\":$b,\"name\":0,\"nondep\":false,\"type\":$ty,\"value\":$v}}\n"),
+    }
+}
+
+priv fn write_decl(mut out: str, id: u64, d: Declaration, height: u64) {
+    let ty = d.type_id
+    let v = d.body
+    match d.kind {
+        .Axiom => out.push("{\"axiom\":{\"isUnsafe\":false,\"levelParams\":[],\"name\":$id,\"type\":$ty}}\n"),
+        .Def => out.push("{\"def\":{\"all\":[$id],\"hints\":{\"regular\":$height},\"levelParams\":[],\"name\":$id,\"safety\":\"safe\",\"type\":$ty,\"value\":$v}}\n"),
+        .Theorem => out.push("{\"thm\":{\"all\":[$id],\"levelParams\":[],\"name\":$id,\"type\":$ty,\"value\":$v}}\n"),
+        .Opaque => out.push("{\"opaque\":{\"all\":[$id],\"isUnsafe\":false,\"levelParams\":[],\"name\":$id,\"type\":$ty,\"value\":$v}}\n"),
+    }
+}
+
+priv fn encode_module(m: Module) -> str {
+    let out = r#"{"meta":{"exporter":{"name":"blean","version":"0.1.0"},"format":{"version":"3.1.0"},"lean":{"githash":"8ace68f13a4e75a6379035dc8cb6366221ca8c1d","version":"4.37.0"}}}"#
+    out.push("\n")
+    let level: u32 = 0
+    let terms: Vec<u64> = []
+    let heights: Vec<u64> = []
+    for d in m.decls {
+        let id = heights.len() + 1
+        let name = std.json.encode(d.name)
+        out.push("{\"in\":$id,\"str\":{\"pre\":0,\"str\":$name}}\n")
+        for i in terms.len()..d.end {
+            let node = m.terms[i]
+            let height: u64 = match node {
+                .Sort(n) => {
+                    while level < n {
+                        out.push("{\"il\":${level + 1},\"succ\":$level}\n")
+                        level += 1
+                    }
+                    0
+                },
+                .Var(_) => 0,
+                .Const(index) => heights[index.to_u64()],
+                .App(a, b) | .Lam(a, b) | .Pi(a, b) => std.num.max(terms[a.to_u64()], terms[b.to_u64()]),
+                .Let(a, b, c) => std.num.max(terms[a.to_u64()], std.num.max(terms[b.to_u64()], terms[c.to_u64()])),
+            }
+            terms.push(height)
+            write_term(mut out, i, node)
+        }
+        let height: u64 = if d.kind == .Def { terms[d.body.to_u64()] + 1 } else { 0 }
+        heights.push(height)
+        write_decl(mut out, id, d, height)
+    }
+    out
+}
+
+test "export orders definitions and computes reducibility height" {
+    let m = parse_source("def truth : Type := Prop def alias : Type := truth")?
+    let text = encode_module(m)
+    assert text.contains("\"regular\":2")
+    assert text.contains("\"const\":{\"name\":1,")
+}

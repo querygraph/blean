@@ -1,0 +1,55 @@
+namespace blean
+
+// Children always precede their parents. A constant indexes a previous
+// declaration, a variable counts binders from the inside, starting at 0.
+@derive(Copy, Eq, Hash)
+priv enum Term {
+    Sort(u32),
+    Var(u32),
+    Const(u32),
+    App(u32, u32),
+    Pi(u32, u32),
+    Lam(u32, u32),
+    Let(u32, u32, u32),
+}
+
+@derive(Copy, Eq)
+priv enum Kind { Axiom, Def, Theorem, Opaque }
+
+priv struct Declaration {
+    name: str,
+    kind: Kind,
+    type_id: u32,
+    body: u32,
+    end: u64,
+}
+
+priv struct Module {
+    terms: Vec<Term> = [],
+    loose: Vec<u32> = [],
+    decls: Vec<Declaration> = [],
+}
+
+priv struct Problem {
+    message: str,
+    declined: bool = false,
+}
+
+priv fn limit(what: str) -> Problem {
+    Problem { message: "$what limit reached", declined: true }
+}
+
+// One plus the greatest free de Bruijn index, or zero for a closed term.
+// Crossing a binder removes exactly one possible reference to its parent.
+priv fn under(n: u32) -> u32 { if n == 0 { 0 } else { n - 1 } }
+
+priv fn loose_count(m: Module, node: Term) -> u32 {
+    match node {
+        .Var(i) => i + 1,
+        .Const(_) | .Sort(_) => 0,
+        .App(f, a) => std.num.max(m.loose[f.to_u64()], m.loose[a.to_u64()]),
+        .Pi(ty, b) | .Lam(ty, b) => std.num.max(m.loose[ty.to_u64()], under(m.loose[b.to_u64()])),
+        .Let(ty, v, b) => std.num.max(under(m.loose[b.to_u64()]),
+            std.num.max(m.loose[ty.to_u64()], m.loose[v.to_u64()])),
+    }
+}

@@ -1,0 +1,67 @@
+namespace blean
+
+priv fn check_source(text: str) -> Module fails { Problem } {
+    let m = parse_source(text.clone())?
+    check_range(m, 0, m.decls.len())?
+    m
+}
+
+test "dependent identity and impredicative quantification" {
+    let _ = check_source("def ident (α : Type) (x : α) : α := x
+        theorem self (P : Prop) (h : P) : P := h
+        theorem useSelf (Q : Prop) : Q → Q := self Q")?
+}
+
+test "beta delta zeta and a dependent application" {
+    let _ = check_source("def idP (P : Prop) : Prop := P
+        theorem point (P : Prop) (x : P) : idP P := let h : P := x; h
+        def apply (α : Type) (β : α → Type) (f : ∀ x : α, β x) (x : α) : β x :=
+            (fun (g : ∀ x : α, β x) => g x) f")?
+}
+
+test "ill-typed erased arguments, bad sorts and false proofs fail" {
+    assert (try check_source("def bad : Type := Type")).is_err()
+    assert (try check_source("theorem nope : Type := Prop")).is_err()
+    assert (try check_source("theorem fake (P : Prop) (Q : Prop) (h : P) : Q := h")).is_err()
+    assert (try check_source("def bad : Prop := let x : Prop := Prop; x")).is_err()
+    assert (try check_source("def bad : Type := (fun (x : Prop) => Prop) Type")).is_err()
+    assert (try check_source("axiom P : Prop axiom x : P axiom bad : x")).is_err()
+}
+
+test "opacity and open terms in distinct contexts" {
+    assert (try check_source("opaque secret : Type := Prop def bad : secret := Prop")).is_err()
+    assert (try check_source("def a (x : Type) : Type := x def b (x : Prop) : Type := x")).is_err()
+}
+
+test "workers check every declaration and report the first failure in file order" {
+    provide { std.tasks.PoolTasks } {
+        let program = "def start (P : Prop) : Prop := P\n"
+        for i in 0..768 {
+            program.push("theorem use$i (P : Prop) (p : P) : start P := p\n")
+            if i == 260 || i == 600 { program.push("def bad$i : Prop := Prop\n") }
+        }
+        let m = parse_source(move program)?
+        let counts: Vec<u64> = [1, 2, 8]
+        for workers in counts {
+            let .Err(e) = try check_module(m, workers) else { assert false; return }
+            assert e.message.starts_with("bad260:")
+        }
+    }
+}
+
+test "proof irrelevance requires a common proposition" {
+    let _ = check_source("theorem good (P : Prop) (F : P → Prop) (p : P) (q : P) (h : F p) : F q := h")?
+    let _ = check_source("theorem arrows (P : Prop) (F : (P → P) → Prop) (p : P → P)
+        (q : P → P) (h : F p) : F q := h")?
+    assert (try check_source("theorem bad (P : Type) (F : P → Prop) (p : P)
+        (q : P) (h : F p) : F q := h")).is_err()
+    assert (try check_source("theorem bad (F : Prop → Prop) (p : Prop)
+        (q : Prop) (h : F p) : F q := h")).is_err()
+}
+
+test "grouped binders shift only references to the outer scope" {
+    let _ = check_source("def second (α : Type) (β : α → Type) (f g : ∀ x : α, β x)
+        (x y : α) : β y := g y")?
+    let _ = check_source("theorem identityProof : ∀ P : Prop, P → P := by intro P h; exact h")?
+    assert (try check_source("theorem bad (P : Prop) : P := by intro h; exact h")).is_err()
+}
