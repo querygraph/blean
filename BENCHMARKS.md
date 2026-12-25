@@ -30,6 +30,17 @@ python3 tools/generate.py 25000 > build/Scale.lean
 python3 tools/bench_source.py build/Scale.lean
 ```
 
+In a separate correctness run BLean exported these 100,000 declarations
+as 38,804,345 bytes of NDJSON. Stock Lean, Gruszka, LeanOx and slean-kcheck
+accepted the entire export. LeanOx counted zero axioms. To repeat the
+first two checks with the pinned stock Lean installed, run
+
+```sh
+./blean export build/Scale.lean > build/Scale.ndjson
+leanchecker --from-export build/Scale.ndjson
+./blean check -j 8 build/Scale.ndjson
+```
+
 ## Full export replay
 
 These runs time the Blood driver **with the external Gruszka kernel**.
