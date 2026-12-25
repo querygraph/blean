@@ -1,0 +1,11 @@
+/.tools/
+/.blood/
+/build/
+/blean
+*.o
+*.susz
+*.olean
+*.ilean
+*.kompot
+__pycache__/
+.DS_Store
