@@ -404,6 +404,11 @@ proves anything false. About
 hashes, one entry in each table, keys from the first step, or a new session for
 every declaration give the same verdicts.
 
+Stock Lean 4.37.1 was also run on 550 small exports of format 3.1 and on 3,000
+randomly changed ones. Every difference is one of section 8, comes from the missing
+recursors, or is a false definition of an operation on numbers, which stock Lean
+trusts and BLean rejects.
+
 Its author also plants mistakes to see whether the tests notice, and so do we, one
 at a time. Of 14 in the fast kernel's tables our own cases caught three, and both
 sets together missed nine. `tools/reuse.py` now writes 292 exports, most of them
