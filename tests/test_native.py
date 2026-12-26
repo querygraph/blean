@@ -1,0 +1,155 @@
+"""The native export checker: verdicts, framing, both readers, both kernels.
+
+Needs no network and no other checker. Every case runs with the default and
+the reference kernel, at one and eight workers.
+"""
+import json
+import os
+from pathlib import Path
+import subprocess
+import tempfile
+import unittest
+
+META = ('{"meta":{"exporter":{"name":"lean4export","version":"3.2.0"},"format":{"version":"3.2.0"},'
+        '"lean":{"githash":"4b0b4e960f459d46bcc702df65fcda065cba602f","version":"4.38.0-rc1"}}}')
+ROWS = ['{"in":1,"str":{"pre":0,"str":"basicDef"}}', '{"il":1,"succ":0}', '{"ie":0,"sort":1}', '{"ie":1,"sort":0}']
+CHUNK = 2 << 20
+
+
+def definition(name, type, value, params=()):
+    return json.dumps({"def": {"all": [name], "hints": "opaque", "levelParams": list(params), "name": name,
+                               "safety": "safe", "type": type, "value": value}}, separators=(",", ":"))
+
+
+# basicDef : Type := Prop is right, basicDef : Type 1 := Prop is not.
+CONTROL = [META, *ROWS, definition(1, 0, 1)]
+WRONG = [META, *ROWS, '{"il":2,"succ":1}', '{"ie":2,"sort":2}', definition(1, 2, 1)]
+SWAPPED = [l.replace('{"ie":2,"sort":2}', '{"sort":2,"ie":2}') for l in WRONG]
+
+
+def text(lines):
+    return ("\n".join(lines) + "\n").encode()
+
+
+class NativeTests(unittest.TestCase):
+    def setUp(self):
+        self.dir = tempfile.TemporaryDirectory()
+        self.addCleanup(self.dir.cleanup)
+        self.path = Path(self.dir.name) / "input.ndjson"
+
+    def native(self, data, jobs="8", **extra):
+        self.path.write_bytes(data)
+        env = {k: v for k, v in os.environ.items() if not k.startswith("BLEAN_")}
+        return subprocess.run(["./blean", "native", "-j", jobs, self.path], capture_output=True, text=True,
+                              env=dict(env, **extra), timeout=60)
+
+    def check(self, data, status, message=""):
+        for jobs in ("1", "8"):
+            for extra in ({}, {"BLEAN_REFERENCE": "1"}):
+                with self.subTest(jobs=jobs, **extra):
+                    r = self.native(data, jobs, **extra)
+                    self.assertEqual(r.returncode, status, r.stdout + r.stderr)
+                    self.assertIn(message, r.stdout + r.stderr)
+
+    def readers(self, data):
+        return self.native(data, BLEAN_COMPARE_READERS="1").stdout.strip()
+
+    def test_a_definition_and_its_wrong_type(self):
+        self.check(text(CONTROL), 0, "checked 1 declarations")
+        self.check(text(WRONG), 1, "basicDef: value has the wrong type")
+
+    def test_key_order_does_not_matter(self):
+        # The fast reader once gave the last term here the id of the first.
+        self.check(text(SWAPPED), 1, "basicDef: value has the wrong type")
+        self.assertEqual(self.readers(text(SWAPPED)), "readers: strict only")
+        self.assertEqual(self.readers(text(CONTROL)), "readers: same")
+
+    def test_each_record_alone_in_another_form(self):
+        for lines, status in ((CONTROL, 0), (WRONG, 1)):
+            for i in range(1, len(lines)):
+                row = json.loads(lines[i])
+                back = json.dumps(dict(reversed(row.items())), separators=(",", ":"))
+                for other in (back, json.dumps(row), " " + lines[i]):
+                    with self.subTest(line=i, other=other):
+                        r = self.native(text([*lines[:i], other, *lines[i + 1:]]))
+                        self.assertEqual(r.returncode, status, r.stdout + r.stderr)
+
+    def test_a_wrong_definition_is_found_when_another_needs_the_reference(self):
+        # `extra` has more universe parameters than the fast kernel takes.
+        names = [f'{{"in":{i},"str":{{"pre":0,"str":"u{i}"}}}}' for i in range(3, 132)]
+        more = ['{"in":2,"str":{"pre":0,"str":"extra"}}', *names, definition(2, 0, 1, range(3, 132))]
+        good = self.native(text(CONTROL + more), BLEAN_NOTES="1")
+        self.assertEqual(good.returncode, 0, good.stderr)
+        self.assertIn("reference kernel: 1 tasks", good.stderr)
+        for lines in (WRONG, SWAPPED):
+            self.check(text(lines + more), 1, "basicDef: value has the wrong type")
+
+    def test_framing(self):
+        self.check(text([ROWS[0], META, *CONTROL[2:]]), 1, "export without a header")
+        self.check("\n".join(CONTROL).encode() + b"\0other\n", 1, "malformed export")
+        self.check(text(CONTROL[:2] + ["\0"] + CONTROL[2:]), 1, "malformed export")
+        self.check(text([CONTROL[0], CONTROL[1], CONTROL[2] + "\0", *CONTROL[3:]]), 1, "malformed export")
+        self.check(text(CONTROL + [META]), 2, "unknown record")
+        self.check(b"", 1, "empty export")
+        # An escaped zero is a legal part of a name.
+        self.check(text(CONTROL).replace(b"basicDef", b"basic\\u0000Def"), 0)
+        twice = META.replace('"format":', '"format":{"version":"3.1.0"},"format":')
+        self.check(text([twice, *CONTROL[1:]]), 2, "repeated export format")
+
+    def test_ids(self):
+        self.check(text([*CONTROL[:-1], ROWS[3], CONTROL[-1]]), 1, "duplicate id")
+        self.check(text([*CONTROL[:-1], '{"app":{"arg":0,"fn":3},"ie":2}', CONTROL[-1]]), 1, "undefined id")
+        gaps = [l.replace('"ie":1', '"ie":90000') for l in CONTROL[:-1]] + [definition(1, 0, 90000)]
+        self.check(text(gaps), 0)
+        # Two ids for one term.
+        self.check(text([*CONTROL[:-1], '{"ie":2,"sort":0}', definition(1, 0, 2)]), 0)
+
+    def test_records_across_the_chunks_of_the_reader(self):
+        size = len(text(WRONG[:1]))
+        for lines, status in ((CONTROL, 0), (WRONG, 1), (SWAPPED, 1)):
+            for back in (0, 1, 5, 40, 41, 60, 100, 200):
+                # One long name moves what follows to the edge of a chunk.
+                head = '{"in":1,"str":{"pre":0,"str":"'
+                pad = head + "x" * (CHUNK - size - back - len(head) - 4) + '"}}'
+                rest = [l.replace('{"in":1,', '{"in":2,').replace('"name":1', '"name":2').replace('"all":[1]', '"all":[2]')
+                        for l in lines[1:]]
+                data = text([lines[0], pad, *rest])
+                with self.subTest(back=back, status=status):
+                    r = self.native(data)
+                    self.assertEqual(r.returncode, status, (r.stdout + r.stderr)[-300:])
+                    if lines is not SWAPPED:
+                        self.assertEqual(self.readers(data), "readers: same")
+
+    def test_unknown_string_type_is_declined(self):
+        # A String that holds data, but is not that of any known version.
+        self.check(Path("tests/native/unknown-string.ndjson").read_bytes(), 2, "not one of a known Lean version")
+
+    def test_order_of_declarations(self):
+        # Lean's own replay would first add what a declaration needs.
+        early = ['{"in":2,"str":{"pre":0,"str":"B"}}', '{"const":{"name":1,"us":[]},"ie":2}', definition(2, 0, 2)]
+        self.check(text([*CONTROL[:-1], *early, CONTROL[-1]]), 1, "B: unknown constant basicDef")
+        self.check(text([*CONTROL, *early]), 0, "checked 2 declarations")
+
+    def test_mutated_proof(self):
+        export = subprocess.run(["./blean", "export", "examples/Core.lean"], capture_output=True, text=True, check=True)
+        self.check(export.stdout.encode(), 0)
+        rows = list(map(json.loads, export.stdout.splitlines()))
+        proof = next(row["thm"] for row in reversed(rows) if "thm" in row)
+        proof["value"] = proof["type"]
+        self.check(text(json.dumps(r, separators=(",", ":")) for r in rows), 1)
+
+    def test_reserved_words(self):
+        source = Path(self.dir.name) / "Word.lean"
+        for word, status in (("fine", 0), ("match", 1), ("end", 1), ("namespace", 1), ("structure", 1)):
+            source.write_text(f"prelude\ndef {word} : Type := Prop\n")
+            r = subprocess.run(["./blean", "native", source], capture_output=True, text=True)
+            self.assertEqual(r.returncode, status, word + r.stderr)
+
+    def test_notes_are_there_when_a_check_fails(self):
+        r = self.native(text(WRONG), BLEAN_NOTES="1")
+        for phase in ("read in parallel", "fast kernel: 1 tasks, 1 left", "reference kernel: 1 tasks"):
+            self.assertIn(phase, r.stderr)
+
+
+if __name__ == "__main__":
+    unittest.main()

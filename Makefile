@@ -1,21 +1,26 @@
 export PATH := $(CURDIR)/.tools:$(CURDIR)/.tools/bin:$(PATH)
 JOBS ?= 8
 
-.PHONY: all bootstrap test arena arena-gruszka oracle
+.PHONY: all bootstrap test arena arena-gruszka oracle oracle-next pgo fuzz corpus
 all: blean
 
 bootstrap:
 	sh tools/bootstrap.sh
 
-blean: $(wildcard *.blood)
+blean: $(wildcard *.blood kernel/*.blood)
 	blood build -o ./blean
 
 test: blean
 	blood test
 	python3 tests/test_cli.py
+	python3 tests/test_native.py
 
 oracle: blean
 	python3 tools/oracle.py
+
+# The same with the release whose exports have format 3.2.
+oracle-next: blean
+	ELAN_TOOLCHAIN=leanprover/lean4:v4.38.0-rc1 python3 tools/oracle.py
 
 arena: blean
 	if [ -z "$$BLEAN_LEANOX" ] && [ ! -x .tools/leanox ]; then sh tools/bootstrap.sh leanox; fi
@@ -23,3 +28,24 @@ arena: blean
 
 arena-gruszka: blean
 	env -u BLEAN_LEANOX python3 tools/arena.py --jobs 1 $(JOBS)
+
+# A build tuned by a profile of the kernel on one large export. The profile
+# tool must match Blood's compiler, which on macOS is Apple's.
+PGO_TRAIN ?= build/Init.ndjson
+PROFDATA ?= $(if $(filter Darwin,$(shell uname -s)),xcrun llvm-profdata,llvm-profdata)
+
+pgo:
+	rm -rf build/pgo && mkdir -p build/pgo
+	blood build --release --pgo generate=$(CURDIR)/build/pgo/raw -o build/pgo/blean-train
+	build/pgo/blean-train native -j 8 $(PGO_TRAIN)
+	$(PROFDATA) merge -o build/pgo/blean.profdata build/pgo/raw/*.profraw
+	blood build --release --pgo use=$(CURDIR)/build/pgo/blean.profdata -o ./blean
+
+# The Arena's small cases as files, checked against its hashes.
+corpus: build/current/good
+build/current/good:
+	python3 tools/measure.py --extract build/current
+
+# Do the two kernels agree, and does another layout change a verdict?
+fuzz: blean build/current/good
+	python3 tools/fuzz.py --binary ./blean $(FUZZ_FLAGS) build/current/good

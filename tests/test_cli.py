@@ -64,6 +64,28 @@ class DriverTests(unittest.TestCase):
                 self.assertIn("(Blood)", run("native", source, env=env))
                 run("check", source, status=2, env=env)
         run("check", "--only=foo.ndjson", status=2)
+
+    def test_a_retry_gives_a_verdict_only_if_complete(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            export = Path(tmp) / "core.ndjson"
+            export.write_text(run("export", "examples/Core.lean"))
+
+            def tool(name, says, status, stream):
+                path = Path(tmp) / name
+                path.write_text(f"#!/bin/sh\necho '{says}' >&{stream}\nexit {status}\n")
+                path.chmod(0o755)
+                return str(path)
+
+            declines = tool("declines", "declined: test", 2, 1)
+            good, bad = "7 declarations, 0 errors, 0 axioms", "7 declarations, 2 errors, 0 axioms"
+            for says, status, want in ((good, 0, 0), (bad, 1, 1), (good, 1, 2), (bad, 0, 2), ("", 0, 2), ("", 1, 2),
+                                       ("line 1: invalid token", 1, 2), (good, 3, 2)):
+                env = dict(os.environ, BLEAN_GRUSZKA=declines, BLEAN_LEANOX=tool("retry", says, status, 2))
+                with self.subTest(says=says, status=status):
+                    run("check", export, status=want, env=env)
+
+    def test_arguments(self):
+        source = "examples/Core.lean"
         run("check", "-j", "0", source, status=2)
         run("check", "-j", "257", source, status=2)
         run("check", "does-not-exist.ndjson", status=2)

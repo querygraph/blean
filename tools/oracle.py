@@ -11,6 +11,13 @@ def run(*args, **kwargs):
     subprocess.run(args, check=True, **kwargs)
 
 
+def native(export):
+    """Both of BLean's own kernels, at two widths."""
+    for extra in ({}, {"BLEAN_REFERENCE": "1"}):
+        for jobs in ("1", "8"):
+            run("./blean", "native", "-j", jobs, export, env=dict(os.environ, **extra))
+
+
 def main():
     prefix = subprocess.check_output(["lean", "--print-prefix"], text=True).strip()
     exporter = Path(prefix) / "bin/leanexport"
@@ -35,6 +42,8 @@ def main():
                 run(exporter, source.stem, "--", *names, env=env, stdout=f)
             run("susz", "digest", stock, ours, "--kernel")
             run("leanchecker", "--from-export", ours)
+            for export in (stock, ours):
+                native(export)
             run("./blean", "check", stock)
             run("./blean", "check", ours)
             if os.environ.get("BLEAN_LEANOX"):
@@ -49,6 +58,7 @@ def main():
                 "BLean.bounded", "BLean.ordered", env=env, stdout=f)
         for jobs in ("1", "8"):
             run("./blean", "check", "-j", jobs, proof)
+        native(proof)
 
 
 if __name__ == "__main__":

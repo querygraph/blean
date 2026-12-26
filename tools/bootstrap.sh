@@ -40,5 +40,7 @@ if [ ! -x "$root/blood" ]; then
     tar xzf "$root/$file" -C "$root"
 fi
 "$root/blood" --version
+# The compiler alone, to build BLean without the other checkers.
+if [ "${1-}" = blood ]; then exit 0; fi
 cargo install --locked --root "$root" --version '=0.4.2' gruszka
 cargo install --locked --root "$root" --version '=0.8.1' susz
