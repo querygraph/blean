@@ -45,7 +45,7 @@ priv fn word(b: [u8], mut p: u64, w: [u8]) fails { Irregular } {
 }
 
 // Up to ten digits without a zero in front. The first eight are read at once.
-@inline
+@inline(always)
 priv fn digits(b: [u8], mut p: u64) -> u64 fails { Irregular } {
     let start = p
     let n: u64 = 0
@@ -146,19 +146,23 @@ priv fn passed_on(b: [u8], p: u64) -> bool {
 }
 
 @inline
+priv fn application_line(mut r: Rows, b: [u8], mut p: u64) fails { Irregular } {
+    p += 14
+    let a = digits(b, mut p)?
+    word(b, mut p, ",\"fn\":")?
+    let f = digits(b, mut p)?
+    word(b, mut p, "},\"ie\":")?
+    let id = term_id(mut r, b, mut p)?
+    word(b, mut p, "}")?
+    r.nodes.push(.App(below(f, id)?, below(a, id)?))
+}
+
+// A line of any other form.
+@inline
 priv fn parse_line(mut r: Rows, b: [u8], from: u64, to: u64) fails { Irregular, Problem } {
     let p = from
     if from == 0 && !passed_on(b, 0) { fail Irregular {} }
-    if starts(b, p, "{\"app\":{\"arg\":") {
-        p += 14
-        let a = digits(b, mut p)?
-        word(b, mut p, ",\"fn\":")?
-        let f = digits(b, mut p)?
-        word(b, mut p, "},\"ie\":")?
-        let id = term_id(mut r, b, mut p)?
-        word(b, mut p, "}")?
-        r.nodes.push(.App(below(f, id)?, below(a, id)?))
-    } else if starts(b, p, "{\"ie\":") {
+    if starts(b, p, "{\"ie\":") {
         p += 6
         let id = term_id(mut r, b, mut p)?
         rest_of_term(mut r, b, mut p, id, to)?
@@ -366,6 +370,15 @@ priv fn parse_chunk(b: [u8], index: u64, end: u64) -> Rows {
     r.nodes.reserve(CHUNK / 32)
     try {
         while at < end {
+            // Six lines in seven are applications. Their form says where they
+            // end, so the end is not looked for first.
+            if at > 0 && starts(b, at, "{\"app\":{\"arg\":") {
+                let p = at
+                application_line(mut r, b, mut p)?
+                if p < b.len() && b[p] != 10 { fail Irregular {} }
+                at = p + 1
+                continue
+            }
             let stop = std.bytes.find_byte(b, at, b.len(), 10)
             if stop > at { parse_line(mut r, b, at, stop)? }
             at = stop + 1

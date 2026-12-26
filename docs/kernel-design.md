@@ -392,7 +392,8 @@ Measured on Init and Mathlib, and taken out again:
 - Runs of tasks that start long and shrink. Expensive declarations stand
   together in Std, and one worker got them all. Fixed runs of 128 instead of 32
   save 3% of the cycles on Mathlib.
-- Larger tables of recent values, or keeping terms that are used only once.
+- Keeping terms that are used only once. Larger tables of recent values did not
+  help at first either, and saved 0.7% once evaluation had become cheaper.
 - Finding a structure's field without evaluating the structure's other fields.
 - Looking up keys by the keys in the environment. It halves the work in the
   worst declaration and adds 6% to all of Mathlib.
@@ -403,6 +404,15 @@ Measured on Init and Mathlib, and taken out again:
 - Checking large applications, and those headed by a local variable, by their
   values too. It changed nothing.
 - Argument probes of 256, 1,024 or 32,768 steps instead of 4,096.
+- Comparing an application's type with the wanted one before building either. The
+  type is usually needed again, so Mathlib took 0.4% more instructions.
+- Checking applications as terms, and building their arguments only when two types
+  do not agree term by term. On Std 92% of them agreed, and Mathlib needed half
+  the evaluations. But one checked value is found again by its id, and terms had
+  to be compared each time, so Mathlib took 76% more instructions.
+- Checking applications of theorems as terms and other arguments as values.
+- Unfolding down to where a definition's own parameters end, and sharing that
+  between applications with more arguments.
 
 On Mathlib two thirds of the steps are comparisons, but only 7% of those
 repeat an earlier one of the same worker. Declarations that take over 20 ms

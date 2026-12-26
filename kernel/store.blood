@@ -420,15 +420,23 @@ pub fn Store.append(mut s: Store, n: Node) -> u32 fails { Problem } {
 // Add a node without counting it as a use of its children.
 pub fn Store.append_counted(mut s: Store, n: Node, uses: u8) -> u32 fails { Problem } {
     if s.rows.len() >= 2147483648 { fail limit("expression") }
+    // Most nodes are applications, so all their facts are found at once.
+    if n is .App(a, b) {
+        let f = s.rows[a.to_u64()]
+        let x = s.rows[b.to_u64()]
+        let head = if f.node is .Const(_, _) | .App(_, _) { f.plain.to_u32() } else { NOT_PLAIN }
+        let id = s.rows.len().to_u32()
+        s.rows.push(Row {
+            node: n, mask: f.mask | x.mask, loose: flags_of(n, f.loose, x.loose, 0), uses,
+            plain: std.num.min(head + x.plain.to_u32(), NOT_PLAIN).to_u16(),
+            args: if f.args == 255 { f.args } else { f.args + 1 },
+        })
+        return id
+    }
     let flags: u32 = 0
     let mask: u64 = 0
     let one: u64 = 1
     match n {
-        .App(a, b) => {
-            let (i, j) = (a.to_u64(), b.to_u64())
-            flags = flags_of(n, s.rows[i].loose, s.rows[j].loose, 0)
-            mask = s.rows[i].mask | s.rows[j].mask
-        },
         .Lam(a, b) | .Pi(a, b) => {
             let (i, j) = (a.to_u64(), b.to_u64())
             flags = flags_of(n, s.rows[i].loose, s.rows[j].loose, 0)
@@ -454,23 +462,11 @@ pub fn Store.append_counted(mut s: Store, n: Node, uses: u8) -> u32 fails { Prob
         _ => {},
     }
     let plain: u16 = match n {
-        .App(a, b) => {
-            let f = s.rows[a.to_u64()]
-            let x = if f.node is .Const(_, _) | .App(_, _) { f.plain.to_u32() } else { NOT_PLAIN }
-            std.num.min(x + s.rows[b.to_u64()].plain.to_u32(), NOT_PLAIN).to_u16()
-        },
         .Let(_, _, _) | .Proj(_, _, _) => NOT_PLAIN.to_u16(),
         _ => 1,
     }
     let id = s.rows.len().to_u32()
-    let args: u8 = match n {
-        .App(a, _) => {
-            let x = s.rows[a.to_u64()].args
-            if x == 255 { x } else { x + 1 }
-        },
-        _ => 0,
-    }
-    s.rows.push(Row { node: n, mask, loose: flags, uses, plain, args })
+    s.rows.push(Row { node: n, mask, loose: flags, uses, plain, args: 0 })
     id
 }
 
