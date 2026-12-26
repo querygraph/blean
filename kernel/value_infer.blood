@@ -183,7 +183,7 @@ priv fn infer_function(mut k: Machine, s: Store, t: u32, f: Frame) -> u32 fails 
 priv fn infer_arrow(mut k: Machine, s: Store, t: u32, f: Frame, check: bool) -> u32 fails { Problem } {
     let base = k.stack.len()
     let env = k.close(s, t, f)?
-    let floor = k.env_rank[env.to_u64()]
+    let floor = k.envs[env.to_u64()].rank
     let us: Vec<u32> = []
     let e = t
     let n: u32 = 0
@@ -251,7 +251,7 @@ priv fn check_function(mut k: Machine, s: Store, t: u32, f: Frame, w: u32) -> bo
     }
     deeper(mut k)?
     let base = k.stack.len()
-    let floor = std.num.max(k.env_rank[env.to_u64()], k.rank(w))
+    let floor = std.num.max(k.envs[env.to_u64()].rank, k.rank(w))
     let (e, r) = (t, p)
     let n: u32 = 0
     // Both sides see the same variables, so one stack serves both frames.
@@ -321,8 +321,8 @@ priv fn stands_built(k: Machine, s: Store, t: u32, f: Frame, v: u32) -> bool {
     match s.rows[t.to_u64()].node {
         .App(_, _) => match k.at(v) {
             .App(h, e) => {
-                let i = k.env_at[e.to_u64()].to_u64()
-                let j = k.env_at[e.to_u64() + 1].to_u64()
+                let i = k.envs[e.to_u64()].at.to_u64()
+                let j = k.envs[e.to_u64()].end.to_u64()
                 let c = t
                 while s.rows[c.to_u64()].node is .App(g, a) {
                     j -= 1
@@ -347,7 +347,7 @@ priv fn closes_to(k: Machine, s: Store, t: u32, f: Frame, e: u32) -> bool {
     if loose == 0 { return e == 0 }
     let mask = s.rows[t.to_u64()].mask
     if (mask >> 63) != 0 { return false }
-    let at = k.env_at[e.to_u64()].to_u64()
+    let at = k.envs[e.to_u64()].at.to_u64()
     let c: u32 = if (loose & HAS_LEVELS) != 0 { frame_context(k, f) } else { 0 }
     if k.cells[at] != c { return false }
     while mask != 0 {
