@@ -722,6 +722,21 @@ priv fn keep_broad(mut k: Machine, s: Store, t: u32, f: Frame, value: u32) {
     k.broad[place] = (t, frame_context(k, f), value)
 }
 
+// Can this application be built now without reducing anything? Its
+// arguments see to themselves.
+@inline
+priv fn buildable(k: Machine, s: Store, t: u32, f: Frame) -> bool {
+    let p = s.rows[t.to_u64()].plain
+    if p <= PLAIN_SIZE { return true }
+    if p < IF_STUCK.to_u16() || p > IF_STUCK.to_u16() + PLAIN_SIZE { return false }
+    let h = t
+    while s.rows[h.to_u64()].node is .App(g, _) { h = g }
+    let .Var(i) = s.rows[h.to_u64()].node else { return true }
+    let v = frame_get(k, s, f, i)
+    // No function, and nothing that may turn out to be one.
+    v != 0 && k.at(v) is .Local(_) | .App(_, _) | .Const(_, _)
+}
+
 pub fn Machine.delay(mut k: Machine, s: Store, t: u32, f: Frame) -> u32 fails { Problem } {
     match s.rows[t.to_u64()].node {
         .Var(i) => variable(k, s, f, i)?,
@@ -730,7 +745,7 @@ pub fn Machine.delay(mut k: Machine, s: Store, t: u32, f: Frame) -> u32 fails { 
             let (have, v) = k.constants[fixed_slot(t, c)]
             if have == pair(t, c) && v != 0 { v } else { k.eval(s, t, f)? }
         },
-        .App(_, _) if s.rows[t.to_u64()].plain <= PLAIN_SIZE => eval_application(mut k, s, t, f)?,
+        .App(_, _) if buildable(k, s, t, f) => eval_application(mut k, s, t, f)?,
         .App(_, _) | .Let(_, _, _) | .Proj(_, _, _) => {
             let env = k.close(s, t, f)?
             k.intern(.Thunk(t, env))?
@@ -835,7 +850,7 @@ priv fn eval_application(mut k: Machine, s: Store, t: u32, f: Frame) -> u32 fail
                 if v == 0 { fail bad("unbound variable") }
                 v
             },
-            .App(_, _) if s.rows[a.to_u64()].plain <= PLAIN_SIZE => eval_application(mut k, s, a, f)?,
+            .App(_, _) if s.rows[a.to_u64()].plain <= PLAIN_SIZE || buildable(k, s, a, f) => eval_application(mut k, s, a, f)?,
             _ => k.delay(s, a, f)?,
         }
         k.stack[base + i] = x

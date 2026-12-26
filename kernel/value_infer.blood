@@ -96,8 +96,8 @@ pub fn Machine.is_prop(mut k: Machine, s: Store, ty: u32) -> bool fails { Proble
 
 // Is this an application that `verify` can check by its value?
 @inline
-priv fn verifiable(s: Store, t: u32) -> bool {
-    s.rows[t.to_u64()].plain <= PLAIN_SIZE && s.rows[t.to_u64()].node is .App(_, _)
+priv fn verifiable(k: Machine, s: Store, t: u32, f: Frame) -> bool {
+    s.rows[t.to_u64()].node is .App(_, _) && buildable(k, s, t, f)
 }
 
 // With `check` every part is checked, and only such results are stored as
@@ -109,7 +109,7 @@ pub fn Machine.infer(mut k: Machine, s: Store, t: u32, f: Frame, check: bool) ->
         .App(_, _) | .Lam(_, _) | .Pi(_, _) | .Let(_, _, _) | .Proj(_, _, _) => {},
         _ => { let v = k.eval(s, t, f)?; return k.type_of(s, v)? },
     }
-    if check && verifiable(s, t) { let v = k.delay(s, t, f)?; return verify(mut k, s, v)? }
+    if check && verifiable(k, s, t, f) { let v = k.delay(s, t, f)?; return verify(mut k, s, v)? }
     if !check && node is .Lam(_, _) { let env = k.close(s, t, f)?; return k.intern(.PiOf(t, env))? }
     // A term used once is found through the term that uses it.
     let key: u64 = 0
@@ -538,7 +538,7 @@ priv fn infer_application(mut k: Machine, s: Store, t: u32, f: Frame, check: boo
                 if i + 1 < n { keep_prefix(mut k, s, k.terms[terms + i], f, Prefix { whole: w, under: p, closed: penv, rest: b, from: j.to_u32(), of })? }
                 continue
             }
-            let have = if verifiable(s, a) {
+            let have = if verifiable(k, s, a, f) {
                 if k.stack[base + i] == 0 { k.stack[base + i] = k.delay(s, a, f)? }
                 verify(mut k, s, k.stack[base + i])?
             } else { k.infer(s, a, f, true)? }

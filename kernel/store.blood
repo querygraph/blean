@@ -141,6 +141,17 @@ pub struct Known {
 }
 
 pub const NOT_PLAIN: u32 = 65535
+// Added to the size of a term that would be plain if every variable applied
+// to something in it stood for no function.
+pub const IF_STUCK: u32 = 32768
+
+@inline
+priv fn plain_together(a: u32, b: u32) -> u16 {
+    if a == NOT_PLAIN || b == NOT_PLAIN { return NOT_PLAIN.to_u16() }
+    let size = (a & (IF_STUCK - 1)) + (b & (IF_STUCK - 1))
+    if size >= IF_STUCK - 1 { return NOT_PLAIN.to_u16() }
+    (size | ((a | b) & IF_STUCK)).to_u16()
+}
 
 // A term and what is known about it, together because they are read
 // together: half a cache line.
@@ -154,7 +165,8 @@ pub struct Row {
     // How many terms refer to it, stopping at two.
     uses: u8,
     // The size of a term that no reduction can start in: constants applied
-    // to such terms, variables and binders. NOT_PLAIN is anything else, or more.
+    // to such terms, variables and binders. With IF_STUCK, variables may be
+    // applied too. NOT_PLAIN is anything else, or more.
     plain: u16,
     // How many arguments an application has. 255 means at least that many.
     args: u8 = 0,
@@ -424,11 +436,15 @@ pub fn Store.append_counted(mut s: Store, n: Node, uses: u8) -> u32 fails { Prob
     if n is .App(a, b) {
         let f = s.rows[a.to_u64()]
         let x = s.rows[b.to_u64()]
-        let head = if f.node is .Const(_, _) | .App(_, _) { f.plain.to_u32() } else { NOT_PLAIN }
+        let head: u32 = match f.node {
+            .Const(_, _) | .App(_, _) => f.plain.to_u32(),
+            .Var(_) => IF_STUCK + 1,
+            _ => NOT_PLAIN,
+        }
         let id = s.rows.len().to_u32()
         s.rows.push(Row {
             node: n, mask: f.mask | x.mask, loose: flags_of(n, f.loose, x.loose, 0), uses,
-            plain: std.num.min(head + x.plain.to_u32(), NOT_PLAIN).to_u16(),
+            plain: plain_together(head, x.plain.to_u32()),
             args: if f.args == 255 { f.args } else { f.args + 1 },
         })
         return id

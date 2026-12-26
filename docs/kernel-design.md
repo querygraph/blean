@@ -248,6 +248,13 @@ step saved 4% of the instructions or cycles on Mathlib. The
 head is the first cell of the interned list, so finding the list finds the
 application.
 
+A variable applied to arguments used to wait as well, in case it stands for a
+function. While checking it seldom does, so the worker looks: if its value is
+another variable, a constant or an application, nothing can reduce at that head,
+and the application is built now. Each row says whether its term is plain apart
+from such heads. This took 1.2% of the instructions and 2% of the cycles off
+Mathlib.
+
 An environment lists the variables its term uses, in order. The term's mask
 gives those below index 63. For the others the worker works out a list per
 term. Copying all variables in scope instead took 80 million cells in one
@@ -349,9 +356,11 @@ the second review these all agreed:
 - 1,500 trials on exports from `tools/deep.py`, nested under up to 270 binders
 - 200 trials on the first 12,152 declarations of Init, which exercises facts
   kept between declarations
-- 3,400 trials after arguments were checked by value, half of them with a build
+- 5,400 trials after arguments were checked by value, half of them with a build
   that uses keys from the first step. The normal build starts at 50,000, which
   no small export reaches
+- 320 trials on the first 47 to 60 MB of Init, con-leche, Cedar and Mathlib, half of
+  them with that build
 
 Against the build before those fixes, 75 of 1,000 layout trials fail. The
 corruption trials alone, over 140,000 of them, never found that fault, because
