@@ -17,7 +17,9 @@ export BLOOD_CC
 sh tools/bootstrap.sh blood
 PATH="$PWD/.tools:$PATH"
 export PATH
-blood build --release -o ./blean
+# Thin link-time optimization lets the compiler inline across the kernel's
+# files. With the profile it saves about a twentieth of the instructions.
+blood build --release --lto=thin -o ./blean
 
 # Tune the build with a profile of a short export, about a tenth faster. The
 # plain build stays if the tool that reads profiles is missing or does not fit.
@@ -25,10 +27,10 @@ tune() {
     rm -rf build/tune && mkdir -p build/tune || return 1
     python3 -c 'import lzma, sys; sys.stdout.buffer.write(lzma.open(sys.argv[1]).read())' \
         tests/train/init-start.ndjson.xz > build/tune/train.ndjson || return 1
-    blood build --release --pgo "generate=$PWD/build/tune/raw" -o build/tune/train || return 1
+    blood build --release --lto=thin --pgo "generate=$PWD/build/tune/raw" -o build/tune/train || return 1
     build/tune/train native -j 4 build/tune/train.ndjson || return 1
     $1 merge -o build/tune/profile build/tune/raw/*.profraw || return 1
-    blood build --release --pgo "use=$PWD/build/tune/profile" -o build/tune/blean || return 1
+    blood build --release --lto=thin --pgo "use=$PWD/build/tune/profile" -o build/tune/blean || return 1
     mv build/tune/blean ./blean
 }
 if command -v llvm-profdata >/dev/null; then profdata=llvm-profdata

@@ -36,10 +36,10 @@ PROFDATA ?= $(if $(filter Darwin,$(shell uname -s)),xcrun llvm-profdata,llvm-pro
 
 pgo:
 	rm -rf build/pgo && mkdir -p build/pgo
-	blood build --release --pgo generate=$(CURDIR)/build/pgo/raw -o build/pgo/blean-train
+	blood build --release --lto=thin --pgo generate=$(CURDIR)/build/pgo/raw -o build/pgo/blean-train
 	build/pgo/blean-train native -j 8 $(PGO_TRAIN)
 	$(PROFDATA) merge -o build/pgo/blean.profdata build/pgo/raw/*.profraw
-	blood build --release --pgo use=$(CURDIR)/build/pgo/blean.profdata -o ./blean
+	blood build --release --lto=thin --pgo use=$(CURDIR)/build/pgo/blean.profdata -o ./blean
 
 # The Arena's small cases as files, checked against its hashes.
 corpus: build/current/good
