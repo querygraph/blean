@@ -1,0 +1,350 @@
+# A general Lean kernel in Blood
+
+December 25, 2026. This describes the code in `kernel/`. Numbers were
+measured on one 10-core Apple laptop with other programs running.
+
+## Goal and status
+
+Check complete Lean exports in Blood with the same verdicts as the official
+kernel, as fast as the best Rust kernels. There is no `GOALS.md` in the
+repository or its history, so the target is "Remaining work" in `design.md`.
+
+`blean native FILE.ndjson` uses this kernel. On the 492 small Arena cases it
+gets 490 right and declines 2, with no wrong verdict. It accepts every large
+export tried, from Lean 4.34.1 to 4.38.0-rc1. `cslib` and
+`navier-stokes-euler` have not been run on this build. Seconds with eight
+workers, including reading the file:
+
+| Export | Declarations | BLean | BLean, `make pgo` | Gruszka |
+|---|---:|---:|---:|---:|
+| Init 4.38.0-rc1 | 69,956 | 0.68 | 0.61 | 0.69 |
+| Std | 123,818 | 1.20 | 1.15 | 1.05 |
+| Cedar | 151,772 | 1.57 | 1.51 | 1.46 |
+| con-leche | 48,612 | 1.26 | 1.11 | 1.14 |
+| Mathlib | 838,926 | 14.4 | 13.2 | 11.1 |
+
+These times were taken before the fixes for `ASTRA-REVIEW2.md`. Three paired
+runs on Mathlib afterwards, on a busy machine, showed no clear difference.
+The last two columns are medians of five alternating runs, the first of three. `make pgo` tunes the build with a
+profile of Init. Profiles of Std or Cedar gave the same times. Gruszka is its
+own release build, which uses link-time optimization and no profile; it has not
+been tried with one. With the profile BLean is about 10% faster
+than Gruszka on Init and level on con-leche. It takes 3% longer on Cedar, 10%
+on Std and 19% on Mathlib. Its peak memory on Mathlib is 6.0 GB against Gruszka's 2.9 GB.
+
+The reference for every rule is the C++ kernel of Lean 4.38.0-rc1. Exports in
+format 3.1 use the 4.37 rules where the two differ.
+
+## 0. Two kernels
+
+- `Checker` is the reference. It substitutes terms, follows the C++ code rule
+  by rule, and forgets everything between declarations. Sections 1 to 6
+  describe it.
+- `Machine` is the fast kernel. It evaluates with closures and keeps what it
+  learns. Section 11 describes it.
+
+The fast kernel is only ever asked to accept a definition, theorem, opaque or
+axiom. Whatever it rejects, cannot finish or does not support is left for the
+reference, whose answer stands. Inductive blocks, quotients and the admission
+of native operations always use the reference.
+
+So a mistake in the fast kernel that makes it say no costs time. A mistake
+that makes it say yes is a soundness bug, and both kernels have to be trusted
+for that. None of the files in the table needs the reference as a fallback.
+
+## 1. Terms
+
+`store.blood` holds what the file declares and is read-only while checking.
+Names of bound variables and binder annotations are not stored. A term is a
+32-byte row: the node, which variables it uses, its loose-variable bound,
+whether it is shared, and its size if no reduction can start in it.
+
+For the reference, terms are interned by structure, so equal terms have equal
+ids. The fast kernel does not rely on that. Its store skips the index, and
+the few comparisons that need structural equality walk the terms.
+
+`term.blood` gives each worker a private arena. Ids below `base` are the
+file's, ids above are the worker's. A new term is looked up in the file's
+index first. Each node also has its loose-variable bound and two flags: has
+level parameters, has local variables. Substitution skips subterms the flags
+rule out and is memoized within one call.
+
+Substitution is the official algorithm, so each rule can be compared with its
+C++ counterpart, and generated recursors can be compared by id.
+
+## 2. What a task may see
+
+One record is one task. In the reference, a task starts with empty caches and an empty arena.
+Nothing learned in one is used in another.
+
+- Lookup returns only safe declarations earlier in the file. Unsafe and
+  partial ones are invisible to safe ones and are not checked, as in Lean's
+  own replay.
+- While a block's constructors are checked, its types are opaque constants.
+  Its recursors become visible only after they match.
+- Locals are never reused within a task. The Arena's `binder-local-reuse`
+  cases show why this matters.
+- Caches of inferred types and of checked types are separate.
+- Each task has its own work limit. The earliest failing task decides the
+  result, so the verdict should not depend on worker count or timing.
+
+Reaching a limit fails the task as a decline. It never counts as "not equal".
+
+## 3. Universes
+
+A level is a maximum of guarded atoms. An atom is a constant or a parameter
+plus an offset, and counts only if its guards are positive. Dominated atoms
+are dropped and forms interned, so equal levels have equal ids.
+
+## 4. Inference and conversion
+
+Both follow the order of the C++ code, including cheap projections, lazy
+unfolding by height, K, eta for functions and structures, and unit-like types.
+Equality successes are cached. A failed comparison of arguments under one head
+is cached only to avoid trying that shortcut again.
+
+## 5. Inductive types
+
+The block's recursors and computation rules are generated from its
+constructors, and the supplied ones must have the same ids. Nested occurrences
+become added families and are restored before comparing. The flags in format
+3.2 are inputs that must be allowed, not values to recompute.
+
+## 6. Native arithmetic
+
+Native operations are shortcuts for the file's own definitions.
+
+- `add sub mul pow beq ble shiftLeft shiftRight` must satisfy their recursive
+  equations on variables. The operation being tested is switched off, and only
+  operations admitted earlier may help.
+- `div mod gcd land lor xor`, `ByteArray.size`, `ByteArray.getAsNat!` and the
+  string and byte-array types must have a pinned SHA-256 digest covering their
+  definition and all it depends on. Theorems count by statement.
+
+If a check fails, the definition unfolds normally. The pins come from the Init
+exports of the official toolchains 4.34.1, 4.35.0, 4.36.0, 4.37.0 and
+4.38.0-rc1, printed by `tools/pins.py`. A literal whose type has the right name
+and holds data, but matches no pin, is declined. A type that holds no data is
+no Lean version's, and the literal is rejected. Operations on large numbers are
+charged for their size before they run. Blood's SHA-256 has not been audited.
+
+## 7. Reading and scheduling
+
+The file is memory-mapped. `load_fast.blood` accepts only what lean4export
+writes: its exact spacing and key order, with ids counting up. Chunks of 2 MiB
+are parsed in parallel, at most four per worker ahead of the one being joined.
+Then one thread adds levels and declarations in file order, another indexes the
+names, and another builds the term rows. Each kind of id has one owner. The
+joining thread takes only the header, at the first byte, levels and
+declarations. Any other record in an unusual form sends the whole file to
+`load.blood`, which reads it on one thread, accepts keys in any order, and
+rejects unknown or repeated keys, bad UTF-8, lone surrogates, forward
+references and duplicate ids. Unused metadata may repeat. A second `format` is
+declined.
+
+This rule was missing at first, and an ill-typed definition was accepted
+because a term with swapped keys got the id of another one (`ASTRA-REVIEW2.md`).
+`graph_difference` now compares what the two readers build: names, levels,
+terms, declarations, blocks and task order. `BLEAN_COMPARE_READERS=1` runs it.
+They agree on Init, Std, Cedar, con-leche, all of Mathlib, and every small
+case that the fast reader takes.
+
+Checking has two passes. In the first, workers take runs of 32 tasks and the
+fast kernel checks them. In the second, the file is read again with an index
+and the reference checks what was left, in file order. If the first pass used
+the fast reader, the two graphs are compared first, and if they differ
+everything is checked again. The earliest failure
+is the verdict. If the first pass wastes much work on failures, the file is
+probably wrong, and everything not yet checked goes to the second pass.
+
+Workers are OS threads with 2 GiB of reserved stack. Blood 0.0.23 is the
+minimum version. It fixes a miscompile of triangular pair loops, a pattern
+this code uses.
+
+## 8. Known differences from Lean
+
+- Nested occurrences that differ only in binder annotations are merged into
+  one added family here. Lean 4.38 keeps them apart, so such a block could be
+  wrongly rejected.
+- Lean has no work limit. Files beyond ours are declined.
+- A declaration may use only earlier ones. Lean's replay visits what a
+  declaration needs first, so it also accepts a valid file in another order.
+  BLean rejects that, as Gruszka does.
+- Lean's reader wants consecutive ids. Gaps are accepted here.
+
+## 9. Response to the reviews
+
+Adopted from `ASTRA-REVIEW1.md`: a sequential reference first, generated
+recursors compared by syntax, explicit visibility, separate checked and
+inferred caches, and earliest-failure reporting.
+
+One claim there did not hold up. Changing a binder annotation in a supplied
+recursor type is accepted by stock 4.38, so erasing annotations is right for
+that comparison. A redundant `let` in a rule is rejected, as the review said.
+
+From `LEAN-KERNEL-ARENA-RUST-LEADERS.md`:
+
+| Idea | State |
+|---|---|
+| Walk both applications once when comparing arguments | Done in the fast kernel. The reference is still quadratic in the number of arguments. |
+| Limit the work of the argument probe, then resume | Done, 4,096 steps |
+| Flat applications | Done in the fast kernel |
+| Skip arguments that are proofs | Done, by the constant's own type |
+| Keep facts between declarations | Done within a worker, for 30,000 values |
+| Read large files in parallel | Done. Mathlib takes 1.9 s. |
+| Share closed, checked facts between workers | Measured and dropped, see section 13 |
+| Test levels against an independent oracle | Not started |
+
+From `ASTRA-REVIEW2.md`:
+
+| Finding | State |
+|---|---|
+| Parallel reader accepts a wrong definition | Fixed, see section 7 |
+| Header order, zero bytes, repeated format | Fixed |
+| `reachability` rejected, unknown primitives | Fixed, with pins for 4.34.1 and 4.35.0 |
+| Native exports in the test gate | `tests/test_native.py`, both oracles and a stricter fuzzer |
+| LeanOx exit code taken as a verdict | Fixed. It needs a complete, consistent summary. |
+| Reserved words as names in source | Fixed for all 115 or so that Lean 4.37 refuses |
+| Read-ahead, shared levels, case chains, parameter lists | Bounded or remembered |
+| Notes for every phase, also on failure | Done, `BLEAN_NOTES=1` |
+| Test that delays the first chunk | Not done. The bound follows from how turns are given out. |
+| Levels with more than 128 parameters in the reference | Not done, declined |
+| 2 GiB stacks, slow `unit-like-eta-fail`, `discarded-argument-chain` | Open |
+
+## 10. Size on Mathlib
+
+Mathlib has 113,031,998 terms, 3.4 GiB at 32 bytes each. The rest of the
+6.0 GB is names, declarations, parsing buffers and the workers' tables.
+
+## 11. The fast kernel
+
+**Values.** A closure pairs a stored term with an environment of just the
+variables that term uses. Values and environments are interned. An
+application is one head and one interned list of arguments. Arguments of up to
+100 nodes that cannot reduce are built at once, and the others wait
+unevaluated. The limit was 12 before. Building more of them lets equal arguments
+have equal ids, which saved 4% of the cycles on Mathlib. The
+head is the first cell of the interned list, so finding the list finds the
+application.
+
+An environment lists the variables its term uses, in order. The term's mask
+gives those below index 63. For the others the worker works out a list per
+term. Copying all variables in scope instead took 80 million cells in one
+con-leche declaration.
+
+**Universe parameters** are numbered by position, so facts about one
+declaration's parameters hold for the next one's.
+
+**Variables.** Each value has a rank, the highest rank of the variables it
+mentions, or zero. A variable for a new binder is named by its type and by a
+rank just above both that type and every value the binder's body can mention.
+Two consequences follow:
+
+- It is fresh. A value cannot mention a variable that ranks above it, and
+  neither can the types of its variables. Evaluation and inference add none.
+- Opening the same binder again gives the same variable, so earlier results
+  are found again. On one Mathlib declaration this cut the time from 92 s to
+  4 s.
+
+**Keys.** Equal terms can be split over environments in many ways, and so have
+different ids. A key names the term with its environment substituted in. Keys
+are worked out only once a declaration has taken 50,000 steps. They stop
+failed comparisons from being repeated under other ids.
+
+**Comparison.** Two applications of one constant are compared by their
+arguments first, within the probe's limit. An argument is skipped if the
+constant's type makes it a proof: when the other arguments agree, both proofs
+have the same type. After the probe the order is the reference's. Both equal
+and unequal pairs are remembered. A wrong "unequal" could only cause a
+fallback.
+
+**Unfolding by cases** (`value_cases.blood`). A match unfolds to a `casesOn`,
+that to a recursor, and its rule to one case applied to a constructor's fields.
+When the value looked at is a constructor, the worker binds the fields and goes
+on in that case, and builds nothing in between. The shapes are read from the
+definition and the recursor's rules, never from names. Rule K, families that
+may be propositions, and values that are not constructors take the usual path.
+This cut 13% of the cycles on Init and 2% on Mathlib.
+
+A shared application also remembers its last value with the variables it had
+then, so evaluating it again needs no environment.
+
+**Checking.** A lambda is checked against a function type binder by binder, so
+its body is inferred once.
+
+Terms often share the start of an application, as in `f a b c` and `f a b d`.
+After checking an argument, the worker stores where the function's type stands,
+under the application so far and its environment. The next application with the
+same start, in the same environment, goes on from there. The term and
+environment fix every value involved, so this is the same kind of fact as a
+stored type. It skips about a quarter of the argument checks on Mathlib.
+
+The type wanted for an argument is first compared with the type found without
+building it (`stands`). A yes needs the same heads, arguments, universe levels
+and environments that building it would give. A no only means it is built.
+This settled 52% of the arguments on Mathlib. Sorts, a further 28%, were added
+after that count.
+
+**Limits.** Each declaration gets 100 million steps. The largest on Mathlib
+takes 49 million. Long environments and large numbers are charged by size, and
+so is storing a number: counting down from a huge one used to fill the memory.
+More than 128 universe parameters are left
+to the reference.
+
+## 12. Testing the fast kernel
+
+`tools/fuzz.py` changes valid exports. Half the trials corrupt references and
+compare the two kernels. The other half rewrite the layout, with other key
+orders, spaces and gaps in ids, and the verdict must stay the same. Some also
+repeat an id or refer forward, which must not be accepted. After the fixes for
+the second review these all agreed:
+
+- 3,000 trials on 223 small exports
+- 800 trials on 221 exports of format 3.2, also checked by stock Lean 4.38
+- 1,500 trials on exports from `tools/deep.py`, nested under up to 270 binders
+- 200 trials on the first 12,152 declarations of Init, which exercises facts
+  kept between declarations
+
+Against the build before those fixes, 75 of 1,000 layout trials fail. The
+corruption trials alone, over 140,000 of them, never found that fault, because
+they change numbers and not the form of a record.
+
+Earlier runs found four other faults, now fixed: a crash while naming an
+auxiliary type in an error message, unlimited work on very large numbers,
+unlimited memory when counting down from one, and minutes spent on a file that
+was already known to be wrong.
+
+A blind spot remains. Both kernels share the store, levels and big numbers, so
+a fault there shows up only against stock Lean.
+
+## 13. What did not help
+
+Measured on Init and Mathlib, and taken out again:
+
+- Comparing unevaluated arguments by their text, with allowances from 32 to
+  512 steps. In a sample of Mathlib, 55% of the argument comparisons that
+  succeed differ only in what has been evaluated, but the failed looks cost
+  more than the successful ones saved.
+- Comparing by shape before evaluating the two sides.
+- Longer sessions. Keeping 100,000 values instead of 30,000 takes 3% fewer
+  instructions on Mathlib but more time, because the tables no longer fit in
+  cache. For the same reason a table that one large declaration grew starts
+  small again in the next session.
+- Sharing checked closed terms between workers. Checking them again takes
+  about 1% of the steps on Mathlib, so this was measured and not built.
+- Term rows of 16, 20 or 24 bytes instead of 32. The 24-byte row saves 0.9 GB
+  on Mathlib but takes 2% longer, because its facts must be unpacked.
+- Remembering the last delayed value of a term, as is done for evaluated ones.
+- Building applications and environments from an argument's value when it is
+  already known.
+- Comparing two closures of one term by their variables first. It saved 1%,
+  which is not worth another way to say yes.
+- Keeping each table's keys next to its values.
+- Link-time optimization and `--opt 3`, which changed nothing.
+
+The workers finish within 30 ms of each other on Mathlib and the serial setup
+takes 1 ms, so scheduling has nothing left to give.
+
+Counted on Init before unfolding by cases, half of the unfoldings repeated work
+from an earlier session. Keeping more values avoids that but costs as much in
+cache misses, so making fewer values per step is what pays.

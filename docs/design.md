@@ -64,9 +64,10 @@ disregard binder names and numeric ids, then calls stock Lean's checker.
 only positive result for a full Gruszka check is exit 0 and the exact
 line `accepted`. No subset or incremental mode is requested. For a source
 check, a private directory holds the export for the duration of replay.
-For external NDJSON and Susz, the entire check belongs to Gruszka. The
-Blood evaluator does not read those formats yet. When enabled, LeanOx
-handles only a Gruszka packing decline on NDJSON. Its verdict names the
+For `check` on external NDJSON and Susz, the entire check belongs to Gruszka.
+`native` on NDJSON uses the kernel in [kernel-design.md](kernel-design.md)
+instead. When enabled, LeanOx
+handles only an explicit Gruszka decline on NDJSON. Its verdict names the
 second checker. Keep inputs stable throughout a run.
 
 ## What we took from other kernels

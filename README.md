@@ -2,8 +2,9 @@
 
 BLean is an experimental implementation of Lean 4 in [Blood](https://blood-lang.org/).
 It has a native parser, dependent type checker and exporter for a fragment of
-Lean 4.37. It also runs [Gruszka](https://github.com/jasisz/gruszka) on full
-Lean and Mathlib exports.
+Lean 4.37, and a [kernel](docs/kernel-design.md) that checks full Lean and
+Mathlib exports. It can also run [Gruszka](https://github.com/jasisz/gruszka)
+on them for a second opinion.
 
 [Design and references](docs/design.md) · [Measurements](BENCHMARKS.md)
 
@@ -32,13 +33,15 @@ no external tools. The `check` command looks up `gruszka` on PATH or uses
 | Command | What happens |
 | --- | --- |
 | `blean native [-j N] FILE.lean` | Blood resolves names, elaborates binders and checks every declaration in parallel. |
+| `blean native [-j N] FILE.ndjson` | BLean's own kernel checks an export of format 3.1 or 3.2. No other checker runs. |
 | `blean export FILE.lean` | Blood checks the source and writes a Lean 4.37 NDJSON export to stdout. |
 | `blean check [-j N] FILE.lean` | The native checker runs first. Gruszka then rechecks the generated export. |
 | `blean check [-j N] FILE.ndjson` | Gruszka packs the export in memory and checks it. |
 | `blean check [-j N] FILE.susz` | Gruszka checks an existing binary export. |
 
-`-j` takes 1 through 256. The Blood runtime caps native concurrency at its
-pool width. An exit code of 0 means the requested operation succeeded.
+`-j` takes 1 through 256. For source, the Blood runtime caps concurrency at
+its pool width. For an export it is the number of checking threads, each with
+2 GiB of reserved address space, and reading uses a few more. An exit code of 0 means the requested operation succeeded.
 Code 1 indicates a source error or kernel rejection. Code 2 indicates
 usage, an operational failure, a resource limit or a declined check.
 
@@ -68,6 +71,10 @@ not the translation from the original source.
 ## Verification
 
 * `make test` runs Blood and command-line tests, including a corrupted proof.
+* `make test` also runs the native export checker on small right and wrong
+  files, with both of its kernels, at one and eight workers.
+* `make fuzz` changes valid exports and compares verdicts. `make corpus`
+  prepares its inputs from the Arena's published cases.
 * `make oracle` needs elan with the Lean version in `lean-toolchain`. It
   compiles the examples with stock Lean, compares kernel digests including
   proof bodies, replays BLean's output with `leanchecker`, and rechecks the
@@ -77,7 +84,7 @@ not the translation from the original source.
   [LeanOx](https://github.com/querygraph/leanox) at one and eight workers.
   It downloads a verified LeanOx 0.3.3 release under `.tools` if
   `BLEAN_LEANOX` is unset. The macOS build needs Homebrew GMP.
-  When Gruszka declines to pack NDJSON, the runner gives LeanOx the
+  When Gruszka declines an NDJSON check, the runner gives LeanOx the
   original file. It reports the number of retries. A rejection is final.
 * `make arena-gruszka` disables retries. It currently exits nonzero
   because Susz declines four exports that declare the anonymous name.
