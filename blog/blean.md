@@ -1,6 +1,6 @@
 # BLean: a Lean proof checker written in Blood
 
-![A smiling pterodactyl in a Dracula cape flies past a golden full moon over Transylvania, watched by a robot, Alexy and a green alien](../cover/blean-headboard-transylvania-wide.png)
+![From a castle window, a robot, Alexy and a green alien watch a smiling pterodactyl in a Dracula cape fly past a golden full moon over Transylvania.](../cover/blean-headboard-transylvania-castle.png)
 
 *December 26, 2026 · by Alexy Khrabrov*
 
