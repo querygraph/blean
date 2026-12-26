@@ -49,8 +49,8 @@ priv fn closures(mut k: Machine, s: Store, a: u32, b: u32) -> bool fails { Probl
     let n: u32 = 0
     let (x, y) = (t, u)
     while opens(s, x, functions || tof) && opens(s, y, functions || uof) {
-        let f = Frame { term: t, env: tenv, base, n }
-        let g = Frame { term: u, env: uenv, base, n }
+        let f = frame(k, s, t, tenv, base, n)
+        let g = frame(k, s, u, uenv, base, n)
         let (d, p) = binder(s, x)
         let (e, q) = binder(s, y)
         let left = k.eval(s, d, f)?
@@ -65,8 +65,8 @@ priv fn closures(mut k: Machine, s: Store, a: u32, b: u32) -> bool fails { Probl
         x = p
         y = q
     }
-    let left = result(mut k, s, x, Frame { term: t, env: tenv, base, n }, tof)?
-    let right = result(mut k, s, y, Frame { term: u, env: uenv, base, n }, uof)?
+    let left = result(mut k, s, x, frame(k, s, t, tenv, base, n), tof)?
+    let right = result(mut k, s, y, frame(k, s, u, uenv, base, n), uof)?
     k.stack.truncate(base)
     k.equal(s, left, right)?
 }

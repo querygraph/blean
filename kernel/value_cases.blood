@@ -179,7 +179,7 @@ priv fn by_cases(mut k: Machine, s: Store, d: u32, value: u32, base: u64, n: u64
         start = k.stack.len()
         for i in 0..arity { k.stack.push(k.stack[base + i]) }
     }
-    let f = Frame { term: whole, env, base: start, n: arity.to_u32() }
+    let f = frame(k, s, whole, env, start, arity.to_u32())
     let taken = false
     loop {
         // Here the frame ends the stack.
