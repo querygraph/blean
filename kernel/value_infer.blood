@@ -298,13 +298,27 @@ priv fn ready(k: Machine, w: u32, n: u64) -> bool {
 }
 
 // Is `v` the value of `t` in this frame? This only looks, and a no means
-// nothing.
+// nothing. A variable or a constant is answered where it is asked.
+@inline
 priv fn stands(k: Machine, s: Store, t: u32, f: Frame, v: u32) -> bool {
     match s.rows[t.to_u64()].node {
         .Var(i) => {
             let x = frame_get(k, s, f, i)
             x != 0 && (x == v || (k.at(x) is .Thunk(_, _) && k.memo[x.to_u64()].core == v))
         },
+        .Const(_, _) | .Sort(_) => {
+            let c: u32 = if (s.rows[t.to_u64()].loose & HAS_LEVELS) != 0 { frame_context(k, f) } else { 0 }
+            let (have, x) = k.constants[fixed_slot(t, c)]
+            have == pair(t, c) && x == v
+        },
+        _ => stands_built(k, s, t, f, v),
+    }
+}
+
+// `stands` for a term with parts.
+@inline(never)
+priv fn stands_built(k: Machine, s: Store, t: u32, f: Frame, v: u32) -> bool {
+    match s.rows[t.to_u64()].node {
         .App(_, _) => match k.at(v) {
             .App(h, e) => {
                 let i = k.env_at[e.to_u64()].to_u64()
@@ -319,11 +333,6 @@ priv fn stands(k: Machine, s: Store, t: u32, f: Frame, v: u32) -> bool {
             },
             .Thunk(u, e) => t == u && closes_to(k, s, t, f, e),
             _ => false,
-        },
-        .Const(_, _) | .Sort(_) => {
-            let c: u32 = if (s.rows[t.to_u64()].loose & HAS_LEVELS) != 0 { frame_context(k, f) } else { 0 }
-            let (have, x) = k.constants[fixed_slot(t, c)]
-            have == pair(t, c) && x == v
         },
         .Lam(_, _) => match k.at(v) { .Lam(u, e) => t == u && closes_to(k, s, t, f, e), _ => false },
         .Pi(_, _) => match k.at(v) { .Pi(u, e) => t == u && closes_to(k, s, t, f, e), _ => false },
