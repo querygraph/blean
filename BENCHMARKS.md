@@ -43,18 +43,18 @@ leanchecker --from-export build/Scale.ndjson
 
 ## Exports checked by BLean's own kernel
 
-December 26, 2026, commit `0c3bbe3`, built with `make pgo`. Eight workers,
+December 26, 2026, commit `1155d10`, built with `make pgo`. Eight workers,
 three runs each, taking turns with Gruszka's release build on a machine that
 was busy with other work. The table gives the range in seconds, and
 instructions in billions as counted by `/usr/bin/time -l`.
 
 | Export | BLean, s | Gruszka, s | BLean, instr. | Gruszka, instr. | BLean, GB | Gruszka, GB |
 | --- | ---: | ---: | ---: | ---: | ---: | ---: |
-| Init 4.38.0-rc1 | 0.44–0.47 | 0.61–0.67 | 29 | 26 | 0.41 | 0.46 |
-| con-leche | 0.86–0.94 | 1.11–1.15 | 52 | 48 | 0.77 | 0.83 |
-| Cedar | 1.14–1.27 | 1.40–1.48 | 66 | 57 | 0.81 | 0.97 |
-| Std | 0.84–1.15 | 1.05–1.19 | 53 | 42 | 0.72 | 0.74 |
-| Mathlib 4.38.0-rc1 | 9.60–10.02 | 10.87–11.04 | 498 | 405 | 5.5 | 4.9 |
+| Init 4.38.0-rc1 | 0.44–0.48 | 0.63–0.66 | 28 | 26 | 0.42 | 0.48 |
+| con-leche | 0.83–0.87 | 1.15–1.16 | 52 | 48 | 0.77 | 0.79 |
+| Cedar | 1.13–1.15 | 1.42–1.46 | 65 | 57 | 0.80 | 0.96 |
+| Std | 0.80–0.82 | 1.03–1.05 | 51 | 42 | 0.71 | 0.75 |
+| Mathlib 4.38.0-rc1 | 9.48–10.29 | 11.14–11.72 | 483 | 406 | 5.5 | 4.9 |
 
 BLean finishes sooner here but executes more instructions, and the Arena ranks
 by instructions. Memory is the highest peak of the three runs.
