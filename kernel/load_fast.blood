@@ -31,6 +31,80 @@ pub struct Rows {
     // copied to `text`, since what was read is gone when they are needed.
     others: Vec<Other> = [],
     text: Vec<u8> = [],
+    // How an application line ends when its id is `tail_for`: `},"ie":` with
+    // the id's first digit, then its other digits with the closing brace.
+    // The id of a line is known beforehand, so its text is compared and not
+    // read. `tail_left` ids more can be written by counting the last digit
+    // up, and `tail_left2` times the digit before it can.
+    tail_for: u64 = NO_TAIL,
+    tail_head: u64 = 0,
+    tail_rest: u64 = 0,
+    tail_mask: u64 = 0,
+    tail_digits: u64 = 0,
+    tail_unit: u64 = 0,
+    tail_left: u64 = 0,
+    tail_left2: u64 = 0,
+}
+
+priv const NO_TAIL: u64 = 18446744073709551615
+// `},"ie":` as eight bytes read at once, with room for a digit on top.
+priv const TAIL_HEAD: u64 = 16363367600106621
+
+// Write the tail for `id`. Ids of one digit or of ten are read the long way.
+@inline(never)
+priv fn retail(mut r: Rows, id: u64) {
+    if id < 10 || id >= 1000000000 {
+        r.tail_for = NO_TAIL
+        r.tail_left = 0
+        r.tail_left2 = 0
+        return
+    }
+    let n = id
+    let rest: u64 = 0
+    let m: u64 = 0
+    while n >= 10 {
+        rest = (rest << 8) | (48 + n % 10)
+        n = n / 10
+        m += 1
+    }
+    r.tail_head = TAIL_HEAD | ((48 + n) << 56)
+    // With nine digits the brace is the seventeenth byte, and looked at apart.
+    if m < 8 { rest = rest | (125 << (8 * m)) }
+    r.tail_rest = rest
+    r.tail_mask = if m >= 7 { NO_TAIL } else { (1 << (8 * (m + 1))) - 1 }
+    r.tail_digits = m
+    r.tail_unit = 1 << (8 * (m - 1))
+    r.tail_left = 9 - id % 10
+    r.tail_left2 = if m >= 2 { 9 - (id / 10) % 10 } else { 0 }
+    r.tail_for = id
+}
+
+// Is the tail at `p`? It reads seventeen bytes from there.
+@inline
+priv fn tail_at(r: Rows, b: [u8], p: u64) -> bool {
+    std.bytes.load_u64_le(b, p) == r.tail_head
+        && (std.bytes.load_u64_le(b, p + 8) & r.tail_mask) == r.tail_rest
+        && (r.tail_digits < 8 || b[p + 16] == 125)
+}
+
+// Make the tail that of `id`, which is mostly the one after.
+@inline
+priv fn tail_to(mut r: Rows, id: u64) {
+    let behind = id.wrapping_sub(r.tail_for)
+    if behind == 0 { return }
+    if behind <= r.tail_left {
+        r.tail_rest += r.tail_unit * behind
+        r.tail_left -= behind
+        r.tail_for = id
+    } else if behind == r.tail_left + 1 && r.tail_left2 > 0 {
+        // The last digit turns to zero and the one before it counts up.
+        r.tail_rest = r.tail_rest - (9 - r.tail_left) * r.tail_unit + (r.tail_unit >> 8)
+        r.tail_left = 9
+        r.tail_left2 -= 1
+        r.tail_for = id
+    } else {
+        retail(mut r, id)
+    }
 }
 
 @derive(Copy)
@@ -151,6 +225,17 @@ priv fn application_line(mut r: Rows, b: [u8], mut p: u64) fails { Irregular } {
     let a = digits(b, mut p)?
     word(b, mut p, ",\"fn\":")?
     let f = digits(b, mut p)?
+    if !r.nodes.is_empty() {
+        // The id must be the next one, so the line can only end one way.
+        let id = r.first_node + r.nodes.len()
+        tail_to(mut r, id)
+        if r.tail_for == id && p + 17 <= b.len() {
+            if !tail_at(r, b, p) { fail Irregular {} }
+            p += r.tail_digits + 9
+            r.nodes.push(.App(below(f, id)?, below(a, id)?))
+            return
+        }
+    }
     word(b, mut p, "},\"ie\":")?
     let id = term_id(mut r, b, mut p)?
     word(b, mut p, "}")?
@@ -608,4 +693,50 @@ priv fn load_open(fd: std.os.Fd, size: u64, workers: u64) -> Option<Store> needs
     for t in types { if (store.rows[t.to_u64()].loose & LOOSE) != 0 { return .None } }
     try { finish(mut store)? } catch { Problem { .. } => { return .None } }
     .Some(store)
+}
+
+priv fn same_tail(a: Rows, b: Rows) -> bool {
+    a.tail_for == b.tail_for && (a.tail_for == NO_TAIL || (a.tail_head == b.tail_head && a.tail_rest == b.tail_rest &&
+        a.tail_mask == b.tail_mask && a.tail_digits == b.tail_digits && a.tail_unit == b.tail_unit &&
+        a.tail_left == b.tail_left && a.tail_left2 == b.tail_left2))
+}
+
+test "the end of an application line is the text of its id" {
+    let r = Rows {}
+    let starts: Vec<u64> = [0, 85, 960, 9940, 99930, 999920, 9999910, 99999900, 999999890, 123456780, 2147483600]
+    for from in starts {
+        for step in 1..24 {
+            let id = from
+            while id < from + 260 {
+                // Counted up to, as while reading, and written afresh.
+                tail_to(mut r, id)
+                let fresh = Rows {}
+                retail(mut fresh, id)
+                assert same_tail(r, fresh)
+                if id < 10 || id >= 1000000000 {
+                    assert r.tail_for == NO_TAIL
+                } else {
+                    assert r.tail_for == id
+                    let t: Vec<u8> = []
+                    t.push_str("},\"ie\":${id}}")
+                    let n = t.len()
+                    assert n == r.tail_digits + 9
+                    t.push_str("\n{\"app\":{\"arg\":1")
+                    assert tail_at(r, t.view_of(), 0)
+                    // Every byte of it counts, and none after it.
+                    for i in 0..n {
+                        let u = t.clone()
+                        u[i] = u[i] ^ 1
+                        assert !tail_at(r, u.view_of(), 0)
+                    }
+                    for i in n..n + 9 {
+                        let u = t.clone()
+                        u[i] = u[i] ^ 1
+                        assert tail_at(r, u.view_of(), 0)
+                    }
+                }
+                id += step
+            }
+        }
+    }
 }
