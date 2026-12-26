@@ -848,7 +848,7 @@ priv fn eval_application(mut k: Machine, s: Store, t: u32, f: Frame) -> u32 fail
         if have == pair(head, c) { h = v }
     }
     if h == 0 { h = k.eval(s, head, f)? }
-    let r = if k.at(h) is .Const(_, _) { k.join(h, base, n)? } else { k.apply(s, h, base, n)? }
+    let r = if k.at(h) is .Const(_, _) { join_fresh(mut k, h, base, n)? } else { k.apply(s, h, base, n)? }
     k.stack.truncate(base)
     k.depth -= 1
     if fixed { k.constants[slot] = (key, r) }
@@ -894,6 +894,7 @@ priv fn forced(mut k: Machine, s: Store, v: u32) -> u32 fails { Problem } {
 // A value that is no function, applied to `n` values on the stack.
 pub fn Machine.join(mut k: Machine, v: u32, base: u64, n: u64) -> u32 fails { Problem } {
     if n == 0 { return v }
+    if !(k.at(v) is .App(_, _)) { return join_fresh(mut k, v, base, n)? }
     k.tmp.clear()
     let h = v
     if k.at(v) is .App(f, e) {
@@ -914,6 +915,65 @@ pub fn Machine.join(mut k: Machine, v: u32, base: u64, n: u64) -> u32 fails { Pr
     k.memo.push(Memo { rank: std.num.max(k.rank(h), k.env_rank[args.to_u64()]) })
     k.env_app[args.to_u64()] = id
     id
+}
+
+// `join` for a head that is no application. The arguments are looked up where
+// they are, on the stack, and copied only if they are new.
+priv fn join_fresh(mut k: Machine, h: u32, base: u64, n: u64) -> u32 fails { Problem } {
+    let z = mix(n + 1, h)
+    for c in k.stack.view_of()[base..base + n] { z = mix(z, c) }
+    let mask = k.env_slots.len() - 1
+    let tag = tag_of(z)
+    let i = (z >> 7) & mask
+    let args: u32 = 0
+    loop {
+        let slot = k.env_slots[i]
+        if slot == 0 { break }
+        if (slot & (ID ^ 4294967295)) == tag {
+            let id = (slot & ID).to_u64()
+            let at = k.env_at[id].to_u64()
+            if k.env_at[id + 1].to_u64() - at == n + 1 && k.cells[at] == h
+                && same_cells(k.cells.view_of()[at + 1..at + 1 + n], k.stack.view_of()[base..base + n]) {
+                args = id.to_u32()
+                break
+            }
+        }
+        i = (i + 1) & mask
+    }
+    if args != 0 {
+        let old = k.env_app[args.to_u64()]
+        if old != 0 { return old }
+    } else {
+        // As in `intern_env`.
+        k.steps += (n + 1) / 8
+        args = k.env_rank.len().to_u32()
+        let rank: u32 = 0
+        k.cells.push(h)
+        for j in base..base + n {
+            let c = k.stack[j]
+            k.cells.push(c)
+            rank = std.num.max(rank, k.rank(c))
+        }
+        if k.cells.len() >= 2147483648 || args >= ID { fail limit("environment arena") }
+        k.env_at.push(k.cells.len().to_u32())
+        k.env_rank.push(rank)
+        k.env_app.push(0)
+        k.env_slots[i] = args | tag
+        if k.env_rank.len() * 2 > k.env_slots.len() { grow_envs(mut k) }
+    }
+    let id = k.vals.len().to_u32()
+    if id >= ID { fail limit("value arena") }
+    k.vals.push(.App(h, args))
+    k.memo.push(Memo { rank: std.num.max(k.rank(h), k.env_rank[args.to_u64()]) })
+    k.env_app[args.to_u64()] = id
+    id
+}
+
+@inline
+priv fn same_cells(a: [u32], b: [u32]) -> bool {
+    if a.len() != b.len() { return false }
+    for i in 0..a.len() { if a[i] != b[i] { return false } }
+    true
 }
 
 pub fn Machine.join_one(mut k: Machine, v: u32, a: u32) -> u32 fails { Problem } {
