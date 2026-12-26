@@ -12,10 +12,9 @@ repository or its history, so the target is "Remaining work" in `design.md`.
 `blean native FILE.ndjson` uses this kernel. On the 492 small Arena cases it
 gets all 492 right at one and at eight workers. It accepts every large
 export tried, from Lean 4.34.0-rc2 to 4.38.0-rc1. On x86 Linux commit
-`a1410fd` ran the Arena's full set with its own tool: 499 scored cases right, the
-other two, `nat-pow-huge` and `discarded-argument-chain`, declined, none wrong. Both
-are decided since, which the full set has yet to confirm there. With eight workers on a shared virtual machine
-Mathlib took 47.9 s and 12.4 GB, `cslib` 16.2 s and `navier-stokes-euler` 13.9 s.
+`44c757f` ran the Arena's full set with its own tool: all 501 scored cases
+right, none declined. With eight workers on a shared virtual machine Mathlib
+took 29.9 s and 12.4 GB, `cslib` 10.8 s and `navier-stokes-euler` 8.5 s.
 Seconds on an Apple M-series Mac with eight
 workers, including reading the file:
 
