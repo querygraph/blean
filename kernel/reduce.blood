@@ -120,8 +120,6 @@ priv fn expand(mut k: Checker, s: Store, r: Recursor, major: u32) -> u32 fails {
     let name = s.decls[fam.decl.to_u64()].name
     let .Const(head, us) = k.at(s, k.head(s, ty)) else { return major }
     if head != name || k.arity(s, ty) < fam.np.to_u64() || fam.ctors.is_empty() { return major }
-    // Lean 4.36 leaves proofs alone here.
-    if s.legacy && k.is_prop(s, ty)? { return major }
     let c = k.node(s, .Const(fam.ctors[0], us))?
     for i in 0..fam.np.to_u64() { c = k.app(s, c, k.argument(s, ty, i))? }
     for i in 0..fam.fields {

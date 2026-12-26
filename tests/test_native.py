@@ -137,10 +137,11 @@ class NativeTests(unittest.TestCase):
         self.check(text([META, *ROWS, json.dumps(block, separators=(",", ":"))]), 2, "without recursors")
 
     def test_a_recursor_on_a_proof_of_a_structure(self):
-        # T : Prop has one constructor, with a proof as its only field. Lean 4.38
-        # takes any proof of T for the constructor applied to its projection,
-        # 4.36 does not.
-        for old, status in ((False, 0), (True, 1)):
+        # T : Prop has one constructor, with a proof as its only field. Lean 4.37
+        # and 4.38 take any proof of T for the constructor applied to its
+        # projection. 4.35 and 4.36 do not, but older exports are checked by the
+        # rules of 4.37, and one of 4.34 (navier-stokes-euler) needs this.
+        for old in (False, True):
             e = reuse.Export()
             e.axiom("p", e.sort(0))
             p, T, v = e.const("p"), e.const("T"), e.var
@@ -163,9 +164,9 @@ class NativeTests(unittest.TestCase):
             reuse.equal(e, step, e.a)
             data = e.data()
             if old:
-                data = data.replace(b'"3.2.0"', b'"3.1.0"').replace(b"4.38.0-rc1", b"4.36.0")
+                data = data.replace(b'"3.2.0"', b'"3.1.0"').replace(b"4.38.0-rc1", b"4.37.0")
             with self.subTest(old=old):
-                self.check(data, status, "t: value has the wrong type" if old else "checked")
+                self.check(data, 0, "checked")
 
     def test_a_family_with_other_parameters_that_reduces_away(self):
         # T (p : Type) : Type, whose field has the type (fun _ => A) (T p). Lean

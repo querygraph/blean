@@ -175,6 +175,11 @@ this code uses.
 - A declaration may use only earlier ones. Lean's replay visits what a
   declaration needs first, so it also accepts a valid file in another order.
   BLean rejects that, as Gruszka does.
+- Exports of format 3.1 are checked by the rules of Lean 4.37, whatever version
+  wrote them. 4.35 and 4.36 do not use structure eta on proofs in a recursor step
+  and reject what depends on it. 4.37 does, and the Arena's navier-stokes-euler,
+  written by 4.34, needs it. We once took 4.36's rule for all of them, and only
+  the full Arena set showed the mistake.
 - Lean's reader wants consecutive ids. Gaps are accepted here.
 - An inductive block without its recursors is declined. Lean adds them.
 - Lean refuses to compute numbers over 128 MB even where the statement is true
@@ -392,10 +397,9 @@ the second review these all agreed:
   them with that build
 
 [lojok](https://github.com/pmatos/lojok) (MIT) has 3,318 small exports with the
-verdicts of stock Lean. They found one difference in the rules: for exports of
-Lean 4.36 structure eta was also used on proofs in a recursor step, which only 4.38
-does. That is fixed. The other 46 files that BLean accepts and Lean does not are
-the differences listed in section 8, and none of them proves anything false. About
+verdicts of stock Lean. The 47 files it
+accepts and Lean does not are the differences listed in section 8, and none of them
+proves anything false. About
 360 files leave out recursors and were run with a build that allows it. Builds with colliding
 hashes, one entry in each table, keys from the first step, or a new session for
 every declaration give the same verdicts.
