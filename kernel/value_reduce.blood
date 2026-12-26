@@ -276,7 +276,13 @@ pub fn Machine.unfold(mut k: Machine, s: Store, v: u32, d: u32) -> u32 fails { P
     r
 }
 
+@inline
 pub fn Machine.whnf(mut k: Machine, s: Store, v: u32) -> u32 fails { Problem } {
+    let hit = k.memo[v.to_u64()].full
+    if hit != 0 { hit } else { whnf_new(mut k, s, v)? }
+}
+
+priv fn whnf_new(mut k: Machine, s: Store, v: u32) -> u32 fails { Problem } {
     let first = k.force(s, v)?
     if !(k.at(first) is .App(_, _) | .Proj(_, _, _) | .Const(_, _)) { return first }
     let hit = k.memo[first.to_u64()].full

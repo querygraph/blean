@@ -296,6 +296,11 @@ wider entries for all cost more in cache misses than they saved. This took 6%
 of the instructions off Mathlib. The types of terms with up to 5 variables are
 looked up the same way.
 
+Evaluating an application is the operation done most, 400 million times on
+Mathlib. It handles variables, plain applications and constant heads itself, and
+looks up its environment once for all variables it reads. This and the same
+care in `verify` and `whnf` took 8% of the instructions off Mathlib.
+
 **Checking.** A lambda is checked against a function type binder by binder, so
 its body is inferred once.
 
@@ -386,6 +391,10 @@ Measured on Init and Mathlib, and taken out again:
   worst declaration and adds 6% to all of Mathlib.
 - Laying out an environment in the arena and not in a buffer first. It takes 1%
   more instructions and at most 1% fewer cycles.
+- Checking a term's id in the export against the digits it must have, and not
+  reading it. Loading takes 5% fewer instructions but 13% more cycles.
+- Checking large applications, and those headed by a local variable, by their
+  values too. It changed nothing.
 - Argument probes of 256, 1,024 or 32,768 steps instead of 4,096.
 
 On Mathlib two thirds of the steps are comparisons, but only 7% of those

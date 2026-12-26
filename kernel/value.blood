@@ -424,6 +424,29 @@ priv fn frame_get(k: Machine, s: Store, f: Frame, i: u32) -> u32 {
     if i < f.n { k.stack[f.base + (f.n - 1 - i).to_u64()] } else { env_get(k, s, f.term, f.env, i - f.n) }
 }
 
+// What it takes to read many variables of one frame.
+@derive(Copy)
+priv struct View {
+    mask: u64,
+    start: u64,
+}
+
+@inline
+priv fn view(k: Machine, s: Store, f: Frame) -> View {
+    View { mask: s.rows[f.term.to_u64()].mask, start: k.env_at[f.env.to_u64()].to_u64() + 1 }
+}
+
+// The same as `frame_get`.
+@inline
+priv fn view_get(k: Machine, s: Store, f: Frame, w: View, i: u32) -> u32 {
+    if i < f.n { return k.stack[f.base + (f.n - 1 - i).to_u64()] }
+    let j = i - f.n
+    if j >= 63 { return env_get(k, s, f.term, f.env, j) }
+    let one: u64 = 1
+    let bit = one << j.to_u64()
+    if (w.mask & bit) == 0 { 0 } else { k.cells[w.start + (w.mask & (bit - 1)).popcount()] }
+}
+
 priv fn variable(k: Machine, s: Store, f: Frame, i: u32) -> u32 fails { Problem } {
     let v = frame_get(k, s, f, i)
     if v == 0 { fail bad("unbound variable") }
@@ -520,11 +543,12 @@ pub fn Machine.close(mut k: Machine, s: Store, child: u32, f: Frame) -> u32 fail
     k.tmp.clear()
     k.tmp.push(if (loose & HAS_LEVELS) != 0 { frame_context(k, f) } else { 0 })
     let one: u64 = 1
+    let look = view(k, s, f)
     let rest = mask & ((one << 63) - 1)
     while rest != 0 {
         let i = rest.trailing_zeros().to_u32()
         rest = rest & (rest - 1)
-        let v = frame_get(k, s, f, i)
+        let v = view_get(k, s, f, look, i)
         if v == 0 { fail bad("unbound variable") }
         k.tmp.push(v)
     }
@@ -629,10 +653,11 @@ priv fn recall(k: Machine, s: Store, place: u64, t: u32, f: Frame) -> u32 {
 @inline
 priv fn stood(k: Machine, s: Store, x: Recent, t: u32, f: Frame) -> bool {
     if (s.rows[t.to_u64()].loose & HAS_LEVELS) != 0 && x.context != frame_context(k, f) { return false }
+    let w = view(k, s, f)
     let rest = s.rows[t.to_u64()].mask
     let j: u64 = 0
     while rest != 0 {
-        if x.used[j] != frame_get(k, s, f, rest.trailing_zeros().to_u32()) { return false }
+        if x.used[j] != view_get(k, s, f, w, rest.trailing_zeros().to_u32()) { return false }
         rest = rest & (rest - 1)
         j += 1
     }
@@ -643,10 +668,11 @@ priv fn stood(k: Machine, s: Store, x: Recent, t: u32, f: Frame) -> bool {
 @inline
 priv fn recent(k: Machine, s: Store, t: u32, f: Frame, value: u32) -> Recent {
     let x = Recent { term: t, context: frame_context(k, f), value }
+    let w = view(k, s, f)
     let rest = s.rows[t.to_u64()].mask
     let j: u64 = 0
     while rest != 0 {
-        x.used[j] = frame_get(k, s, f, rest.trailing_zeros().to_u32())
+        x.used[j] = view_get(k, s, f, w, rest.trailing_zeros().to_u32())
         rest = rest & (rest - 1)
         j += 1
     }
@@ -671,10 +697,11 @@ priv fn recall_broad(k: Machine, s: Store, t: u32, f: Frame) -> u32 {
     let (term, context, value) = k.broad[place]
     if term != t { return 0 }
     if (s.rows[t.to_u64()].loose & HAS_LEVELS) != 0 && context != frame_context(k, f) { return 0 }
+    let w = view(k, s, f)
     let rest = s.rows[t.to_u64()].mask
     let j = place * BROAD_USED
     while rest != 0 {
-        if k.broad_used[j] != frame_get(k, s, f, rest.trailing_zeros().to_u32()) { return 0 }
+        if k.broad_used[j] != view_get(k, s, f, w, rest.trailing_zeros().to_u32()) { return 0 }
         rest = rest & (rest - 1)
         j += 1
     }
@@ -684,10 +711,11 @@ priv fn recall_broad(k: Machine, s: Store, t: u32, f: Frame) -> u32 {
 @inline(never)
 priv fn keep_broad(mut k: Machine, s: Store, t: u32, f: Frame, value: u32) {
     let place = t.to_u64() & (BROAD - 1)
+    let w = view(k, s, f)
     let rest = s.rows[t.to_u64()].mask
     let j = place * BROAD_USED
     while rest != 0 {
-        k.broad_used[j] = frame_get(k, s, f, rest.trailing_zeros().to_u32())
+        k.broad_used[j] = view_get(k, s, f, w, rest.trailing_zeros().to_u32())
         rest = rest & (rest - 1)
         j += 1
     }
@@ -795,16 +823,32 @@ priv fn eval_application(mut k: Machine, s: Store, t: u32, f: Frame) -> u32 fail
     let n = s.arguments(t)
     let base = k.stack.len()
     for _ in 0..n { k.stack.push(0) }
+    let look = view(k, s, f)
     let head = t
     let i = n
     while s.rows[head.to_u64()].node is .App(g, a) {
         i -= 1
-        let x = k.delay(s, a, f)?
+        // The most common arguments by far, as in `delay`.
+        let x: u32 = match s.rows[a.to_u64()].node {
+            .Var(j) => {
+                let v = view_get(k, s, f, look, j)
+                if v == 0 { fail bad("unbound variable") }
+                v
+            },
+            .App(_, _) if s.rows[a.to_u64()].plain <= PLAIN_SIZE => eval_application(mut k, s, a, f)?,
+            _ => k.delay(s, a, f)?,
+        }
         k.stack[base + i] = x
         head = g
     }
-    let h = k.eval(s, head, f)?
-    let r = k.apply(s, h, base, n)?
+    let h: u32 = 0
+    if s.rows[head.to_u64()].node is .Const(_, _) {
+        let c: u32 = if (s.rows[head.to_u64()].loose & HAS_LEVELS) != 0 { frame_context(k, f) } else { 0 }
+        let (have, v) = k.constants[fixed_slot(head, c)]
+        if have == pair(head, c) { h = v }
+    }
+    if h == 0 { h = k.eval(s, head, f)? }
+    let r = if k.at(h) is .Const(_, _) { k.join(h, base, n)? } else { k.apply(s, h, base, n)? }
     k.stack.truncate(base)
     k.depth -= 1
     if fixed { k.constants[slot] = (key, r) }
