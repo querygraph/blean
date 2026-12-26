@@ -59,7 +59,20 @@ priv const CHECKED: u32 = 64
 // machine's stack, last binder first. The rest are in `env`, which is
 // laid out for `term`.
 @derive(Copy)
-pub struct Frame { term: u32, env: u32, base: u64 = 0, n: u32 = 0 }
+pub struct Frame {
+    term: u32, env: u32, base: u64, n: u32,
+    // What `term` says about its variables, and where `env` starts in `cells`,
+    // so that reading a variable looks neither up again.
+    mask: u64, at: u32, loose: u32,
+}
+
+@inline
+priv fn frame(k: Machine, s: Store, term: u32, env: u32, base: u64, n: u32) -> Frame {
+    Frame {
+        term, env, base, n,
+        mask: s.rows[term.to_u64()].mask, at: k.env_at[env.to_u64()], loose: s.rows[term.to_u64()].loose,
+    }
+}
 
 // A checked application `term` in environment `env`, and where its type
 // stands: under the binders of `under`, a part of the type `whole`, with the
@@ -428,32 +441,15 @@ priv fn env_get(k: Machine, s: Store, term: u32, env: u32, i: u32) -> u32 {
     k.cells[start + (mask & (top - 1)).popcount() + j]
 }
 
+// Variable `i` of a frame, or zero.
 @inline
 priv fn frame_get(k: Machine, s: Store, f: Frame, i: u32) -> u32 {
-    if i < f.n { k.stack[f.base + (f.n - 1 - i).to_u64()] } else { env_get(k, s, f.term, f.env, i - f.n) }
-}
-
-// What it takes to read many variables of one frame.
-@derive(Copy)
-priv struct View {
-    mask: u64,
-    start: u64,
-}
-
-@inline
-priv fn view(k: Machine, s: Store, f: Frame) -> View {
-    View { mask: s.rows[f.term.to_u64()].mask, start: k.env_at[f.env.to_u64()].to_u64() + 1 }
-}
-
-// The same as `frame_get`.
-@inline
-priv fn view_get(k: Machine, s: Store, f: Frame, w: View, i: u32) -> u32 {
     if i < f.n { return k.stack[f.base + (f.n - 1 - i).to_u64()] }
     let j = i - f.n
     if j >= 63 { return env_get(k, s, f.term, f.env, j) }
     let one: u64 = 1
     let bit = one << j.to_u64()
-    if (w.mask & bit) == 0 { 0 } else { k.cells[w.start + (w.mask & (bit - 1)).popcount()] }
+    if (f.mask & bit) == 0 { 0 } else { k.cells[f.at.to_u64() + 1 + (f.mask & (bit - 1)).popcount()] }
 }
 
 priv fn variable(k: Machine, s: Store, f: Frame, i: u32) -> u32 fails { Problem } {
@@ -463,7 +459,7 @@ priv fn variable(k: Machine, s: Store, f: Frame, i: u32) -> u32 fails { Problem 
 }
 
 @inline
-priv fn frame_context(k: Machine, f: Frame) -> u32 { k.cells[k.env_at[f.env.to_u64()].to_u64()] }
+priv fn frame_context(k: Machine, f: Frame) -> u32 { k.cells[f.at.to_u64()] }
 
 // Where `i` stands in a sorted list, or where it would.
 priv fn position(xs: [u32], i: u32) -> u64 {
@@ -547,17 +543,16 @@ pub fn Machine.close(mut k: Machine, s: Store, child: u32, f: Frame) -> u32 fail
     let loose = s.rows[child.to_u64()].loose
     if loose == 0 { return 0 }
     let mask = s.rows[child.to_u64()].mask
-    if f.n == 0 && mask == s.rows[f.term.to_u64()].mask && loose == s.rows[f.term.to_u64()].loose
+    if f.n == 0 && mask == f.mask && loose == f.loose
         && ((mask >> 63) == 0 || wide_of(mut k, s, child)? == wide_of(mut k, s, f.term)?) { return f.env }
     k.tmp.clear()
     k.tmp.push(if (loose & HAS_LEVELS) != 0 { frame_context(k, f) } else { 0 })
     let one: u64 = 1
-    let look = view(k, s, f)
     let rest = mask & ((one << 63) - 1)
     while rest != 0 {
         let i = rest.trailing_zeros().to_u32()
         rest = rest & (rest - 1)
-        let v = view_get(k, s, f, look, i)
+        let v = frame_get(k, s, f, i)
         if v == 0 { fail bad("unbound variable") }
         k.tmp.push(v)
     }
@@ -662,11 +657,10 @@ priv fn recall(k: Machine, s: Store, place: u64, t: u32, f: Frame) -> u32 {
 @inline
 priv fn stood(k: Machine, s: Store, x: Recent, t: u32, f: Frame) -> bool {
     if (s.rows[t.to_u64()].loose & HAS_LEVELS) != 0 && x.context != frame_context(k, f) { return false }
-    let w = view(k, s, f)
     let rest = s.rows[t.to_u64()].mask
     let j: u64 = 0
     while rest != 0 {
-        if x.used[j] != view_get(k, s, f, w, rest.trailing_zeros().to_u32()) { return false }
+        if x.used[j] != frame_get(k, s, f, rest.trailing_zeros().to_u32()) { return false }
         rest = rest & (rest - 1)
         j += 1
     }
@@ -677,11 +671,10 @@ priv fn stood(k: Machine, s: Store, x: Recent, t: u32, f: Frame) -> bool {
 @inline
 priv fn recent(k: Machine, s: Store, t: u32, f: Frame, value: u32) -> Recent {
     let x = Recent { term: t, context: frame_context(k, f), value }
-    let w = view(k, s, f)
     let rest = s.rows[t.to_u64()].mask
     let j: u64 = 0
     while rest != 0 {
-        x.used[j] = view_get(k, s, f, w, rest.trailing_zeros().to_u32())
+        x.used[j] = frame_get(k, s, f, rest.trailing_zeros().to_u32())
         rest = rest & (rest - 1)
         j += 1
     }
@@ -706,11 +699,10 @@ priv fn recall_broad(k: Machine, s: Store, t: u32, f: Frame) -> u32 {
     let (term, context, value) = k.broad[place]
     if term != t { return 0 }
     if (s.rows[t.to_u64()].loose & HAS_LEVELS) != 0 && context != frame_context(k, f) { return 0 }
-    let w = view(k, s, f)
     let rest = s.rows[t.to_u64()].mask
     let j = place * BROAD_USED
     while rest != 0 {
-        if k.broad_used[j] != view_get(k, s, f, w, rest.trailing_zeros().to_u32()) { return 0 }
+        if k.broad_used[j] != frame_get(k, s, f, rest.trailing_zeros().to_u32()) { return 0 }
         rest = rest & (rest - 1)
         j += 1
     }
@@ -720,11 +712,10 @@ priv fn recall_broad(k: Machine, s: Store, t: u32, f: Frame) -> u32 {
 @inline(never)
 priv fn keep_broad(mut k: Machine, s: Store, t: u32, f: Frame, value: u32) {
     let place = t.to_u64() & (BROAD - 1)
-    let w = view(k, s, f)
     let rest = s.rows[t.to_u64()].mask
     let j = place * BROAD_USED
     while rest != 0 {
-        k.broad_used[j] = view_get(k, s, f, w, rest.trailing_zeros().to_u32())
+        k.broad_used[j] = frame_get(k, s, f, rest.trailing_zeros().to_u32())
         rest = rest & (rest - 1)
         j += 1
     }
@@ -807,7 +798,7 @@ pub fn Machine.eval(mut k: Machine, s: Store, t: u32, f: Frame) -> u32 fails { P
             // Extend the arguments in place when they end the stack.
             let mark = k.stack.len()
             let inner = if f.n > 0 && f.base + f.n.to_u64() == mark { Frame { n: f.n + 1, ..f } }
-                        else { Frame { term: t, env: k.close(s, t, f)?, base: mark, n: 1 } }
+                        else { let e = k.close(s, t, f)?; frame(k, s, t, e, mark, 1) }
             k.stack.push(x)
             let r = k.eval(s, b, inner)?
             k.stack.truncate(mark)
@@ -818,51 +809,59 @@ pub fn Machine.eval(mut k: Machine, s: Store, t: u32, f: Frame) -> u32 fails { P
     }
 }
 
-@inline(never)
+// What an application is kept by, for `eval_spine`.
+priv const KEPT_NOT: u32 = 0
+priv const KEPT_FIXED: u32 = 1
+priv const KEPT_FEW: u32 = 2
+priv const KEPT_BROAD: u32 = 3
+
+// The value of an application. What is known comes back from here, so that
+// only an application that has to be evaluated costs a call.
+@inline
 priv fn eval_application(mut k: Machine, s: Store, t: u32, f: Frame) -> u32 fails { Problem } {
-    // Without variables the value is the same wherever this stands.
     let loose = s.rows[t.to_u64()].loose
-    let fixed = (loose & LOOSE) == 0
-    let key: u64 = 0
-    let slot: u64 = 0
-    if fixed {
+    if (loose & LOOSE) == 0 {
+        // Without variables the value is the same wherever this stands.
         let c: u32 = if loose != 0 { frame_context(k, f) } else { 0 }
-        key = pair(t, c)
-        slot = fixed_slot(t, c)
-        let (have, v) = k.constants[slot]
-        if have == key && v != 0 { return v }
+        let (have, v) = k.constants[fixed_slot(t, c)]
+        if have == pair(t, c) && v != 0 { return v }
+        return eval_spine(mut k, s, t, f, KEPT_FIXED)?
     }
-    let place = t.to_u64() & (RECENT - 1)
-    let keep = !fixed && s.rows[t.to_u64()].uses > 1 && few(s, t)
-    if keep {
-        let v = recall(k, s, place, t, f)
-        if v != 0 { return v }
+    if s.rows[t.to_u64()].uses > 1 {
+        if few(s, t) {
+            let v = recall(k, s, t.to_u64() & (RECENT - 1), t, f)
+            if v != 0 { return v }
+            return eval_spine(mut k, s, t, f, KEPT_FEW)?
+        }
+        if broad(s, t) {
+            let v = recall_broad(k, s, t, f)
+            if v != 0 { return v }
+            return eval_spine(mut k, s, t, f, KEPT_BROAD)?
+        }
     }
-    let wide = !fixed && !keep && s.rows[t.to_u64()].uses > 1 && broad(s, t)
-    if wide {
-        let v = recall_broad(k, s, t, f)
-        if v != 0 { return v }
-    }
+    eval_spine(mut k, s, t, f, KEPT_NOT)?
+}
+
+@inline(never)
+priv fn eval_spine(mut k: Machine, s: Store, t: u32, f: Frame, kept: u32) -> u32 fails { Problem } {
     deeper(mut k)?
-    let n = s.arguments(t)
+    // The arguments go on the stack as they are evaluated, the last one first.
     let base = k.stack.len()
-    for _ in 0..n { k.stack.push(0) }
-    let look = view(k, s, f)
     let head = t
-    let i = n
+    let n: u64 = 0
     while s.rows[head.to_u64()].node is .App(g, a) {
-        i -= 1
         // The most common arguments by far, as in `delay`.
         let x: u32 = match s.rows[a.to_u64()].node {
             .Var(j) => {
-                let v = view_get(k, s, f, look, j)
+                let v = frame_get(k, s, f, j)
                 if v == 0 { fail bad("unbound variable") }
                 v
             },
             .App(_, _) if s.rows[a.to_u64()].plain <= PLAIN_SIZE || buildable(k, s, a, f) => eval_application(mut k, s, a, f)?,
             _ => k.delay(s, a, f)?,
         }
-        k.stack[base + i] = x
+        k.stack.push(x)
+        n += 1
         head = g
     }
     let h: u32 = 0
@@ -872,12 +871,21 @@ priv fn eval_application(mut k: Machine, s: Store, t: u32, f: Frame) -> u32 fail
         if have == pair(head, c) { h = v }
     }
     if h == 0 { h = k.eval(s, head, f)? }
-    let r = if k.at(h) is .Const(_, _) { join_fresh(mut k, h, base, n)? } else { k.apply(s, h, base, n)? }
+    let r = if k.at(h) is .Const(_, _) { join_back(mut k, h, base, n)? } else {
+        turn(mut k, base, n)
+        k.apply(s, h, base, n)?
+    }
     k.stack.truncate(base)
     k.depth -= 1
-    if fixed { k.constants[slot] = (key, r) }
-    if keep { k.evaluated[place] = recent(k, s, t, f, r) }
-    if wide { keep_broad(mut k, s, t, f, r) }
+    match kept {
+        KEPT_FIXED => {
+            let c: u32 = if s.rows[t.to_u64()].loose != 0 { frame_context(k, f) } else { 0 }
+            k.constants[fixed_slot(t, c)] = (pair(t, c), r)
+        },
+        KEPT_FEW => { k.evaluated[t.to_u64() & (RECENT - 1)] = recent(k, s, t, f, r) },
+        KEPT_BROAD => { keep_broad(mut k, s, t, f, r) },
+        _ => {},
+    }
     r
 }
 
@@ -895,7 +903,7 @@ pub fn Machine.apply(mut k: Machine, s: Store, head: u32, base: u64, n: u64) -> 
         let body = t
         let taken: u64 = 0
         while done + taken < n && s.rows[body.to_u64()].node is .Lam(_, b) { body = b; taken += 1 }
-        h = k.eval(s, body, Frame { term: t, env, base: base + done, n: taken.to_u32() })?
+        h = k.eval(s, body, frame(k, s, t, env, base + done, taken.to_u32()))?
         done += taken
     }
     h
@@ -910,7 +918,7 @@ priv fn forced(mut k: Machine, s: Store, v: u32) -> u32 fails { Problem } {
     let hit = k.memo[v.to_u64()].core
     if hit != 0 { return hit }
     let .Thunk(t, env) = k.at(v) else { return v }
-    let r = k.eval(s, t, Frame { term: t, env })?
+    let r = k.eval(s, t, frame(k, s, t, env, 0, 0))?
     k.memo[v.to_u64()].core = r
     r
 }
@@ -945,8 +953,23 @@ pub fn Machine.join(mut k: Machine, v: u32, base: u64, n: u64) -> u32 fails { Pr
 // `join` for a head that is no application. The arguments are looked up where
 // they are, on the stack, and copied only if they are new.
 priv fn join_fresh(mut k: Machine, h: u32, base: u64, n: u64) -> u32 fails { Problem } {
+    join_stack(mut k, h, base, n, false)?
+}
+
+// The same for arguments that stand last one lowest.
+priv fn join_back(mut k: Machine, h: u32, base: u64, n: u64) -> u32 fails { Problem } {
+    join_stack(mut k, h, base, n, true)?
+}
+
+// Argument `j` of `n` in a part of the stack.
+@inline(always)
+priv fn placed(xs: [u32], n: u64, j: u64, back: bool) -> u32 { if back { xs[n - 1 - j] } else { xs[j] } }
+
+@inline(always)
+priv fn join_stack(mut k: Machine, h: u32, base: u64, n: u64, back: bool) -> u32 fails { Problem } {
     let z = mix(n + 1, h)
-    for c in k.stack.view_of()[base..base + n] { z = mix(z, c) }
+    let given = k.stack.view_of()[base..base + n]
+    for j in 0..n { z = mix(z, placed(given, n, j, back)) }
     let mask = k.env_slots.len() - 1
     let tag = tag_of(z)
     let i = (z >> 7) & mask
@@ -957,10 +980,15 @@ priv fn join_fresh(mut k: Machine, h: u32, base: u64, n: u64) -> u32 fails { Pro
         if (slot & (ID ^ 4294967295)) == tag {
             let id = (slot & ID).to_u64()
             let at = k.env_at[id].to_u64()
-            if k.env_at[id + 1].to_u64() - at == n + 1 && k.cells[at] == h
-                && same_cells(k.cells.view_of()[at + 1..at + 1 + n], k.stack.view_of()[base..base + n]) {
-                args = id.to_u32()
-                break
+            if k.env_at[id + 1].to_u64() - at == n + 1 && k.cells[at] == h {
+                let kept = k.cells.view_of()[at + 1..at + 1 + n]
+                let same = for j in 0..n {
+                    if kept[j] != placed(given, n, j, back) { break false }
+                } else { true }
+                if same {
+                    args = id.to_u32()
+                    break
+                }
             }
         }
         i = (i + 1) & mask
@@ -974,8 +1002,8 @@ priv fn join_fresh(mut k: Machine, h: u32, base: u64, n: u64) -> u32 fails { Pro
         args = k.env_rank.len().to_u32()
         let rank: u32 = 0
         k.cells.push(h)
-        for j in base..base + n {
-            let c = k.stack[j]
+        for j in 0..n {
+            let c = k.stack[if back { base + n - 1 - j } else { base + j }]
             k.cells.push(c)
             rank = std.num.max(rank, k.rank(c))
         }
@@ -995,11 +1023,17 @@ priv fn join_fresh(mut k: Machine, h: u32, base: u64, n: u64) -> u32 fails { Pro
     id
 }
 
-@inline
-priv fn same_cells(a: [u32], b: [u32]) -> bool {
-    if a.len() != b.len() { return false }
-    for i in 0..a.len() { if a[i] != b[i] { return false } }
-    true
+// Turn `n` values on the stack around.
+priv fn turn(mut k: Machine, base: u64, n: u64) {
+    if n < 2 { return }
+    let (i, j) = (base, base + n - 1)
+    while i < j {
+        let x = k.stack[i]
+        k.stack[i] = k.stack[j]
+        k.stack[j] = x
+        i += 1
+        j -= 1
+    }
 }
 
 pub fn Machine.join_one(mut k: Machine, v: u32, a: u32) -> u32 fails { Problem } {
@@ -1091,7 +1125,7 @@ pub fn Machine.domain(mut k: Machine, s: Store, v: u32) -> u32 fails { Problem }
     let (t, env, _) = closure(k, v)
     if t == NONE { fail bad("function type expected") }
     let (a, _) = binder(s, t)
-    k.eval(s, a, Frame { term: t, env })?
+    k.eval(s, a, frame(k, s, t, env, 0, 0))?
 }
 
 pub fn Machine.codomain(mut k: Machine, s: Store, v: u32, x: u32) -> u32 fails { Problem } {
@@ -1100,7 +1134,7 @@ pub fn Machine.codomain(mut k: Machine, s: Store, v: u32, x: u32) -> u32 fails {
     let (_, b) = binder(s, t)
     let base = k.stack.len()
     k.stack.push(x)
-    let r = result(mut k, s, b, Frame { term: t, env, base, n: 1 }, of)?
+    let r = result(mut k, s, b, frame(k, s, t, env, base, 1), of)?
     k.stack.truncate(base)
     r
 }
@@ -1128,7 +1162,7 @@ priv fn type_applied(mut k: Machine, s: Store, ty: u32, base: u64, n: u64) -> u3
             }
             taken += 1
         }
-        cur = result(mut k, s, b, Frame { term: t, env, base: base + done, n: taken.to_u32() }, of)?
+        cur = result(mut k, s, b, frame(k, s, t, env, base + done, taken.to_u32()), of)?
         done += taken
     }
     cur
@@ -1188,7 +1222,7 @@ priv fn predecessor(mut k: Machine, s: Store, n: u32) -> u32 fails { Problem } {
 // A closed stored term at the given levels.
 priv fn instance_value(mut k: Machine, s: Store, t: u32, params: u32, us: u32) -> u32 fails { Problem } {
     let env = if (s.rows[t.to_u64()].loose & HAS_LEVELS) == 0 { 0 } else { k.context(params, us)? }
-    k.eval(s, t, Frame { term: t, env })?
+    k.eval(s, t, frame(k, s, t, env, 0, 0))?
 }
 
 // Check one definition, theorem, opaque or axiom.
@@ -1209,12 +1243,12 @@ pub fn Machine.check_decl(mut k: Machine, s: Store, d: u32) fails { Problem } {
     distinct(s, decl.params)?
     let list = k.level_list(move us)
     let context = k.context(decl.params, list)?
-    let a = Frame { term: decl.ty, env: if s.rows[decl.ty.to_u64()].loose == 0 { 0 } else { context } }
+    let a = frame(k, s, decl.ty, if s.rows[decl.ty.to_u64()].loose == 0 { 0 } else { context }, 0, 0)
     let sort = k.infer(s, decl.ty, a, true)?
     let l = k.sort_of(s, sort)?
     if decl.kind == .Theorem && l != 0 { fail bad("a theorem must state a proposition") }
     if decl.kind == .Axiom { return }
-    let b = Frame { term: decl.body, env: if s.rows[decl.body.to_u64()].loose == 0 { 0 } else { context } }
+    let b = frame(k, s, decl.body, if s.rows[decl.body.to_u64()].loose == 0 { 0 } else { context }, 0, 0)
     let want = k.eval(s, decl.ty, a)?
     if !k.check(s, decl.body, b, want)? { fail bad("value has the wrong type") }
 }

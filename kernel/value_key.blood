@@ -64,9 +64,9 @@ pub fn Machine.key(mut k: Machine, s: Store, v: u32) -> u32 fails { Problem } {
             }
             x
         },
-        .Lam(t, env) | .Pi(t, env) | .Thunk(t, env) => key_term(mut k, s, t, Frame { term: t, env }, 0, v)?,
+        .Lam(t, env) | .Pi(t, env) | .Thunk(t, env) => key_term(mut k, s, t, frame(k, s, t, env, 0, 0), 0, v)?,
         .PiOf(t, env) => {
-            let x = key_term(mut k, s, t, Frame { term: t, env }, 0, v)?
+            let x = key_term(mut k, s, t, frame(k, s, t, env, 0, 0), 0, v)?
             key_node(mut k, .Proj(TYPE_OF, 0, x))?
         },
         .Proj(n, i, x) => { let y = k.key(s, x)?; key_node(mut k, .Proj(n, i, y))? },
@@ -106,7 +106,7 @@ priv fn key_term(mut k: Machine, s: Store, t: u32, f: Frame, d: u32, v: u32) -> 
         // It mentions none of the binders passed, so it is a value of its own,
         // and that keeps its key wherever else it turns up.
         let env = close_under(mut k, s, t, f, d)?
-        let x = k.delay(s, t, Frame { term: t, env })?
+        let x = k.delay(s, t, frame(k, s, t, env, 0, 0))?
         return k.key(s, x)?
     } else if s.rows[t.to_u64()].uses > 1 {
         // Few terms stand under more than 30 binders, but those that do share
