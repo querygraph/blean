@@ -8,10 +8,27 @@ cd "$(dirname "$0")/.."
 nixpkgs=github:NixOS/nixpkgs/ff8c1669a92f2e940794464130164ea73ed8c9a6
 if ! command -v clang >/dev/null && [ -z "${BLEAN_IN_NIX-}" ] && command -v nix >/dev/null; then
     BLEAN_IN_NIX=1 exec nix --extra-experimental-features "nix-command flakes" \
-        shell "$nixpkgs#clang" "$nixpkgs#lld" -c sh tools/arena-build.sh
+        shell "$nixpkgs#clang" "$nixpkgs#lld" "$nixpkgs#llvm" -c sh tools/arena-build.sh
 fi
 sh tools/bootstrap.sh blood
 PATH="$PWD/.tools:$PATH"
 export PATH
 blood build --release -o ./blean
+
+# Tune the build with a profile of a short export, about a tenth faster. The
+# plain build stays if the tool that reads profiles is missing or does not fit.
+tune() {
+    rm -rf build/tune && mkdir -p build/tune || return 1
+    python3 -c 'import lzma, sys; sys.stdout.buffer.write(lzma.open(sys.argv[1]).read())' \
+        tests/train/init-start.ndjson.xz > build/tune/train.ndjson || return 1
+    blood build --release --pgo "generate=$PWD/build/tune/raw" -o build/tune/train || return 1
+    build/tune/train native -j 4 build/tune/train.ndjson || return 1
+    $1 merge -o build/tune/profile build/tune/raw/*.profraw || return 1
+    blood build --release --pgo "use=$PWD/build/tune/profile" -o build/tune/blean || return 1
+    mv build/tune/blean ./blean
+}
+if command -v llvm-profdata >/dev/null; then profdata=llvm-profdata
+elif command -v xcrun >/dev/null; then profdata="xcrun llvm-profdata"
+else profdata=; fi
+if [ -n "$profdata" ] && tune "$profdata"; then echo "tuned build"; else echo "plain build"; fi
 python3 tests/test_native.py
