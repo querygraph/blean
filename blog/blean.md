@@ -103,7 +103,7 @@ That exports Lean's own library, 184,136 declarations, tunes the build on it, an
 
 ## What we'll work on
 
-Instructions come first. The leanest checkers need a small fraction of ours, so there is a lot to learn. Several ideas in BLean already come from [Gruszka](https://github.com/jasisz/gruszka), and the [design notes](../docs/kernel-design.md) list what we tried, including everything that didn't help.
+Instructions come first. The leanest checkers need a small fraction of ours, so there is a lot to learn. Several ideas in BLean already come from [Gruszka](https://github.com/jasisz/gruszka), and the [design notes](https://github.com/querygraph/blean/blob/main/docs/kernel-design.md) list what we tried, including everything that didn't help.
 
 If you know a file that BLean gets wrong, [we would like to see it](https://github.com/querygraph/blean/issues).
 
