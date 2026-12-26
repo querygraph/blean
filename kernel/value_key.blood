@@ -8,6 +8,8 @@ namespace blean.kernel
 // Keys are interned nodes. Constants and sorts hold canonical levels, and
 // a lambda's inferred type is written as a projection from no structure.
 priv const TYPE_OF: u32 = 4294967294
+// Marks a value and a number of binders, not a key.
+priv const DEEP: u32 = 4294967293
 
 // Keys guard against doing the same work again and again. A declaration
 // that has taken fewer steps than this is done sooner without them.
@@ -100,8 +102,11 @@ priv fn key_term(mut k: Machine, s: Store, t: u32, f: Frame, d: u32, v: u32) -> 
         at = pair(t, if (loose & HAS_LEVELS) != 0 { frame_context(k, f) } else { 0 })
         let hit = k.fixed_keys.get(at)
         if hit != NONE { return hit }
-    } else if s.rows[t.to_u64()].uses > 1 && d < 31 {
-        at = (t.to_u64() << 33) | (v.to_u64() << 5) | (d + 1).to_u64()
+    } else if s.rows[t.to_u64()].uses > 1 {
+        // Few terms stand under more than 30 binders, but those that do share
+        // much. There the value and the depth are first made one id.
+        at = if d < 31 { (t.to_u64() << 33) | (v.to_u64() << 5) | (d + 1).to_u64() }
+             else { (t.to_u64() << 33) | (key_node(mut k, .Proj(DEEP, v, d))?.to_u64() << 5) }
         let hit = k.term_keys.get(at)
         if hit != NONE { return hit }
     }

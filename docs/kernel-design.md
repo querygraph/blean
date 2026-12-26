@@ -265,7 +265,9 @@ Two consequences follow:
 **Keys.** Equal terms can be split over environments in many ways, and so have
 different ids. A key names the term with its environment substituted in. Keys
 are worked out only once a declaration has taken 50,000 steps. They stop
-failed comparisons from being repeated under other ids.
+failed comparisons from being repeated under other ids. Keys of shared terms
+are remembered under any number of binders. They once were not below the 31st,
+and one Mathlib declaration spent 47 of its 49 million steps there.
 
 **Comparison.** Two applications of one constant are compared by their
 arguments first, within the probe's limit. An argument is skipped if the
@@ -315,7 +317,7 @@ This settled 52% of the arguments on Mathlib. Sorts, a further 28%, were added
 after that count.
 
 **Limits.** Each declaration gets 100 million steps. The largest on Mathlib
-takes 49 million. Long environments and large numbers are charged by size, and
+takes 37 million, nearly all of them charged for large numbers. Long environments and large numbers are charged by size, and
 so is storing a number: counting down from a huge one used to fill the memory.
 More than 128 universe parameters are left
 to the reference.
@@ -374,6 +376,9 @@ Measured on Init and Mathlib, and taken out again:
   together in Std, and one worker got them all. Fixed runs of 128 instead of 32
   save 3% of the cycles on Mathlib.
 - Larger tables of recent values, or keeping terms that are used only once.
+- Finding a structure's field without evaluating the structure's other fields.
+- Looking up keys by the keys in the environment. It halves the work in the
+  worst declaration and adds 6% to all of Mathlib.
 - Argument probes of 256, 1,024 or 32,768 steps instead of 4,096.
 
 On Mathlib two thirds of the steps are comparisons, but only 7% of those
