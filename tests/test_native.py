@@ -159,6 +159,34 @@ class NativeTests(unittest.TestCase):
                     self.assertEqual(self.readers(d), "readers: same")
                     self.assertEqual(self.native(d).returncode, 0)
 
+    def test_numbers(self):
+        # The fast reader takes eight digits at once.
+        values = [0, 1, 9, 10, 99, 2147483647, 2147483648, 4294967295, 4294967296, 9999999999, 10000000000]
+        for n in range(2, 21):
+            values += [int("1234567890" * 2) // 10 ** (20 - n), 10 ** n - 1, 10 ** (n - 1), 9 * 10 ** (n - 1) + 1]
+        rows = [f'{{"ie":{i},"natVal":"{v}"}}' for i, v in enumerate(values, 2)]
+        for data in (text(CONTROL + rows), text(CONTROL + rows)[:-1]):
+            self.assertEqual(self.readers(data), "readers: same")
+        # Distinct numbers are distinct terms, so none was read as another.
+        for size in range(1, 12):
+            for at in range(size):
+                digits = "1" * at + "2" + "1" * (size - at - 1)
+                other = "1" * size
+                data = text(CONTROL + [f'{{"ie":2,"natVal":"{digits}"}}', f'{{"ie":3,"natVal":"{other}"}}'])
+                self.assertEqual(self.readers(data), "readers: same")
+
+    def test_malformed_numbers(self):
+        for size in (1, 2, 7, 8, 9, 10):
+            for bad in (b"/", b":", b"\x00", b"\x80", b"\xb1", b"p", b"-", b"."):
+                for at in {0, size // 2, size}:
+                    number = b"1" * at + bad + b"1" * (size - at)
+                    data = text(CONTROL) + b'{"ie":2,"sort":' + number + b"}\n"
+                    with self.subTest(number=number):
+                        self.assertEqual(self.native(data).returncode, 1)
+        for number in ("00", "01", "0000000", "00000001", "000000001", "0123456789", ""):
+            with self.subTest(number=number):
+                self.check(text(CONTROL + [f'{{"ie":2,"sort":{number}}}']), 1, "malformed export")
+
     def arena(self, name):
         return lzma.open(Path(__file__).parent / "arena" / f"{name}.ndjson.xz").read()
 

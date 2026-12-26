@@ -40,15 +40,32 @@ priv struct Irregular {}
 
 @inline
 priv fn word(b: [u8], mut p: u64, w: [u8]) fails { Irregular } {
-    if p + w.len() > b.len() { fail Irregular {} }
-    for i in 0..w.len() { if b[p + i] != w[i] { fail Irregular {} } }
+    if !starts(b, p, w) { fail Irregular {} }
     p += w.len()
 }
 
+// Up to ten digits without a zero in front. The first eight are read at once.
 @inline
 priv fn digits(b: [u8], mut p: u64) -> u64 fails { Irregular } {
     let start = p
     let n: u64 = 0
+    if p + 8 <= b.len() {
+        // A byte of `x` is 0 to 9 if it was a digit. Those that were not get
+        // their top bit set in `other`; only the first of them counts.
+        let x = std.bytes.load_u64_le(b, p) ^ 3472328296227680304
+        let other = (((x & 9187201950435737471) + 8536140394893047414) | x) & 9259542123273814144
+        let k = other.trailing_zeros() / 8
+        if k == 0 { fail Irregular {} }
+        x = x << (64 - 8 * k)
+        x = (x.wrapping_mul(2561) >> 8) & 71777214294589695
+        x = (x.wrapping_mul(6553601) >> 16) & 281470681808895
+        n = x.wrapping_mul(42949672960001) >> 32
+        p += k
+        if k < 8 {
+            if b[start] == 48 && k > 1 { fail Irregular {} }
+            return n
+        }
+    }
     while p < b.len() && b[p] >= 48 && b[p] <= 57 {
         n = n * 10 + (b[p] - 48).to_u64()
         p += 1
@@ -58,11 +75,26 @@ priv fn digits(b: [u8], mut p: u64) -> u64 fails { Irregular } {
     n
 }
 
+// Is `w` at `p`? Its length is known where this is inlined, so the loads of
+// `w` are constants.
 @inline
 priv fn starts(b: [u8], p: u64, w: [u8]) -> bool {
-    if p + w.len() > b.len() { return false }
-    for i in 0..w.len() { if b[p + i] != w[i] { return false } }
-    true
+    let n = w.len()
+    if p + n > b.len() { return false }
+    if n < 4 {
+        for i in 0..n { if b[p + i] != w[i] { return false } }
+        return true
+    }
+    if n < 8 {
+        return std.bytes.load_u32_le(b, p) == std.bytes.load_u32_le(w, 0)
+            && std.bytes.load_u32_le(b, p + n - 4) == std.bytes.load_u32_le(w, n - 4)
+    }
+    let i: u64 = 0
+    while i + 8 <= n {
+        if std.bytes.load_u64_le(b, p + i) != std.bytes.load_u64_le(w, i) { return false }
+        i += 8
+    }
+    std.bytes.load_u64_le(b, p + n - 8) == std.bytes.load_u64_le(w, n - 8)
 }
 
 @inline
@@ -273,34 +305,39 @@ priv fn rest_of_term(mut r: Rows, b: [u8], mut p: u64, id: u64, to: u64) fails {
     if p != to { fail Irregular {} }
 }
 
+// `seen` has the last references outside the chunk, by their low bits.
+// Counts stop at two, so a term just seen twice need not be passed on.
 @inline
-priv fn count_use(mut r: Rows, t: u32) {
-    if t.to_u64() < r.first_node { r.outside.push(t); return }
+priv fn count_use(mut r: Rows, mut seen: Vec<u32>, t: u32) {
+    if t.to_u64() < r.first_node {
+        let i = (t.to_u64() & (SEEN - 1)) * 2
+        if seen[i] == t {
+            if seen[i + 1] == t { return }
+            seen[i + 1] = t
+        } else {
+            seen[i] = t
+            seen[i + 1] = NONE
+        }
+        r.outside.push(t)
+        return
+    }
     let i = t.to_u64() - r.first_node
     if r.uses[i] < 2 { r.uses[i] += 1 }
 }
 
+priv const SEEN: u64 = 8192
+
 priv fn count_uses(mut r: Rows) {
+    let seen: Vec<u32> = Vec.filled(SEEN * 2, NONE)
     r.uses = Vec.filled(r.nodes.len(), 0)
     for i in 0..r.nodes.len() {
         match r.nodes[i] {
-            .App(a, b) | .Lam(a, b) | .Pi(a, b) => { count_use(mut r, a); count_use(mut r, b) },
-            .Let(a, b, c) => { count_use(mut r, a); count_use(mut r, b); count_use(mut r, c) },
-            .Proj(_, _, e) => { count_use(mut r, e) },
+            .App(a, b) | .Lam(a, b) | .Pi(a, b) => { count_use(mut r, mut seen, a); count_use(mut r, mut seen, b) },
+            .Let(a, b, c) => { count_use(mut r, mut seen, a); count_use(mut r, mut seen, b); count_use(mut r, mut seen, c) },
+            .Proj(_, _, e) => { count_use(mut r, mut seen, e) },
             _ => {},
         }
     }
-    // Counts stop at two, so more than two of the same say nothing new. In
-    // order they are also quicker to look up.
-    r.outside.sort()
-    let n: u64 = 0
-    for i in 0..r.outside.len() {
-        let t = r.outside[i]
-        if n >= 2 && r.outside[n - 2] == t { continue }
-        r.outside[n] = t
-        n += 1
-    }
-    r.outside.truncate(n)
 }
 
 // Read chunk `index` with the byte before it, and on to the end of the last

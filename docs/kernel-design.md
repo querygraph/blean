@@ -227,6 +227,11 @@ whole. Mapping it instead made its pages count as BLean's memory, 12.5 GB on
 Mathlib instead of 5.8 GB, and took twice as long to read Std. Only the strict
 reader still maps the file.
 
+Numbers are read eight digits at a time and fixed words eight bytes at a time.
+Uses of terms from earlier chunks are passed on at most twice for each term,
+through a small table of the last ones, where they were sorted before. Together
+these took a third of the instructions off loading Mathlib, 136 to 88 billion.
+
 ## 11. The fast kernel
 
 **Values.** A closure pairs a stored term with an environment of just the
