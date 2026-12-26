@@ -792,18 +792,16 @@ priv fn eval_application(mut k: Machine, s: Store, t: u32, f: Frame) -> u32 fail
         if v != 0 { return v }
     }
     deeper(mut k)?
-    let n: u64 = 0
-    let head = t
-    while s.rows[head.to_u64()].node is .App(g, _) { head = g; n += 1 }
+    let n = s.arguments(t)
     let base = k.stack.len()
     for _ in 0..n { k.stack.push(0) }
-    let cur = t
+    let head = t
     let i = n
-    while s.rows[cur.to_u64()].node is .App(g, a) {
+    while s.rows[head.to_u64()].node is .App(g, a) {
         i -= 1
         let x = k.delay(s, a, f)?
         k.stack[base + i] = x
-        cur = g
+        head = g
     }
     let h = k.eval(s, head, f)?
     let r = k.apply(s, h, base, n)?

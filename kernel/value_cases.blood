@@ -187,9 +187,7 @@ priv fn by_cases(mut k: Machine, s: Store, d: u32, value: u32, base: u64, n: u64
         let sh = if d2 == NONE { NOT_CASES } else { cases_of(mut k, s, d2) }
         if sh < FIRST_CASES { break }
         let c = k.cases[(sh - FIRST_CASES).to_u64()]
-        let q: u64 = 0
-        let h = t
-        while s.rows[h.to_u64()].node is .App(g, _) { h = g; q += 1 }
+        let q = s.arguments(t)
         if q < c.arity.to_u64() { break }
         tick(mut k)?
         let look = nth_argument(s, t, q, c.major.to_u64())

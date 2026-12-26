@@ -154,6 +154,8 @@ pub struct Row {
     // The size of a term that no reduction can start in: constants applied
     // to such terms, variables and binders. 255 is anything else, or more.
     plain: u8,
+    // How many arguments an application has. 255 means at least that many.
+    args: u8 = 0,
 }
 
 pub struct Store {
@@ -408,8 +410,26 @@ pub fn Store.append_counted(mut s: Store, n: Node, uses: u8) -> u32 fails { Prob
         _ => 1,
     }
     let id = s.rows.len().to_u32()
-    s.rows.push(Row { node: n, mask, loose: flags, uses, plain })
+    let args: u8 = match n {
+        .App(a, _) => {
+            let x = s.rows[a.to_u64()].args
+            if x == 255 { x } else { x + 1 }
+        },
+        _ => 0,
+    }
+    s.rows.push(Row { node: n, mask, loose: flags, uses, plain, args })
     id
+}
+
+// How many arguments a term is applied to.
+@inline
+pub fn Store.arguments(s: Store, t: u32) -> u64 {
+    let n = s.rows[t.to_u64()].args.to_u64()
+    if n < 255 { return n }
+    n = 0
+    let h = t
+    while s.rows[h.to_u64()].node is .App(f, _) { h = f; n += 1 }
+    n
 }
 
 // Structural equality of small stored terms.

@@ -286,7 +286,8 @@ This cut 13% of the cycles on Init and 2% on Mathlib.
 
 A shared application also remembers its last value with the variables it had
 then, so evaluating it again needs no environment.
-Applications with 6 to 16 variables have a small table of their own, since
+Each application's row holds its number of arguments, so its head is found on
+the one walk that evaluates them. Applications with 6 to 16 variables have a small table of their own, since
 wider entries for all cost more in cache misses than they saved. This took 6%
 of the instructions off Mathlib. The types of terms with up to 5 variables are
 looked up the same way.
@@ -379,6 +380,8 @@ Measured on Init and Mathlib, and taken out again:
 - Finding a structure's field without evaluating the structure's other fields.
 - Looking up keys by the keys in the environment. It halves the work in the
   worst declaration and adds 6% to all of Mathlib.
+- Laying out an environment in the arena and not in a buffer first. It takes 1%
+  more instructions and at most 1% fewer cycles.
 - Argument probes of 256, 1,024 or 32,768 steps instead of 4,096.
 
 On Mathlib two thirds of the steps are comparisons, but only 7% of those
