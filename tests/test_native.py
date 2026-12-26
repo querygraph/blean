@@ -8,8 +8,12 @@ import lzma
 import os
 from pathlib import Path
 import subprocess
+import sys
 import tempfile
 import unittest
+
+sys.path.insert(0, str(Path(__file__).resolve().parent.parent / "tools"))
+import reuse
 
 META = ('{"meta":{"exporter":{"name":"lean4export","version":"3.2.0"},"format":{"version":"3.2.0"},'
         '"lean":{"githash":"4b0b4e960f459d46bcc702df65fcda065cba602f","version":"4.38.0-rc1"}}}')
@@ -125,6 +129,44 @@ class NativeTests(unittest.TestCase):
         # A String that holds data, but is not that of any known version.
         self.check(Path("tests/native/unknown-string.ndjson").read_bytes(), 2, "not one of a known Lean version")
 
+    def test_a_block_without_recursors_is_declined(self):
+        block = {"inductive": {"ctors": [], "recs": [], "types": [{
+            "all": [1], "ctors": [], "hasEta": False, "hasLargeElim": True, "hasProjections": False,
+            "isImpredicative": False, "isK": False, "isRec": False, "isUnsafe": False, "levelParams": [], "name": 1,
+            "numIndices": 0, "numNested": 0, "numParams": 0, "type": 0}]}}
+        self.check(text([META, *ROWS, json.dumps(block, separators=(",", ":"))]), 2, "without recursors")
+
+    def test_a_recursor_on_a_proof_of_a_structure(self):
+        # T : Prop has one constructor, with a proof as its only field. Lean 4.38
+        # takes any proof of T for the constructor applied to its projection,
+        # 4.36 does not.
+        for old, status in ((False, 0), (True, 1)):
+            e = reuse.Export()
+            e.axiom("p", e.sort(0))
+            p, T, v = e.const("p"), e.const("T"), e.var
+            u, prop = e.sort("u"), e.sort(0)
+            motive, minor = e.pi([T], u), e.pi([p], e.app(v(1), e.app(e.const("T.mk"), v(0))))
+            rec = e.pi([motive, minor, T], e.app(v(2), v(0)))
+            rhs = e.lam([motive, minor, p], e.app(v(1), v(0)))
+            t, mk, r = e.name("T"), e.name("T.mk"), e.name("T.rec")
+            flags = {"isReflexive": False} if old else {
+                "hasEta": True, "hasLargeElim": True, "hasProjections": True, "isImpredicative": False, "isK": False}
+            same = {"isUnsafe": False, "numParams": 0}
+            e.rows.append({"inductive": {
+                "ctors": [{"cidx": 0, "induct": t, "levelParams": [], "name": mk, "numFields": 1, "type": e.pi([p], T), **same}],
+                "recs": [{"all": [t], "k": False, "levelParams": [e.name("u")], "name": r, "numIndices": 0, "numMinors": 1,
+                          "numMotives": 1, "rules": [{"ctor": mk, "nfields": 1, "rhs": rhs}], "type": rec, **same}],
+                "types": [{"all": [t], "ctors": [mk], "isRec": False, "levelParams": [], "name": t, "numIndices": 0,
+                           "numNested": 0, "type": prop, **flags, **same}]}})
+            e.axiom("s", T)
+            step = e.app(e.const("T.rec", 1), e.lam([T], e.A), e.lam([p], e.a), e.const("s"))
+            reuse.equal(e, step, e.a)
+            data = e.data()
+            if old:
+                data = data.replace(b'"3.2.0"', b'"3.1.0"').replace(b"4.38.0-rc1", b"4.36.0")
+            with self.subTest(old=old):
+                self.check(data, status, "t: value has the wrong type" if old else "checked")
+
     def test_order_of_declarations(self):
         # Lean's own replay would first add what a declaration needs.
         early = ['{"in":2,"str":{"pre":0,"str":"B"}}', '{"const":{"name":1,"us":[]},"ie":2}', definition(2, 0, 2)]
@@ -198,6 +240,15 @@ class NativeTests(unittest.TestCase):
         for jobs in ("1", "8"):
             r = self.native(self.arena("discarded-argument-chain"), jobs)
             self.assertEqual(r.returncode, 0, r.stdout + r.stderr)
+
+    def test_results_are_not_used_again_in_the_wrong_place(self):
+        for name, ok, e in reuse.cases():
+            for extra in ({}, {"BLEAN_REFERENCE": "1"}):
+                with self.subTest(name, **extra):
+                    r = self.native(e.data(), "1", **extra)
+                    self.assertEqual(r.returncode, 0 if ok else 1, r.stdout + r.stderr)
+                    if not ok:
+                        self.assertIn("has the wrong type", r.stderr)
 
     def test_notes_are_there_when_a_check_fails(self):
         r = self.native(text(WRONG), BLEAN_NOTES="1")

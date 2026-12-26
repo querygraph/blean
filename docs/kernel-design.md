@@ -176,6 +176,15 @@ this code uses.
   declaration needs first, so it also accepts a valid file in another order.
   BLean rejects that, as Gruszka does.
 - Lean's reader wants consecutive ids. Gaps are accepted here.
+- An inductive block without its recursors is declined. Lean adds them.
+- Lean refuses to compute numbers over 128 MB even where the statement is true
+  without that. Here such a proof can be accepted.
+- Lean reserves names under `_nested` and the names of the quotient, and tells a
+  `have` from a `let` when it compares recursors. These make no logical difference
+  and are not checked.
+- JSON that no exporter writes, such as `1e1` for 10 or a lone surrogate, is
+  rejected.
+- A blank line, ids near 2^63 and variable numbers near 2^20 are accepted.
 
 ## 9. Response to the reviews
 
@@ -382,6 +391,23 @@ the second review these all agreed:
 - 320 trials on the first 47 to 60 MB of Init, con-leche, Cedar and Mathlib, half of
   them with that build
 
+[lojok](https://github.com/pmatos/lojok) (MIT) has 3,318 small exports with the
+verdicts of stock Lean. They found one difference in the rules: for exports of
+Lean 4.36 structure eta was also used on proofs in a recursor step, which only 4.38
+does. That is fixed. The other 46 files that BLean accepts and Lean does not are
+the differences listed in section 8, and none of them proves anything false. About
+360 files leave out recursors and were run with a build that allows it. Builds with colliding
+hashes, one entry in each table, keys from the first step, or a new session for
+every declaration give the same verdicts.
+
+Its author also plants mistakes to see whether the tests notice. Of 14 planted
+here, one at a time, our own cases caught three and both sets together missed
+nine. `tools/reuse.py` now writes 284 exports, most of them wrong in one variable,
+universe level or binder and next to a right one. LeanOx agrees on all of them,
+and they run with `make test`. Only three of the mistakes are still not caught.
+Two swap unchecked types in for checked ones, but every part is checked before
+that could matter. For the third no wrong proof was found.
+
 Against the build before those fixes, 75 of 1,000 layout trials fail. The
 corruption trials alone, over 140,000 of them, never found that fault, because
 they change numbers and not the form of a record.
@@ -438,6 +464,14 @@ Measured on Init and Mathlib, and taken out again:
   root may be the value that is not reduced yet, so reduction went in circles.
 - A recursion limit of 600,000 instead of 400,000. It helps one test of the Arena
   and slows four, and it leaves less of the stack to spare.
+- Letting one term stand for all that differ only in the numbers of their loose
+  variables, as [Diesis](https://github.com/michaelreaton/Diesis) and lojok do.
+  Checking Mathlib takes about a tenth less time then. But the matches are spread over
+  all 108 million open terms, and finding them takes 10 seconds on one core and
+  more memory. Looking only near a declaration, only in types and definitions, or
+  only when a worker needs it loses the gain.
+- Unfolding one side to the end when the other cannot unfold. It saves 1% in a
+  plain build and nothing in a tuned one.
 - Argument probes of 256, 1,024 or 32,768 steps instead of 4,096.
 - Comparing an application's type with the wanted one before building either. The
   type is usually needed again, so Mathlib took 0.4% more instructions.

@@ -103,6 +103,7 @@ priv fn expand_value(mut k: Machine, s: Store, r: Recursor, major: u32) -> u32 f
     let name = s.decls[fam.decl.to_u64()].name
     let .Const(head, us) = k.at(k.head(ty)) else { return major }
     if head != name || k.arity(ty) < fam.np.to_u64() || fam.ctors.is_empty() { return major }
+    if s.legacy && k.is_prop(s, ty)? { return major }
     let c = k.intern(.Const(fam.ctors[0], us))?
     for i in 0..fam.np.to_u64() { c = k.join_one(c, k.argument(ty, i))? }
     for i in 0..fam.fields {
