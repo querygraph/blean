@@ -1,0 +1,9 @@
+BLean
+
+This project includes software adapted from Lean 4
+https://github.com/leanprover/lean4
+Copyright (c) Microsoft Corporation and the Lean FRO contributors
+Apache License, Version 2.0
+
+The reference kernel in kernel/ follows Lean's C++ kernel rule by rule.
+tests/train/init-start.ndjson.xz is the start of an export of Lean's Init.

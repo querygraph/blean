@@ -95,3 +95,7 @@ BLean is submitted to the [Lean Kernel Arena](https://arena.lean-lang.org/) in
 [#601](https://github.com/leanprover/lean-kernel-arena/pull/601). No speed
 record is claimed. The long-term goal
 is fast, independently checked Lean from source through execution.
+
+## License
+
+[Apache License 2.0](LICENSE). See [NOTICE](NOTICE) for what comes from Lean.
