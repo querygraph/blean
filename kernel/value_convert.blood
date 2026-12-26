@@ -174,11 +174,12 @@ priv fn lazy_values(mut k: Machine, s: Store, a: u32, b: u32) -> (u32, u32, Prog
 // Try the arguments before anything else, but not for long: unfolding may
 // settle at once what the arguments only settle after a deep search. A
 // guess that runs out leaves no trace, and the usual order takes over.
+// It may use an eighth of the work so far, for long sums compared by term.
 priv fn guess(mut k: Machine, s: Store, a: u32, b: u32) -> bool fails { Problem } {
     if k.head(a) != k.head(b) || k.cut.get(either(a, b)) != NONE { return false }
     let (fence, depth, eager) = (k.fence, k.depth, k.eager)
     let (base, terms) = (k.stack.len(), k.terms.len())
-    let mine = k.steps + GUESS
+    let mine = k.steps + std.num.clamp(k.steps / 8, GUESS, LONG_GUESS)
     if mine >= fence { return probe(mut k, s, a, b)? }
     k.fence = mine
     let r = try { probe(mut k, s, a, b)? } catch {
@@ -197,6 +198,7 @@ priv fn guess(mut k: Machine, s: Store, a: u32, b: u32) -> bool fails { Problem 
 }
 
 priv const GUESS: u64 = 4096
+priv const LONG_GUESS: u64 = 262144
 
 // Is this one constant on pairwise equal arguments? A failure is noted,
 // so that no pair of terms is tried twice.

@@ -187,7 +187,7 @@ From `LEAN-KERNEL-ARENA-RUST-LEADERS.md`:
 | Idea | State |
 |---|---|
 | Walk both applications once when comparing arguments | Done in the fast kernel. The reference is still quadratic in the number of arguments. |
-| Limit the work of the argument probe, then resume | Done, 4,096 steps |
+| Limit the work of the argument probe, then resume | Done: an eighth of the work so far, from 4,096 to 262,144 steps |
 | Flat applications | Done in the fast kernel |
 | Skip arguments that are proofs | Done, by the constant's own type |
 | Keep facts between declarations | Done within a worker, for 30,000 values |
@@ -209,7 +209,7 @@ From `ASTRA-REVIEW2.md`:
 | Notes for every phase, also on failure | Done, `BLEAN_NOTES=1` |
 | Test that delays the first chunk | Not done. The bound follows from how turns are given out. |
 | Levels with more than 128 parameters in the reference | Not done, declined |
-| 2 GiB stacks, slow `unit-like-eta-fail`, `discarded-argument-chain` | Open |
+| 2 GiB stacks, `discarded-argument-chain` | Open |
 
 ## 10. Size on Mathlib
 
