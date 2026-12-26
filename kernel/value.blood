@@ -761,9 +761,20 @@ priv fn fixed_slot(t: u32, c: u32) -> u64 { (t.to_u64() ^ (c.to_u64() * 61)) & (
 
 // Head normal form for beta and zeta. Recursors, projections and
 // definitions at the head are left for `core` and `whnf`.
+@inline
 pub fn Machine.eval(mut k: Machine, s: Store, t: u32, f: Frame) -> u32 fails { Problem } {
     match s.rows[t.to_u64()].node {
         .Var(i) => { let v = variable(k, s, f, i)?; k.force(s, v)? },
+        .App(_, _) => eval_application(mut k, s, t, f)?,
+        _ => eval_other(mut k, s, t, f)?,
+    }
+}
+
+// `eval` for what is neither a variable nor an application.
+@inline(never)
+priv fn eval_other(mut k: Machine, s: Store, t: u32, f: Frame) -> u32 fails { Problem } {
+    match s.rows[t.to_u64()].node {
+        .Var(_) | .App(_, _) => { fail bad("unreachable term") },
         .Lam(_, _) => { let env = k.close(s, t, f)?; k.intern(.Lam(t, env))? },
         .Pi(_, _) => { let env = k.close(s, t, f)?; k.intern(.Pi(t, env))? },
         .Const(n, us) => {
@@ -805,7 +816,6 @@ pub fn Machine.eval(mut k: Machine, s: Store, t: u32, f: Frame) -> u32 fails { P
             k.depth -= 1
             r
         },
-        .App(_, _) => eval_application(mut k, s, t, f)?,
     }
 }
 
