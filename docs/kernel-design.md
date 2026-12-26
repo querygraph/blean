@@ -11,26 +11,27 @@ repository or its history, so the target is "Remaining work" in `design.md`.
 
 `blean native FILE.ndjson` uses this kernel. On the 492 small Arena cases it
 gets 490 right and declines 2, with no wrong verdict. It accepts every large
-export tried, from Lean 4.34.1 to 4.38.0-rc1. `cslib` and
-`navier-stokes-euler` have not been run on this build. Seconds with eight
+export tried, from Lean 4.34.0-rc2 to 4.38.0-rc1. On x86 Linux the commit
+before the changes measured here passed the Arena's full set, `cslib` and
+`navier-stokes-euler` included, with the same two declines. Seconds with eight
 workers, including reading the file:
 
 | Export | Declarations | BLean | BLean, `make pgo` | Gruszka |
 |---|---:|---:|---:|---:|
-| Init 4.38.0-rc1 | 69,956 | 0.68 | 0.61 | 0.69 |
-| Std | 123,818 | 1.20 | 1.15 | 1.05 |
-| Cedar | 151,772 | 1.57 | 1.51 | 1.46 |
-| con-leche | 48,612 | 1.26 | 1.11 | 1.14 |
-| Mathlib | 838,926 | 14.4 | 13.2 | 11.1 |
+| Init 4.38.0-rc1 | 69,956 | 0.63 | 0.57 | 0.65 |
+| con-leche | 48,612 | 1.21 | 1.07 | 1.19 |
+| Cedar | 151,772 | 1.57 | 1.39 | 1.50 |
+| Std | 123,818 | 1.20 | 1.06 | 1.07 |
+| Mathlib | 838,926 | 13.80 | 12.26 | 11.10 |
 
-These times were taken before the fixes for `ASTRA-REVIEW2.md`. Three paired
-runs on Mathlib afterwards, on a busy machine, showed no clear difference.
-The last two columns are medians of five alternating runs, the first of three. `make pgo` tunes the build with a
-profile of Init. Profiles of Std or Cedar gave the same times. Gruszka is its
-own release build, which uses link-time optimization and no profile; it has not
-been tried with one. With the profile BLean is about 10% faster
-than Gruszka on Init and level on con-leche. It takes 3% longer on Cedar, 10%
-on Std and 19% on Mathlib. Its peak memory on Mathlib is 6.0 GB against Gruszka's 2.9 GB.
+Each is the best of three or more runs on a busy machine. BLean's two builds
+were timed in turn, Gruszka right after them. `make pgo` tunes the build with a
+profile of Init. The Arena's build is the untuned one. Gruszka is its own release
+build, which uses link-time optimization and no profile; it has not been tried
+with one. The tuned BLean is about 10% faster than Gruszka on Init, con-leche
+and Cedar, level on Std, and takes 10% longer on Mathlib. It uses more
+processor cycles on all five. Its peak memory on Mathlib was 6.0 GB against
+Gruszka's 2.9 GB.
 
 The reference for every rule is the C++ kernel of Lean 4.38.0-rc1. Exports in
 format 3.1 use the 4.37 rules where the two differ.
@@ -268,6 +269,10 @@ This cut 13% of the cycles on Init and 2% on Mathlib.
 
 A shared application also remembers its last value with the variables it had
 then, so evaluating it again needs no environment.
+Applications with 6 to 16 variables have a small table of their own, since
+wider entries for all cost more in cache misses than they saved. This took 6%
+of the instructions off Mathlib. The types of terms with up to 5 variables are
+looked up the same way.
 
 **Checking.** A lambda is checked against a function type binder by binder, so
 its body is inferred once.
@@ -341,6 +346,16 @@ Measured on Init and Mathlib, and taken out again:
   which is not worth another way to say yes.
 - Keeping each table's keys next to its values.
 - Link-time optimization and `--opt 3`, which changed nothing.
+- Runs of tasks that start long and shrink. Expensive declarations stand
+  together in Std, and one worker got them all. Fixed runs of 128 instead of 32
+  save 3% of the cycles on Mathlib.
+- Larger tables of recent values, or keeping terms that are used only once.
+- Argument probes of 256, 1,024 or 32,768 steps instead of 4,096.
+
+On Mathlib two thirds of the steps are comparisons, but only 7% of those
+repeat an earlier one of the same worker. Declarations that take over 20 ms
+are 5% of the time, so the cost lies in ordinary small ones. Of the
+applications built, 63% give a value that already exists.
 
 The workers finish within 30 ms of each other on Mathlib and the serial setup
 takes 1 ms, so scheduling has nothing left to give.
