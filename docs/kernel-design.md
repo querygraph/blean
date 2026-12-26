@@ -11,9 +11,11 @@ repository or its history, so the target is "Remaining work" in `design.md`.
 
 `blean native FILE.ndjson` uses this kernel. On the 492 small Arena cases it
 gets 490 right and declines 2, with no wrong verdict. It accepts every large
-export tried, from Lean 4.34.0-rc2 to 4.38.0-rc1. On x86 Linux the commit
-before the changes measured here passed the Arena's full set, `cslib` and
-`navier-stokes-euler` included, with the same two declines. Seconds with eight
+export tried, from Lean 4.34.0-rc2 to 4.38.0-rc1. On x86 Linux commit
+`a1410fd` ran the Arena's full set with its own tool: 499 scored cases right, the
+same two declined, none wrong. With eight workers on a shared virtual machine
+Mathlib took 47.9 s and 12.4 GB, `cslib` 16.2 s and `navier-stokes-euler` 13.9 s.
+Seconds on an Apple M-series Mac with eight
 workers, including reading the file:
 
 | Export | Declarations | BLean | BLean, `make pgo` | Gruszka |
@@ -26,7 +28,9 @@ workers, including reading the file:
 
 Each is the best of three or more runs on a busy machine. BLean's two builds
 were timed in turn, Gruszka right after them. `make pgo` tunes the build with a
-profile of Init. The Arena's build is the untuned one. Gruszka is its own release
+profile of Init. The Arena's build
+(`tools/arena-build.sh`) trains on the first 1,738 declarations of Init, which
+gives nearly the same. Gruszka is its own release
 build, which uses link-time optimization and no profile; it has not been tried
 with one. The tuned BLean is about 10% faster than Gruszka on Init, con-leche
 and Cedar, level on Std, and takes 10% longer on Mathlib. It uses more

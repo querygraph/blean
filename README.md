@@ -91,5 +91,7 @@ not the translation from the original source.
   Outside the compatibility test, the driver only retries when you set
   `BLEAN_LEANOX` explicitly.
 
-No Arena submission or world speed record is claimed. The long-term goal
+BLean is submitted to the [Lean Kernel Arena](https://arena.lean-lang.org/) in
+[#601](https://github.com/leanprover/lean-kernel-arena/pull/601). No speed
+record is claimed. The long-term goal
 is fast, independently checked Lean from source through execution.
