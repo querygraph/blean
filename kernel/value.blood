@@ -169,7 +169,7 @@ pub struct Machine {
     proofs: Vec<u64> = [],
 }
 
-priv const PLAIN_SIZE: u8 = 100
+priv const PLAIN_SIZE: u16 = 1000
 priv const MACHINE_FUEL: u64 = 100000000
 priv const MACHINE_DEPTH: u32 = 400000
 // Values kept from one declaration to the next, at most.

@@ -140,6 +140,8 @@ pub struct Known {
     eager: u32 = NONE,
 }
 
+pub const NOT_PLAIN: u32 = 65535
+
 // A term and what is known about it, together because they are read
 // together: half a cache line.
 @derive(Copy)
@@ -152,8 +154,8 @@ pub struct Row {
     // How many terms refer to it, stopping at two.
     uses: u8,
     // The size of a term that no reduction can start in: constants applied
-    // to such terms, variables and binders. 255 is anything else, or more.
-    plain: u8,
+    // to such terms, variables and binders. NOT_PLAIN is anything else, or more.
+    plain: u16,
     // How many arguments an application has. 255 means at least that many.
     args: u8 = 0,
 }
@@ -400,13 +402,13 @@ pub fn Store.append_counted(mut s: Store, n: Node, uses: u8) -> u32 fails { Prob
         },
         _ => {},
     }
-    let plain: u8 = match n {
+    let plain: u16 = match n {
         .App(a, b) => {
             let f = s.rows[a.to_u64()]
-            let x = if f.node is .Const(_, _) | .App(_, _) { f.plain.to_u32() } else { 255 }
-            std.num.min(x + s.rows[b.to_u64()].plain.to_u32(), 255).to_u8()
+            let x = if f.node is .Const(_, _) | .App(_, _) { f.plain.to_u32() } else { NOT_PLAIN }
+            std.num.min(x + s.rows[b.to_u64()].plain.to_u32(), NOT_PLAIN).to_u16()
         },
-        .Let(_, _, _) | .Proj(_, _, _) => 255,
+        .Let(_, _, _) | .Proj(_, _, _) => NOT_PLAIN.to_u16(),
         _ => 1,
     }
     let id = s.rows.len().to_u32()

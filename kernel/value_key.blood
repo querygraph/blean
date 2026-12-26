@@ -102,6 +102,12 @@ priv fn key_term(mut k: Machine, s: Store, t: u32, f: Frame, d: u32, v: u32) -> 
         at = pair(t, if (loose & HAS_LEVELS) != 0 { frame_context(k, f) } else { 0 })
         let hit = k.fixed_keys.get(at)
         if hit != NONE { return hit }
+    } else if d > 0 && free_of(s, t, d) && !(node is .Let(_, _, _)) {
+        // It mentions none of the binders passed, so it is a value of its own,
+        // and that keeps its key wherever else it turns up.
+        let env = close_under(mut k, s, t, f, d)?
+        let x = k.delay(s, t, Frame { term: t, env })?
+        return k.key(s, x)?
     } else if s.rows[t.to_u64()].uses > 1 {
         // Few terms stand under more than 30 binders, but those that do share
         // much. There the value and the depth are first made one id.
@@ -139,6 +145,27 @@ priv fn key_term(mut k: Machine, s: Store, t: u32, f: Frame, d: u32, v: u32) -> 
     k.depth -= 1
     if own { k.fixed_keys.put(at, r) } else if at != 0 { k.term_keys.put(at, r) }
     r
+}
+
+@inline
+priv fn free_of(s: Store, t: u32, d: u32) -> bool {
+    let mask = s.rows[t.to_u64()].mask
+    let one: u64 = 1
+    d < 63 && (mask >> 63) == 0 && (mask & ((one << d.to_u64()) - 1)) == 0
+}
+
+// The environment of a term that stands under `d` binders and mentions none.
+priv fn close_under(mut k: Machine, s: Store, t: u32, f: Frame, d: u32) -> u32 fails { Problem } {
+    let context: u32 = if (s.rows[t.to_u64()].loose & HAS_LEVELS) != 0 { frame_context(k, f) } else { 0 }
+    k.tmp.clear()
+    k.tmp.push(context)
+    let rest = s.rows[t.to_u64()].mask
+    while rest != 0 {
+        let v = variable(k, s, f, rest.trailing_zeros().to_u32() - d)?
+        rest = rest & (rest - 1)
+        k.tmp.push(v)
+    }
+    intern_env(mut k)?
 }
 
 // The key of an argument. Outside of binders it is a value of its own,

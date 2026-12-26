@@ -237,9 +237,10 @@ these took a third of the instructions off loading Mathlib, 136 to 88 billion.
 **Values.** A closure pairs a stored term with an environment of just the
 variables that term uses. Values and environments are interned. An
 application is one head and one interned list of arguments. Arguments of up to
-100 nodes that cannot reduce are built at once, and the others wait
-unevaluated. The limit was 12 before. Building more of them lets equal arguments
-have equal ids, which saved 4% of the cycles on Mathlib. The
+1,000 nodes that cannot reduce are built at once, and the others wait
+unevaluated. The limit was 12 at first, and then 100. Building more of them lets
+equal arguments have equal ids, and their values can be checked (below). Each
+step saved 4% of the instructions or cycles on Mathlib. The
 head is the first cell of the interned list, so finding the list finds the
 application.
 
@@ -268,6 +269,9 @@ are worked out only once a declaration has taken 50,000 steps. They stop
 failed comparisons from being repeated under other ids. Keys of shared terms
 are remembered under any number of binders. They once were not below the 31st,
 and one Mathlib declaration spent 47 of its 49 million steps there.
+A part under binders that mentions none of them is made a value of its own, and
+that keeps its key. This cut 72% of the work in eight of the heaviest Mathlib
+declarations.
 
 **Comparison.** Two applications of one constant are compared by their
 arguments first, within the probe's limit. An argument is skipped if the
