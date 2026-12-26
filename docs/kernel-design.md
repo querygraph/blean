@@ -219,8 +219,12 @@ From `ASTRA-REVIEW2.md`:
 
 ## 10. Size on Mathlib
 
-Mathlib has 113,031,998 terms, 3.4 GiB at 32 bytes each. The rest of the
-6.0 GB is names, declarations, parsing buffers and the workers' tables.
+Mathlib has 113,031,998 terms, 3.6 GB at 32 bytes each. The peak is 5.5 GB. The
+rest is names, declarations, parsing buffers and the workers' tables.
+
+Its 4.8 million names are found through a table of ids that compares with the
+names themselves. A map with the names as keys held each of them twice, which
+took 250 MB more.
 
 The export is read in chunks of 2 MiB into a buffer per parser and never held
 whole. Mapping it instead made its pages count as BLean's memory, 12.5 GB on

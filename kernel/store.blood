@@ -174,7 +174,8 @@ pub struct Store {
     lists: Vec<Vec<u32>> = [[]],
     list_ids: Map<Vec<u32>, u32> = Map.new(),
     names: Vec<Component> = [],
-    name_ids: Map<Component, u32> = Map.new(),
+    // Where to find a name's id, by its hash. Zero is empty.
+    name_slots: Vec<u32> = Vec.filled(1024, 0),
     nats: Vec<std.bigint.BigInt> = [],
     nat_ids: Map<std.bigint.BigInt, u32> = Map.new(),
     strings: Vec<str> = [],
@@ -209,17 +210,67 @@ pub fn Store.new(legacy: bool) -> Store {
 }
 
 pub fn Store.name(mut s: Store, move c: Component) -> u32 fails { Problem } {
-    if s.name_ids.lookup(c) is .Some(id) { return id }
+    let i = s.name_slot(c.parent, c.text, c.number)
+    if s.name_slots[i] != 0 { return s.name_slots[i] }
     let id = s.names.len().to_u32()
-    s.names.push(c.clone())
-    s.name_ids.insert(move c, id)
+    s.names.push(move c)
+    s.name_slots[i] = id
     s.decl_of.push(0)
+    if s.names.len() * 2 > s.name_slots.len() { grow_names(mut s) }
     id
 }
 
 pub fn Store.child(s: Store, parent: u32, text: str) -> u32 {
     if parent == NONE { return NONE }
-    s.name_ids.lookup(Component { parent, text: text.clone(), number: .None }) ?? NONE
+    let id = s.name_slots[s.name_slot(parent, text, .None)]
+    if id == 0 { NONE } else { id }
+}
+
+// The slot that holds a name, or the empty one where it would go.
+pub fn Store.name_slot(s: Store, parent: u32, text: str, number: Option<u64>) -> u64 {
+    let mask = s.name_slots.len() - 1
+    let i = hash_name(parent, text, number) & mask
+    while s.name_slots[i] != 0 {
+        let c = s.names.get_view(s.name_slots[i].to_u64()) ?? { return i }
+        if c.parent == parent && c.number == number && c.text == text { return i }
+        i = (i + 1) & mask
+    }
+    i
+}
+
+priv fn hash_name(parent: u32, text: str, number: Option<u64>) -> u64 {
+    let n = match number { .Some(n) => n ^ MULT, .None => 0 }
+    let h = (hash_text(text) ^ parent.to_u64()).wrapping_mul(MULT)
+    h = ((h ^ (h >> 32)) ^ n).wrapping_mul(MULT)
+    h ^ (h >> 32)
+}
+
+priv fn hash_text(b: [u8]) -> u64 {
+    let h = b.len()
+    let i: u64 = 0
+    while i + 8 <= b.len() {
+        h = (h ^ std.bytes.load_u64_le(b, i)).wrapping_mul(MULT)
+        h = h ^ (h >> 32)
+        i += 8
+    }
+    let last: u64 = 0
+    while i < b.len() { last = (last << 8) | b[i].to_u64(); i += 1 }
+    h = (h ^ last).wrapping_mul(MULT)
+    h ^ (h >> 32)
+}
+
+@cold
+priv fn grow_names(mut s: Store) {
+    let size = s.name_slots.len() * 2
+    let slots: Vec<u32> = Vec.filled(size, 0)
+    // The anonymous name is not in the table.
+    for id in 1..s.names.len() {
+        let c = s.names.get_view(id) ?? { continue }
+        let i = hash_name(c.parent, c.text, c.number) & (size - 1)
+        while slots[i] != 0 { i = (i + 1) & (size - 1) }
+        slots[i] = id.to_u32()
+    }
+    s.name_slots = move slots
 }
 
 pub fn Store.path(s: Store, a: str, b: str) -> u32 {

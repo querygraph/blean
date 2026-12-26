@@ -7,7 +7,12 @@ pub fn graph_difference(a: Store, b: Store) -> str {
     if a.legacy != b.legacy { return "format" }
     if a.names.len() != b.names.len() { return "number of names" }
     for i in 0..a.names.len() { if a.names[i] != b.names[i] { return "name $i" } }
-    if a.name_ids.len() != b.name_ids.len() { return "name index" }
+    for i in 1..a.names.len() {
+        let c = a.names[i]
+        for s in [a.name_slots[a.name_slot(c.parent, c.text, c.number)], b.name_slots[b.name_slot(c.parent, c.text, c.number)]] {
+            if s != i.to_u32() { return "index of name $i" }
+        }
+    }
     if a.levels != b.levels || a.level_params != b.level_params { return "levels" }
     // Lists, numbers and strings by content, since ids follow first use.
     let lists: Vec<u32> = []

@@ -393,7 +393,7 @@ pub struct Batch {
 }
 
 // The names of the file in order, and their index. None if one repeats.
-priv struct Named { names: Vec<Component>, ids: Map<Component, u32> }
+priv struct Named { names: Vec<Component>, slots: Vec<u32> }
 
 priv fn index_names(more: std.sync.Channel<Vec<Component>>) -> Option<Named> needs { std.tasks.Tasks } {
     let s = Store.new(false)
@@ -408,8 +408,8 @@ priv fn index_names(more: std.sync.Channel<Vec<Component>>) -> Option<Named> nee
             }
         } catch { Problem { .. } => { good = false } }
     }
-    let Store { names, name_ids, .. } = move s
-    if good { .Some(Named { names: move names, ids: move name_ids }) } else { .None }
+    let Store { names, name_slots, .. } = move s
+    if good { .Some(Named { names: move names, slots: move name_slots }) } else { .None }
 }
 
 // Build the rows in file order. None if something does not fit.
@@ -578,9 +578,9 @@ priv fn load_open(fd: std.os.Fd, size: u64, workers: u64) -> Option<Store> needs
         }
         match namer.join_ok() {
             .Some(x) => {
-                let Named { names, ids } = move x
+                let Named { names, slots } = move x
                 l.store.names = move names
-                l.store.name_ids = move ids
+                l.store.name_slots = move slots
             },
             .None => { good = false },
         }
