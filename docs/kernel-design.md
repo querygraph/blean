@@ -18,24 +18,24 @@ took 29.9 s and 12.4 GB, `cslib` 10.8 s and `navier-stokes-euler` 8.5 s.
 Seconds on an Apple M-series Mac with eight
 workers, including reading the file:
 
-| Export | Declarations | BLean | BLean, `make pgo` | Gruszka |
-|---|---:|---:|---:|---:|
-| Init 4.38.0-rc1 | 69,956 | 0.63 | 0.57 | 0.65 |
-| con-leche | 48,612 | 1.21 | 1.07 | 1.19 |
-| Cedar | 151,772 | 1.57 | 1.39 | 1.50 |
-| Std | 123,818 | 1.20 | 1.06 | 1.07 |
-| Mathlib | 838,926 | 13.80 | 12.26 | 11.10 |
+| Export | Declarations | BLean, `make pgo` | Gruszka |
+|---|---:|---:|---:|
+| Init 4.38.0-rc1 | 69,956 | 0.44 | 0.61 |
+| con-leche | 48,612 | 0.86 | 1.11 |
+| Cedar | 151,772 | 1.14 | 1.40 |
+| Std | 123,818 | 0.84 | 1.05 |
+| Mathlib | 838,926 | 9.60 | 10.87 |
 
-Each is the best of three or more runs on a busy machine. BLean's two builds
-were timed in turn, Gruszka right after them. `make pgo` tunes the build with a
-profile of Init. The Arena's build
-(`tools/arena-build.sh`) trains on the first 1,738 declarations of Init, which
-gives nearly the same. Gruszka is its own release
-build, which uses link-time optimization and no profile; it has not been tried
-with one. The tuned BLean is about 10% faster than Gruszka on Init, con-leche
-and Cedar, level on Std, and takes 10% longer on Mathlib. It uses more
-processor cycles on all five. Its peak memory on Mathlib was 6.0 GB against
-Gruszka's 2.9 GB.
+Each is the best of three runs on a busy machine, with the two programs run in
+turn, at commit `0c3bbe3`. `make pgo` tunes the build with a profile of Init.
+The Arena's build (`tools/arena-build.sh`) trains on the first 1,738
+declarations of Init. Gruszka is its own release build, which uses link-time
+optimization and no profile; it has not been tried with one.
+
+BLean took less time on all five, by 12% on Mathlib and 19% to 28% on the
+others. It still executes more instructions, 498 billion against 405 billion
+on Mathlib, and the Arena ranks by instructions. On Mathlib it also uses more
+memory, 5.5 GB against 4.8 GB; on the other four it uses slightly less.
 
 The reference for every rule is the C++ kernel of Lean 4.38.0-rc1. Exports in
 format 3.1 use the 4.37 rules where the two differ.
@@ -349,6 +349,9 @@ the second review these all agreed:
 - 1,500 trials on exports from `tools/deep.py`, nested under up to 270 binders
 - 200 trials on the first 12,152 declarations of Init, which exercises facts
   kept between declarations
+- 3,400 trials after arguments were checked by value, half of them with a build
+  that uses keys from the first step. The normal build starts at 50,000, which
+  no small export reaches
 
 Against the build before those fixes, 75 of 1,000 layout trials fail. The
 corruption trials alone, over 140,000 of them, never found that fault, because

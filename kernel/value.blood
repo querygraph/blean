@@ -80,9 +80,9 @@ priv const PREFIXES: u64 = 4096
 pub struct Recent { term: u32 = 4294967295, context: u32 = 0, value: u32 = 0, used: [u32; 5] = [0; 5] }
 
 priv const RECENT_USED: u64 = 5
-priv const RECENT: u64 = 1024
+priv const RECENT: u64 = 4096
 priv const PROVEN: u64 = 2048
-priv const BROAD: u64 = 512
+priv const BROAD: u64 = 2048
 priv const BROAD_USED: u64 = 16
 
 pub struct Machine {
