@@ -424,6 +424,8 @@ priv fn verify_application(mut k: Machine, s: Store, v: u32) -> u32 fails { Prob
     let b = NONE
     let w: u32 = 0
     let j: u64 = 0
+    // The frame of `p` with the arguments from `j` up to the one at hand.
+    let g = frame(k, s, 0, 0, base, 0)
     for i in 0..n {
         let more = if p == NONE { false }
                    else if of { s.rows[b.to_u64()].node is .Lam(_, _) }
@@ -431,7 +433,7 @@ priv fn verify_application(mut k: Machine, s: Store, v: u32) -> u32 fails { Prob
         if !more {
             if p != NONE {
                 ty = if ready(k, w, i - j) { k.memo[w.to_u64()].delta } else {
-                    result(mut k, s, b, frame(k, s, p, penv, base + j, (i - j).to_u32()), of)?
+                    result(mut k, s, b, Frame { n: (i - j).to_u32(), ..g }, of)?
                 }
             }
             w = k.whnf(s, ty)?
@@ -442,14 +444,14 @@ priv fn verify_application(mut k: Machine, s: Store, v: u32) -> u32 fails { Prob
             of = of2
             b = p
             j = i
+            g = frame(k, s, p, penv, base + j, 0)
         }
         let (dom, rest) = binder(s, b)
-        let g = frame(k, s, p, penv, base + j, (i - j).to_u32())
-        if !fits(mut k, s, k.stack[base + i], dom, g)? { fail bad("argument has the wrong type") }
+        if !fits(mut k, s, k.stack[base + i], dom, Frame { n: (i - j).to_u32(), ..g })? { fail bad("argument has the wrong type") }
         b = rest
     }
     let r = if ready(k, w, n - j) { k.memo[w.to_u64()].delta } else {
-        result(mut k, s, b, frame(k, s, p, penv, base + j, (n - j).to_u32()), of)?
+        result(mut k, s, b, Frame { n: (n - j).to_u32(), ..g }, of)?
     }
     k.stack.truncate(base)
     r
