@@ -6,10 +6,14 @@
 set -eu
 cd "$(dirname "$0")/.."
 nixpkgs=github:NixOS/nixpkgs/ff8c1669a92f2e940794464130164ea73ed8c9a6
-if ! command -v clang >/dev/null && [ -z "${BLEAN_IN_NIX-}" ] && command -v nix >/dev/null; then
+# The machine may have an older Clang of its own, which will not do.
+major=$(clang -dumpversion 2>/dev/null | cut -d. -f1)
+if [ "${major:-0}" -lt 16 ] && [ -z "${BLEAN_IN_NIX-}" ] && command -v nix >/dev/null; then
     BLEAN_IN_NIX=1 exec nix --extra-experimental-features "nix-command flakes" \
         shell "$nixpkgs#clang" "$nixpkgs#lld" "$nixpkgs#llvm" -c sh tools/arena-build.sh
 fi
+BLOOD_CC=$(command -v clang)
+export BLOOD_CC
 sh tools/bootstrap.sh blood
 PATH="$PWD/.tools:$PATH"
 export PATH
