@@ -52,6 +52,8 @@ priv const UNIT_KNOWN: u32 = 8
 priv const UNIT: u32 = 16
 // No native operation applies.
 priv const PLAIN: u32 = 32
+// Checked, with `ty` as its type. See `verify`.
+priv const CHECKED: u32 = 64
 
 // Where to find a term's variables. The first `n` indices are on the
 // machine's stack, last binder first. The rest are in `env`, which is

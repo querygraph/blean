@@ -94,6 +94,12 @@ pub fn Machine.is_prop(mut k: Machine, s: Store, ty: u32) -> bool fails { Proble
     r
 }
 
+// Is this an application that `verify` can check by its value?
+@inline
+priv fn verifiable(s: Store, t: u32) -> bool {
+    s.rows[t.to_u64()].plain <= PLAIN_SIZE && s.rows[t.to_u64()].node is .App(_, _)
+}
+
 // With `check` every part is checked, and only such results are stored as
 // checked. Without it the term is known to be typed.
 pub fn Machine.infer(mut k: Machine, s: Store, t: u32, f: Frame, check: bool) -> u32 fails { Problem } {
@@ -103,6 +109,7 @@ pub fn Machine.infer(mut k: Machine, s: Store, t: u32, f: Frame, check: bool) ->
         .App(_, _) | .Lam(_, _) | .Pi(_, _) | .Let(_, _, _) | .Proj(_, _, _) => {},
         _ => { let v = k.eval(s, t, f)?; return k.type_of(s, v)? },
     }
+    if check && verifiable(s, t) { let v = k.delay(s, t, f)?; return verify(mut k, s, v)? }
     if !check && node is .Lam(_, _) { let env = k.close(s, t, f)?; return k.intern(.PiOf(t, env))? }
     // A term used once is found through the term that uses it.
     let key: u64 = 0
@@ -356,6 +363,110 @@ priv fn keep_prefix(mut k: Machine, s: Store, t: u32, f: Frame, x: Prefix) fails
     }
 }
 
+// Check a value as if it were the term it came from, and return its type.
+// Only for values of terms in which no reduction can start: such a value is
+// the term itself with the frame's values in place of variables, and those
+// are variables or were checked. Its parts are values already, so nothing is
+// evaluated again, and a part found checked is checked wherever it stands.
+priv fn verify(mut k: Machine, s: Store, v: u32) -> u32 fails { Problem } {
+    let node = k.at(v)
+    match node {
+        .Local(i) => { return k.locals[i.to_u64()] },
+        .Const(name, us) => { return constant_type(mut k, s, v, name, us)? },
+        .Sort(_) | .Nat(_) | .Str(_) | .Bytes(_) => { return k.type_of(s, v)? },
+        _ => {},
+    }
+    let m = k.memo[v.to_u64()]
+    if (m.flags & CHECKED) != 0 { return m.ty }
+    deeper(mut k)?
+    let r: u32 = match node {
+        .App(_, _) => verify_application(mut k, s, v)?,
+        .Thunk(t, env) | .Pi(t, env) | .Lam(t, env) => k.infer(s, t, Frame { term: t, env }, true)?,
+        .Proj(name, i, x) => {
+            let ty = verify(mut k, s, x)?
+            projection_type(mut k, s, name, i, x, ty)?
+        },
+        _ => { fail bad("value that is no term") },
+    }
+    k.depth -= 1
+    checked_as(mut k, v, r)
+}
+
+@inline
+priv fn checked_as(mut k: Machine, v: u32, ty: u32) -> u32 {
+    let m = k.memo[v.to_u64()]
+    k.memo[v.to_u64()].flags = m.flags | CHECKED
+    if m.ty != 0 { return m.ty }
+    k.memo[v.to_u64()].ty = ty
+    ty
+}
+
+priv fn verify_application(mut k: Machine, s: Store, v: u32) -> u32 fails { Problem } {
+    let base = k.stack.len()
+    let (h, n) = k.unpack(v)
+    let ty = verify(mut k, s, h)?
+    // The binder being filled is under term `p`, whose own binders took the
+    // arguments from `j` on.
+    let (p, penv, of) = (NONE, 0u32, false)
+    let b = NONE
+    let w: u32 = 0
+    let j: u64 = 0
+    for i in 0..n {
+        let more = if p == NONE { false }
+                   else if of { s.rows[b.to_u64()].node is .Lam(_, _) }
+                   else { s.rows[b.to_u64()].node is .Pi(_, _) }
+        if !more {
+            if p != NONE {
+                ty = if ready(k, w, i - j) { k.memo[w.to_u64()].delta } else {
+                    result(mut k, s, b, Frame { term: p, env: penv, base: base + j, n: (i - j).to_u32() }, of)?
+                }
+            }
+            w = k.whnf(s, ty)?
+            if !is_pi(k, w) { fail bad("function expected") }
+            let (p2, env2, of2) = closure(k, w)
+            p = p2
+            penv = env2
+            of = of2
+            b = p
+            j = i
+        }
+        let (dom, rest) = binder(s, b)
+        let g = Frame { term: p, env: penv, base: base + j, n: (i - j).to_u32() }
+        if !fits(mut k, s, k.stack[base + i], dom, g)? { fail bad("argument has the wrong type") }
+        b = rest
+    }
+    let r = if ready(k, w, n - j) { k.memo[w.to_u64()].delta } else {
+        result(mut k, s, b, Frame { term: p, env: penv, base: base + j, n: (n - j).to_u32() }, of)?
+    }
+    k.stack.truncate(base)
+    r
+}
+
+// Check value `a` against the type that `dom` is in this frame.
+@inline
+priv fn fits(mut k: Machine, s: Store, a: u32, dom: u32, g: Frame) -> bool fails { Problem } {
+    if k.at(a) is .Lam(t, env) {
+        if (k.memo[a.to_u64()].flags & CHECKED) == 0 {
+            let want = k.eval(s, dom, g)?
+            if !k.check(s, t, Frame { term: t, env }, want)? { return false }
+            let whole = k.intern(.PiOf(t, env))?
+            let _ = checked_as(mut k, a, whole)
+            return true
+        }
+    }
+    let have = verify(mut k, s, a)?
+    // Most of the time the domain is that very value, and need not be built
+    // to see it.
+    if stands(k, s, dom, g, have) { return true }
+    let want = k.eval(s, dom, g)?
+    if have == want { return true }
+    let old = k.eager
+    if k.arity(a) == 2 && k.at(k.head(a)) is .Const(name, _) { if name == s.known.eager { k.eager = true } }
+    let ok = k.equal(s, have, want)?
+    k.eager = old
+    ok
+}
+
 priv fn infer_application(mut k: Machine, s: Store, t: u32, f: Frame, check: bool) -> u32 fails { Problem } {
     let base = k.stack.len()
     let terms = k.terms.len()
@@ -425,7 +536,10 @@ priv fn infer_application(mut k: Machine, s: Store, t: u32, f: Frame, check: boo
                 if i + 1 < n { keep_prefix(mut k, s, k.terms[terms + i], f, Prefix { whole: w, under: p, closed: penv, rest: b, from: j.to_u32(), of })? }
                 continue
             }
-            let have = k.infer(s, a, f, true)?
+            let have = if verifiable(s, a) {
+                if k.stack[base + i] == 0 { k.stack[base + i] = k.delay(s, a, f)? }
+                verify(mut k, s, k.stack[base + i])?
+            } else { k.infer(s, a, f, true)? }
             // Most of the time the domain is that very value, and need not
             // be built to see it.
             let want = if stands(k, s, dom, g, have) { have } else { k.eval(s, dom, g)? }

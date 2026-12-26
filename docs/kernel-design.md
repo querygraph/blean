@@ -135,7 +135,7 @@ charged for their size before they run. Blood's SHA-256 has not been audited.
 
 ## 7. Reading and scheduling
 
-The file is memory-mapped. `load_fast.blood` accepts only what lean4export
+The file is read in chunks (section 10). `load_fast.blood` accepts only what lean4export
 writes: its exact spacing and key order, with ids counting up. Chunks of 2 MiB
 are parsed in parallel, at most four per worker ahead of the one being joined.
 Then one thread adds levels and declarations in file order, another indexes the
@@ -286,6 +286,15 @@ looked up the same way.
 
 **Checking.** A lambda is checked against a function type binder by binder, so
 its body is inferred once.
+
+Checking a term and then evaluating it would evaluate every nested argument once
+per level above it. So an argument in which no reduction can start is evaluated
+first, and then its value is checked (`verify`). That value is the term itself
+with values in place of variables, and its parts are values already. A value
+found checked is marked, so it is not checked again wherever it turns up. Terms
+with a reduction in them are still checked as terms, because evaluating them
+could drop a part that is wrong. This took 7% of the instructions and of the
+cycles off Mathlib.
 
 Terms often share the start of an application, as in `f a b c` and `f a b d`.
 After checking an argument, the worker stores where the function's type stands,
