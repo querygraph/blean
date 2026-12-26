@@ -1,0 +1,212 @@
+namespace blean.kernel
+
+// Types. With `check` every part of a term is checked, and only such a
+// result is stored as checked. Without it the term is known to be typed.
+pub fn Checker.infer(mut k: Checker, s: Store, t: u32) -> u32 fails { Problem } { typed(mut k, s, t, false)? }
+
+pub fn Checker.check(mut k: Checker, s: Store, t: u32) -> u32 fails { Problem } { typed(mut k, s, t, true)? }
+
+priv fn typed(mut k: Checker, s: Store, t: u32, check: bool) -> u32 fails { Problem } {
+    let hit = k.checked.get(t.to_u64())
+    if hit == NONE && !check { hit = k.types.get(t.to_u64()) }
+    if hit != NONE { return hit }
+    if (k.flags(s, t) & LOOSE) != 0 { fail bad("loose bound variable") }
+    k.enter()?
+    let base = k.stack.len()
+    let r = match k.at(s, t) {
+        .Var(_) => { fail bad("loose bound variable") },
+        .Local(i) => k.locals[i.to_u64()],
+        .Sort(l) => {
+            if check { let _ = k.canon(s, l)? }
+            let up = k.level(s, .Succ(l))
+            k.node(s, .Sort(up))?
+        },
+        .Const(name, us) => constant(mut k, s, name, us, check)?,
+        .Nat(_) => {
+            if k.find(s, s.known.nat) == NONE { fail bad("numeral without the natural numbers") }
+            k.node(s, .Const(s.known.nat, 0))?
+        },
+        .Str(_) => {
+            if k.find(s, s.known.string) == NONE { fail no_literal_type(s, "string literal", "String") }
+            if s.legacy && (k.find(s, s.known.of_list) == NONE || k.find(s, s.known.char_of_nat) == NONE) {
+                fail bad("string literal without String.ofList")
+            }
+            k.node(s, .Const(s.known.string, 0))?
+        },
+        .Bytes(_) => {
+            if k.find(s, s.known.bytes) == NONE || k.find(s, s.known.uint8_of_nat) == NONE {
+                fail no_literal_type(s, "byte array literal", "ByteArray")
+            }
+            k.node(s, .Const(s.known.bytes, 0))?
+        },
+        .App(_, _) => application(mut k, s, t, check)?,
+        .Lam(_, _) => {
+            let vars: Vec<u32> = []
+            let e = t
+            while k.at(s, e) is .Lam(a, b) {
+                let d = k.subst(s, a, base, vars.len())?
+                if check { let ty = typed(mut k, s, d, true)?; let _ = k.sort_of(s, ty)? }
+                let x = k.local(s, d)?
+                vars.push(x)
+                k.stack.push(x)
+                e = b
+            }
+            let body = k.subst(s, e, base, vars.len())?
+            let ty = typed(mut k, s, body, check)?
+            let tidy = beta(mut k, s, ty)?
+            k.bind(s, true, vars, tidy)?
+        },
+        .Pi(_, _) => {
+            let us: Vec<u32> = []
+            let e = t
+            while k.at(s, e) is .Pi(a, b) {
+                let d = k.subst(s, a, base, us.len())?
+                let ty = typed(mut k, s, d, check)?
+                us.push(k.sort_of(s, ty)?)
+                let x = k.local(s, d)?
+                k.stack.push(x)
+                e = b
+            }
+            let body = k.subst(s, e, base, us.len())?
+            let ty = typed(mut k, s, body, check)?
+            let r = k.sort_of(s, ty)?
+            let i = us.len()
+            while i > 0 { i -= 1; r = k.imax(s, us[i], r) }
+            k.node(s, .Sort(r))?
+        },
+        .Let(_, _, _) => {
+            let e = t
+            let n: u64 = 0
+            while k.at(s, e) is .Let(a, v, b) {
+                let value = k.subst(s, v, base, n)?
+                if check {
+                    let want = k.subst(s, a, base, n)?
+                    let ty = typed(mut k, s, want, true)?
+                    let _ = k.sort_of(s, ty)?
+                    let have = typed(mut k, s, value, true)?
+                    if !k.equal(s, have, want)? { fail bad("let value has the wrong type") }
+                }
+                k.stack.push(value)
+                n += 1
+                e = b
+            }
+            let body = k.subst(s, e, base, n)?
+            typed(mut k, s, body, check)?
+        },
+        .Proj(name, i, x) => projection(mut k, s, name, i, x, check)?,
+    }
+    k.stack.truncate(base)
+    k.depth -= 1
+    if check { k.checked.put(t.to_u64(), r) } else { k.types.put(t.to_u64(), r) }
+    r
+}
+
+// Contract a head redex when that only drops or selects an argument.
+priv fn beta(mut k: Checker, s: Store, t: u32) -> u32 fails { Problem } {
+    let h = k.head(s, t)
+    if h == t || !(k.at(s, h) is .Lam(_, _)) { return t }
+    let base = k.stack.len()
+    let (_, n) = k.unpack(s, t)
+    let f = h
+    let i: u64 = 0
+    while i < n && k.at(s, f) is .Lam(_, b) { f = b; i += 1 }
+    let r = if (k.flags(s, f) & LOOSE) == 0 { k.spread(s, f, base + i, base + n)? }
+            else if k.at(s, f) is .Var(v) { k.spread(s, k.stack[base + i - 1 - v.to_u64()], base + i, base + n)? }
+            else { t }
+    k.stack.truncate(base)
+    r
+}
+
+priv fn constant(mut k: Checker, s: Store, name: u32, us: u32, check: bool) -> u32 fails { Problem } {
+    if name.to_u64() >= s.names.len() {
+        // A family that exists only while its nested block is checked.
+        return k.extra[name.to_u64() - s.names.len()]
+    }
+    let d = k.find(s, name)
+    if d == NONE { fail Problem { message: "unknown constant ${s.label(name)}" } }
+    let decl = s.decls[d.to_u64()]
+    let n = k.list_len(s, us)
+    if n != s.lists[decl.params.to_u64()].len() { fail bad("wrong number of universe levels") }
+    if check { for i in 0..n { let _ = k.canon(s, k.list_at(s, us, i))? } }
+    k.instance(s, decl.ty, decl.params, us)?
+}
+
+priv fn application(mut k: Checker, s: Store, t: u32, check: bool) -> u32 fails { Problem } {
+    let base = k.stack.len()
+    let (h, n) = k.unpack(s, t)
+    let f = typed(mut k, s, h, check)?
+    // `f` still expects the arguments from `j` on.
+    let j: u64 = 0
+    for i in 0..n {
+        if !(k.at(s, f) is .Pi(_, _)) {
+            let ty = k.subst(s, f, base + j, i - j)?
+            f = k.whnf(s, ty)?
+            j = i
+        }
+        let .Pi(d, b) = k.at(s, f) else { fail bad("function expected") }
+        if check {
+            let want = k.subst(s, d, base + j, i - j)?
+            let x = k.stack[base + i]
+            let have = typed(mut k, s, x, true)?
+            if have != want {
+                let old = k.eager
+                if k.arity(s, x) == 2 && k.at(s, k.head(s, x)) is .Const(name, _) {
+                    if name == s.known.eager { k.eager = true }
+                }
+                let ok = k.equal(s, have, want)?
+                k.eager = old
+                if !ok { fail bad("argument has the wrong type") }
+            }
+        }
+        f = b
+    }
+    let r = k.subst(s, f, base + j, n - j)?
+    k.stack.truncate(base)
+    r
+}
+
+priv fn projection(mut k: Checker, s: Store, name: u32, idx: u32, x: u32, check: bool) -> u32 fails { Problem } {
+    let inferred = typed(mut k, s, x, check)?
+    let ty = k.whnf(s, inferred)?
+    let .Const(head, us) = k.at(s, k.head(s, ty)) else { fail bad("invalid projection") }
+    let row = k.family(s, head)
+    if head != name || row == NONE { fail bad("invalid projection") }
+    let fam = s.inductives[row.to_u64()]
+    if !fam.projections || fam.ctors.len() != 1 { fail bad("projection from a type without them") }
+    if k.arity(s, ty) != (fam.np + fam.ni).to_u64() { fail bad("invalid projection") }
+    let c = k.find(s, fam.ctors[0])
+    if c == NONE { fail bad("invalid projection") }
+    let decl = s.decls[c.to_u64()]
+    let r = k.instance(s, decl.ty, decl.params, us)?
+    for i in 0..fam.np.to_u64() {
+        r = k.whnf(s, r)?
+        let .Pi(_, b) = k.at(s, r) else { fail bad("invalid projection") }
+        r = k.subst1(s, b, k.argument(s, ty, i))?
+    }
+    let proof = s.legacy && k.is_prop(s, ty)?
+    for i in 0..idx {
+        r = k.whnf(s, r)?
+        let .Pi(d, b) = k.at(s, r) else { fail bad("invalid projection") }
+        if (k.flags(s, b) & LOOSE) == 0 { r = b; continue }
+        if proof && !k.is_prop(s, d)? { fail bad("projection of data from a proof") }
+        let p = k.node(s, .Proj(name, i, x))?
+        r = k.subst1(s, b, p)?
+    }
+    r = k.whnf(s, r)?
+    let .Pi(d, _) = k.at(s, r) else { fail bad("invalid projection") }
+    if proof && !k.is_prop(s, d)? { fail bad("projection of data from a proof") }
+    d
+}
+
+// The level of a type's sort.
+pub fn Checker.sort_of(mut k: Checker, s: Store, ty: u32) -> u32 fails { Problem } {
+    let t = k.whnf(s, ty)?
+    let .Sort(l) = k.at(s, t) else { fail bad("type expected") }
+    l
+}
+
+pub fn Checker.is_prop(mut k: Checker, s: Store, ty: u32) -> bool fails { Problem } {
+    let t = k.infer(s, ty)?
+    let l = k.sort_of(s, t)?
+    k.canon(s, l)? == 0
+}

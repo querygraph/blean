@@ -1,0 +1,194 @@
+namespace blean.kernel
+
+// Arithmetic on literals. The order gives each operation its bit in
+// Store.native, set after the file's own definition is validated.
+priv const OPERATIONS: [str; 14] = [
+    "add", "sub", "mul", "pow", "beq", "ble", "div", "mod",
+    "gcd", "land", "lor", "xor", "shiftLeft", "shiftRight",
+]
+
+// The largest literal computed, in bits. Larger results decline.
+priv const MAX_BITS: u64 = 134217728
+
+priv const BYTES_SIZE: u32 = 16384
+priv const BYTES_GET: u32 = 32768
+
+priv fn gcd(a: std.bigint.BigInt, b: std.bigint.BigInt) -> std.bigint.BigInt {
+    let x = a.clone()
+    let y = b.clone()
+    while !y.is_zero() {
+        let r = x.rem(y) ?? std.bigint.BigInt.zero()
+        x = move y
+        y = move r
+    }
+    x
+}
+
+priv fn small(x: std.bigint.BigInt) -> Option<u64> {
+    if x.bit_len() <= 64 { .Some(x.to_u64_wrapping()) } else { .None }
+}
+
+// None when the result is too large to hold.
+priv fn power(a: std.bigint.BigInt, b: std.bigint.BigInt) -> Option<std.bigint.BigInt> {
+    if b.is_zero() { return .Some(std.bigint.BigInt.one()) }
+    if a.bit_len() <= 1 { return .Some(a.clone()) }
+    let .Some(e) = small(b) else { return .None }
+    if e > MAX_BITS || (a.bit_len() - 1) * e >= MAX_BITS { return .None }
+    // Powers of two are shifts.
+    if a.bit_len() == 2 && small(a) == .Some(2) { return .Some(std.bigint.BigInt.one().shl(e)) }
+    .Some(a.pow(e.to_u32()))
+}
+
+// Steps to charge for an operation, before doing it: about the number of
+// limbs it touches. Without this a few huge numbers would cost nothing.
+priv fn effort(op: u32, a: std.bigint.BigInt, b: std.bigint.BigInt) -> u64 {
+    let (x, y) = (a.bit_len() / 64 + 1, b.bit_len() / 64 + 1)
+    match op {
+        2 => std.num.min(x, y) * (std.num.max(x, y) / 16 + 1),
+        3 | 12 => {
+            let e = std.num.min(small(b) ?? MAX_BITS, MAX_BITS)
+            let size = if op == 12 { x + e / 64 } else { std.num.min(a.bit_len() * e, MAX_BITS) / 64 + 1 }
+            if op == 12 || a.bit_len() <= 2 { size } else { size * (size / 256 + 1) }
+        },
+        6 | 7 => if x < y { x } else { y * ((x - y) / 16 + 1) + x },
+        8 => std.num.min(x, y) * (std.num.max(x, y) / 4 + 1),
+        _ => std.num.max(x, y),
+    }
+}
+
+priv fn compute(op: u32, a: std.bigint.BigInt, b: std.bigint.BigInt) -> std.bigint.BigInt fails { Problem } {
+    match op {
+        0 => a.add(b),
+        1 => if a < b { std.bigint.BigInt.zero() } else { a.sub(b) },
+        2 => a.mul(b),
+        3 => {
+            let .Some(r) = power(a, b) else { fail limit("literal size") }
+            r
+        },
+        6 => if b.is_zero() { std.bigint.BigInt.zero() } else { a.div(b) ?? std.bigint.BigInt.zero() },
+        7 => if b.is_zero() { a.clone() } else { a.rem(b) ?? std.bigint.BigInt.zero() },
+        8 => gcd(a, b),
+        9 => a.bit_and(b),
+        10 => a.bit_or(b),
+        11 => a.bit_xor(b),
+        12 => {
+            if a.is_zero() { return a.clone() }
+            let .Some(n) = small(b) else { fail limit("literal size") }
+            if n > MAX_BITS || a.bit_len() + n > MAX_BITS { fail limit("literal size") }
+            a.shl(n)
+        },
+        _ => {
+            let .Some(n) = small(b) else { return std.bigint.BigInt.zero() }
+            if n >= a.bit_len() { std.bigint.BigInt.zero() } else { a.shr(n) }
+        },
+    }
+}
+
+pub fn operation(s: Store, name: u32) -> u32 {
+    if s.known.nat == NONE || name.to_u64() >= s.names.len() { return NONE }
+    let c = s.names[name.to_u64()]
+    if name == 0 || c.parent != s.known.nat || !(c.number is .None) { return NONE }
+    for i in 0..OPERATIONS.len() { if c.text == OPERATIONS[i] { return i.to_u32() } }
+    NONE
+}
+
+priv fn literal(mut k: Checker, s: Store, t: u32) -> u32 fails { Problem } {
+    let w = k.whnf(s, t)?
+    match k.at(s, w) {
+        .Nat(n) => n,
+        .Const(name, _) if name == s.known.zero => 0,
+        _ => NONE,
+    }
+}
+
+// A native operation on literals, or NONE. BIG - 1 is the largest inline
+// value, so no literal is encoded as NONE before 2^31 distinct numerals.
+pub fn Checker.native_step(mut k: Checker, s: Store, t: u32) -> u32 fails { Problem } {
+    let .App(f, y) = k.at(s, t) else { return NONE }
+    if s.known.nat == NONE { return NONE }
+    if k.at(s, f) is .Const(name, us) {
+        if us != 0 { return NONE }
+        if name == s.known.succ {
+            let n = literal(mut k, s, y)?
+            if n == NONE { return NONE }
+            if n < BIG - 1 { return k.node(s, .Nat(n + 1))? }
+            let next = k.big(s, n).add(std.bigint.BigInt.one())
+            return k.number(s, next)?
+        }
+        if name == s.known.size && (s.native & k.native & BYTES_SIZE) != 0 {
+            let w = k.whnf(s, y)?
+            let .Bytes(b) = k.at(s, w) else { return NONE }
+            return k.node(s, .Nat(k.byte_row(s, b).len().to_u32()))?
+        }
+        return NONE
+    }
+    let .App(g, x) = k.at(s, f) else { return NONE }
+    let .Const(name, us) = k.at(s, g) else { return NONE }
+    if us != 0 || s.native == 0 { return NONE }
+    if name == s.known.get && (s.native & k.native & BYTES_GET) != 0 {
+        let w = k.whnf(s, x)?
+        let .Bytes(b) = k.at(s, w) else { return NONE }
+        let i = literal(mut k, s, y)?
+        if i == NONE { return NONE }
+        let row = k.byte_row(s, b)
+        let v: u32 = if i.to_u64() < row.len() { row[i.to_u64()].to_u32() } else { 0 }
+        return k.node(s, .Nat(v))?
+    }
+    let op = operation(s, name)
+    let one: u32 = 1
+    if op == NONE || (s.native & k.native & (one << op)) == 0 { return NONE }
+    let a = literal(mut k, s, x)?
+    if a == NONE { return NONE }
+    let b = literal(mut k, s, y)?
+    if b == NONE { return NONE }
+    k.steps += 1
+    if op == 4 || op == 5 {
+        let holds = if a < BIG && b < BIG { if op == 4 { a == b } else { a <= b } }
+                    else if op == 4 { a == b }
+                    else { k.big(s, a) <= k.big(s, b) }
+        return k.node(s, .Const(if holds { s.known.yes } else { s.known.no }, 0))?
+    }
+    if a < BIG && b < BIG {
+        let r = small_operation(op, a.to_u64(), b.to_u64())
+        if r is .Some(n) {
+            if n < BIG.to_u64() { return k.node(s, .Nat(n.to_u32()))? }
+            return k.number(s, std.bigint.BigInt.from_u64(n))?
+        }
+    }
+    let (x, y) = (k.big(s, a), k.big(s, b))
+    k.steps += effort(op, x, y)
+    if k.steps > k.fuel { fail limit("declaration work") }
+    let r = compute(op, x, y)?
+    if r.bit_len() > MAX_BITS { fail limit("literal size") }
+    k.number(s, r)?
+}
+
+// Results that fit in 64 bits, for operands below 2^31.
+priv fn small_operation(op: u32, p: u64, q: u64) -> Option<u64> {
+    match op {
+        0 => .Some(p + q),
+        1 => .Some(if p < q { 0 } else { p - q }),
+        2 => .Some(p * q),
+        6 => .Some(if q == 0 { 0 } else { p / q }),
+        7 => .Some(if q == 0 { p } else { p % q }),
+        9 => .Some(p & q),
+        10 => .Some(p | q),
+        11 => .Some(p ^ q),
+        13 => .Some(if q > 63 { 0 } else { p >> q }),
+        _ => .None,
+    }
+}
+
+priv fn n(x: u64) -> std.bigint.BigInt { std.bigint.BigInt.from_u64(x) }
+
+test "literal operations agree with Lean at the edges" {
+    assert compute(1, n(3), n(5))? == n(0)
+    assert compute(6, n(7), n(0))? == n(0)
+    assert compute(7, n(7), n(0))? == n(7)
+    assert compute(8, n(12), n(18))? == n(6)
+    let huge = std.bigint.BigInt.one().shl(64)
+    assert compute(13, n(42), huge)? == n(0)
+    assert compute(12, n(0), huge)? == n(0)
+    assert compute(3, n(1), huge)? == n(1)
+    assert power(n(2), huge) is .None
+}

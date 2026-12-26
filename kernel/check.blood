@@ -1,0 +1,336 @@
+namespace blean.kernel
+
+// Every record is one task. A task sees only earlier declarations, starts
+// from empty caches and has a fixed budget, so its verdict depends on the
+// file alone. The first failing task in file order decides the result.
+pub struct Work {
+    store: Store,
+    next: std.sync.Atomic<u64>,
+    // The earliest failure so far. Later tasks need not run.
+    failed: std.sync.Atomic<u64>,
+    mode: Mode,
+    // Steps the fast kernel spent on tasks that did not pass.
+    wasted: std.sync.Atomic<u64>,
+    // With only the reference, the tasks to check. Otherwise all of them.
+    chosen: Vec<u64> = [],
+    // Opens once the first task is done. What the fast kernel left behind is
+    // mostly decided by its first task, so no one starts a later one before.
+    first: std.sync.Latch,
+}
+
+pub struct Outcome {
+    at: u64 = 18446744073709551615,
+    message: str = "",
+    declined: bool = false,
+    tasks: u64 = 0,
+    // Tasks that did not pass, and why.
+    left: Vec<u64> = [],
+    notes: str = "",
+}
+
+// `reference` checks with the reference kernel alone, to compare the two.
+@derive(Copy)
+pub struct Mode { reference: bool = false, notes: bool = false }
+
+// The fast kernel's word is enough to accept a declaration, and nothing
+// else is taken from it.
+priv fn accepts(mut m: Machine, s: Store, t: Task) -> bool fails { Problem } {
+    let .Declare(d) = t else { return false }
+    let decl = s.decls[d.to_u64()]
+    if decl.safety != .Safe { return true }
+    if decl.kind is .Quot | .QuotMk | .QuotLift | .QuotInd { return false }
+    m.check_decl(s, d)?
+    true
+}
+
+priv struct Job { work: Shared<Work> }
+
+pub const STACK: u64 = 2147483648
+
+pub fn Checker.check_task(mut k: Checker, s: Store, t: Task) fails { Problem } {
+    match t {
+        .Declare(d) => k.check_decl(s, d)?,
+        .Induct(row) => {
+            let b = s.blocks[row.to_u64()]
+            // Unsafe and partial declarations are outside the logic. Lean's
+            // replay skips them, and nothing safe can refer to them.
+            if s.decls[s.inductives[b.types[0].to_u64()].decl.to_u64()].safety == .Safe { k.check_block(s, row)? }
+        },
+    }
+}
+
+pub fn Checker.check_decl(mut k: Checker, s: Store, d: u32) fails { Problem } {
+    let decl = s.decls[d.to_u64()]
+    if decl.safety != .Safe { return }
+    k.begin(s, decl.params, d)
+    distinct(s, decl.params)?
+    if decl.kind is .Quot | .QuotMk | .QuotLift | .QuotInd { k.check_quotient(s, decl)?; return }
+    let sort = k.check(s, decl.ty)?
+    let l = k.sort_of(s, sort)?
+    if decl.kind == .Theorem && k.canon(s, l)? != 0 { fail bad("a theorem must state a proposition") }
+    if decl.kind == .Axiom { return }
+    let have = k.check(s, decl.body)?
+    if !k.equal(s, have, decl.ty)? { fail bad("value has the wrong type") }
+}
+
+// Quotients are built in, so each constant must be exactly Lean's.
+pub fn Checker.check_quotient(mut k: Checker, s: Store, decl: Decl) fails { Problem } {
+    let quot = s.child(0, "Quot")
+    let name = match decl.kind {
+        .Quot => quot,
+        .QuotMk => s.child(quot, "mk"),
+        .QuotLift => s.child(quot, "lift"),
+        _ => s.child(quot, "ind"),
+    }
+    if name == NONE || decl.name != name { fail bad("wrong quotient constant") }
+    let eq = s.child(0, "Eq")
+    canonical_eq(mut k, s, eq)?
+    let u_name = s.child(0, "u")
+    let v_name = s.child(0, "v")
+    let want: Vec<u32> = [u_name]
+    if decl.kind == .QuotLift { want.push(v_name) }
+    if s.lists[decl.params.to_u64()] != want { fail bad("wrong quotient parameters") }
+    let u = k.level(s, .Param(u_name))
+    let us = k.list(s, [u])
+    let prop = k.node(s, .Sort(0))?
+    let sort_u = k.node(s, .Sort(u))?
+    let alpha = k.local(s, sort_u)?
+    let half = k.node(s, .Pi(alpha, prop))?
+    let relation = k.node(s, .Pi(alpha, half))?
+    let r = k.local(s, relation)?
+    if decl.kind != .Quot && k.kind(s, k.find(s, quot)) != .Quot { fail bad("quotient without Quot") }
+    let q = k.node(s, .Const(quot, us))?
+    let qr = k.apply(s, q, [alpha, r])?
+    let ty: u32 = match decl.kind {
+        .Quot => {
+            let one = k.level(s, .Succ(0))
+            let top = if s.legacy { sort_u } else { k.node(s, .Sort(k.level(s, .Max(one, u))))? }
+            k.bind(s, true, [alpha, r], top)?
+        },
+        .QuotMk => {
+            let a = k.local(s, alpha)?
+            k.bind(s, true, [alpha, r, a], qr)?
+        },
+        .QuotLift => {
+            let v = k.level(s, .Param(v_name))
+            let vs = k.list(s, [v])
+            let beta = k.local(s, k.node(s, .Sort(v))?)?
+            let f = k.local(s, k.node(s, .Pi(alpha, beta))?)?
+            let a = k.local(s, alpha)?
+            let b = k.local(s, alpha)?
+            let e = k.node(s, .Const(eq, vs))?
+            let fa = k.app(s, f, a)?
+            let fb = k.app(s, f, b)?
+            let same = k.apply(s, e, [beta, fa, fb])?
+            let related = k.apply(s, r, [a, b])?
+            let respects = k.bind(s, true, [a, b], k.node(s, .Pi(related, same))?)?
+            let end = k.node(s, .Pi(qr, beta))?
+            k.bind(s, true, [alpha, r, beta, f], k.node(s, .Pi(respects, end))?)?
+        },
+        _ => {
+            let mk = s.child(quot, "mk")
+            if mk == NONE || k.kind(s, k.find(s, mk)) != .QuotMk { fail bad("quotient without Quot.mk") }
+            let beta = k.local(s, k.node(s, .Pi(qr, prop))?)?
+            let a = k.local(s, alpha)?
+            let made = k.apply(s, k.node(s, .Const(mk, us))?, [alpha, r, a])?
+            let all = k.bind(s, true, [a], k.app(s, beta, made)?)?
+            let x = k.local(s, qr)?
+            let end = k.bind(s, true, [x], k.app(s, beta, x)?)?
+            k.bind(s, true, [alpha, r, beta], k.node(s, .Pi(all, end))?)?
+        },
+    }
+    if !k.identical(s, ty, decl.ty)? { fail bad("wrong quotient type") }
+}
+
+priv fn canonical_eq(mut k: Checker, s: Store, eq: u32) fails { Problem } {
+    let row = if eq == NONE { NONE } else { k.family(s, eq) }
+    if row == NONE { fail bad("quotient without Eq") }
+    let ind = s.inductives[row.to_u64()]
+    let decl = s.decls[ind.decl.to_u64()]
+    if s.lists[decl.params.to_u64()].len() != 1 || ind.ctors.len() != 1 { fail bad("unexpected Eq") }
+    let u = k.level(s, .Param(s.lists[decl.params.to_u64()][0]))
+    let alpha = k.local(s, k.node(s, .Sort(u))?)?
+    let prop = k.node(s, .Sort(0))?
+    let half = k.node(s, .Pi(alpha, prop))?
+    let ty = k.bind(s, true, [alpha], k.node(s, .Pi(alpha, half))?)?
+    let a = k.local(s, alpha)?
+    let same = k.apply(s, k.node(s, .Const(eq, k.list(s, [u])))?, [alpha, a, a])?
+    let refl = k.bind(s, true, [alpha, a], same)?
+    let c = k.find(s, ind.ctors[0])
+    if c == NONE || !k.identical(s, ty, decl.ty)? || !k.identical(s, s.decls[c.to_u64()].ty, refl)? {
+        fail bad("unexpected Eq")
+    }
+}
+
+priv const RUN: u64 = 32
+// A file with this much failed work is probably wrong. What is left goes
+// straight to the reference kernel, which stops at the first error.
+priv const PATIENCE: u64 = 20000000
+
+// The first pass lets the fast kernel check declarations. Whatever does
+// not pass is only noted. The second pass gives those tasks to the
+// reference kernel, on a store where equal terms have equal ids.
+priv fn work(move j: Job) -> Outcome {
+    let Job { work } = move j
+    let out = Outcome {}
+    work.with({ w =>
+        let k = Checker {}
+        let m = Machine {}
+        let total = if w.mode.reference { w.chosen.len() } else { w.store.tasks.len() }
+        // Neighbours share definitions, so a worker takes a run of tasks.
+        // The reference kernel shares nothing and takes them one by one.
+        let run: u64 = if w.mode.reference { 1 } else { RUN }
+        let i: u64 = 0
+        let stop: u64 = 0
+        loop {
+            i += 1
+            if i >= stop {
+                i = w.next.fetch_add(run, .Relaxed)
+                if i >= total { break }
+                stop = std.num.min(i + run, total)
+            }
+            if w.mode.reference && i > 0 { w.first.wait() }
+            defer { if i == 0 { w.first.count_down() } }
+            let at = if w.mode.reference { w.chosen[i] } else { i }
+            if at > w.failed.load(.Relaxed) { break }
+            out.tasks += 1
+            if !w.mode.reference && w.wasted.load(.Relaxed) > PATIENCE { out.left.push(at); continue }
+            let t = w.store.tasks[at]
+            try {
+                if w.mode.reference || !accepts(mut m, w.store, t)? { k.check_task(w.store, t)? }
+            } catch {
+                Problem { message, declined } => {
+                    let name = w.store.label(task_name(w.store, t))
+                    if !w.mode.reference {
+                        m.ready = false
+                        let _ = w.wasted.fetch_add(m.steps + 1000000, .Relaxed)
+                        out.left.push(at)
+                        if w.mode.notes { out.notes = "${out.notes}$name: $message\n" }
+                        continue
+                    }
+                    if at < out.at { out.at = at; out.message = "$name: $message"; out.declined = declined }
+                    let seen = w.failed.load(.Relaxed)
+                    while at < seen {
+                        let (old, ok) = w.failed.compare_exchange(seen, at, .Relaxed, .Relaxed)
+                        if ok { break }
+                        seen = old
+                    }
+                },
+            }
+        }
+    })
+    work.release()
+    out
+}
+
+priv fn task_name(s: Store, t: Task) -> u32 {
+    match t {
+        .Declare(d) => s.decls[d.to_u64()].name,
+        .Induct(b) => s.decls[s.inductives[s.blocks[b.to_u64()].types[0].to_u64()].decl.to_u64()].name,
+    }
+}
+
+priv fn prepare(move s: Store) -> Store { admit(mut s); s }
+priv fn describe(move s: Store) -> str { digests(s) }
+
+// Digests and equations recurse as deeply as terms do.
+priv fn admitted(move s: Store) -> Store needs { std.sys.Threads } fails { std.sys.IoError } {
+    match std.sys.Thread.spawn(move s, std.sys.Thread.Options { stack_bytes: .Some(STACK) }, { move x => prepare(move x) }) {
+        .Ok(t) => t.join(),
+        .Err(e) => { fail e.error },
+    }
+}
+
+pub fn print_digests(b: [u8]) -> str needs { std.sys.Threads } fails { Problem, std.sys.IoError } {
+    match std.sys.Thread.spawn(load(b)?, std.sys.Thread.Options { stack_bytes: .Some(STACK) }, { move x => describe(move x) }) {
+        .Ok(t) => t.join(),
+        .Err(e) => { fail e.error },
+    }
+}
+
+// Run the chosen tasks and return the outcome of all of them.
+priv fn run(move store: Store, workers: u64, mode: Mode, move chosen: Vec<u64>, mut notes: str) -> Outcome
+    needs { std.sys.Threads } fails { Problem, std.sys.IoError } {
+    let tasks = if mode.reference { chosen.len() } else { store.tasks.len() }
+    let t = std.perf.now_ns()
+    let ready = admitted(move store)?
+    notes.push("built-in types and operations: ${since(t)} ms\n")
+    let shared = Shared.new(Work {
+        store: move ready, next: std.sync.Atomic.new(0u64),
+        failed: std.sync.Atomic.new(18446744073709551615u64),
+        wasted: std.sync.Atomic.new(0u64), first: std.sync.Latch.new(1), mode, chosen: move chosen,
+    })
+    let threads: Vec<std.sys.Thread<Outcome>> = Vec.new_linear()
+    let started: u64 = 0
+    let wanted = std.num.clamp(workers, 1, std.num.max(tasks, 1))
+    for _ in 0..wanted {
+        let r = std.sys.Thread.spawn(Job { work: shared.share() },
+            std.sys.Thread.Options { stack_bytes: .Some(STACK) }, work)
+        match move r {
+            .Ok(t) => { threads.push_linear(move t); started += 1 },
+            .Err(e) => { let Job { work: w } = move e.arg; w.release() },
+        }
+    }
+    shared.release()
+    notes.push("workers: $started of $wanted\n")
+    let all = Outcome {}
+    threads.drain_with { move t =>
+        let o = t.join()
+        all.tasks += o.tasks
+        for i in o.left { all.left.push(i) }
+        all.notes.push(o.notes)
+        if o.at < all.at { all.at = o.at; all.message = o.message.clone(); all.declined = o.declined }
+    }
+    if started == 0 { fail limit("thread") }
+    // A worker that vanished must not look like success.
+    if all.at == 18446744073709551615 && all.tasks != tasks { fail limit("worker") }
+    all
+}
+
+priv fn since(t: u64) -> u64 { (std.perf.now_ns() - t) / 1000000 }
+
+// The number of declarations, once every task has succeeded. `notes` says
+// how each phase went, also when this fails.
+pub fn check_export(b: [u8], workers: u64, mode: Mode, mut notes: str) -> u64
+    needs { std.sys.Threads, std.tasks.Tasks } fails { Problem, std.sys.IoError } {
+    let left: Vec<u64> = []
+    let regular = false
+    let t = std.perf.now_ns()
+    if !mode.reference {
+        let store = match load_fast(b, workers) {
+            .Some(s) => { regular = true; move s },
+            .None => load(b)?,
+        }
+        let how = if regular { "in parallel" } else { "the strict way" }
+        notes.push("read $how: ${since(t)} ms\n")
+        let total = store.decls.len()
+        t = std.perf.now_ns()
+        let first = run(move store, workers, mode, [], mut notes)?
+        notes.push("fast kernel: ${first.tasks} tasks, ${first.left.len()} left, ${since(t)} ms\n${first.notes}")
+        if first.left.is_empty() { return total }
+        left = first.left.clone()
+        left.sort()
+        t = std.perf.now_ns()
+    }
+    let store = load(b)?
+    let total = store.decls.len()
+    // What the first pass accepted counts only for this very graph.
+    let whole = mode.reference
+    if regular {
+        let same = match load_fast(b, workers) {
+            .Some(s) => graph_difference(s, store).is_empty(),
+            .None => false,
+        }
+        if !same {
+            whole = true
+            notes.push("the two readers disagree, so everything is checked again\n")
+        }
+    }
+    if whole { left.clear(); for i in 0..store.tasks.len() { left.push(i) } }
+    notes.push("read the strict way: ${since(t)} ms\n")
+    t = std.perf.now_ns()
+    let last = run(move store, workers, Mode { reference: true, ..mode }, move left, mut notes)?
+    notes.push("reference kernel: ${last.tasks} tasks, ${since(t)} ms\n")
+    if last.at != 18446744073709551615 { fail Problem { message: last.message, declined: last.declined } }
+    total
+}

@@ -1,0 +1,387 @@
+namespace blean.kernel
+
+// Definitional equality in Lean's order. Only a completed comparison
+// answers false: a limit is a failure, not an inequality.
+pub fn Checker.equal(mut k: Checker, s: Store, a: u32, b: u32) -> bool fails { Problem } {
+    if a == b { return true }
+    if k.same.get(either(a, b)) != NONE { return true }
+    k.enter()?
+    let base = k.stack.len()
+    let r = compare(mut k, s, a, b)?
+    k.stack.truncate(base)
+    k.depth -= 1
+    if r { k.same.put(either(a, b), 1) }
+    r
+}
+
+@derive(Copy, Eq)
+pub enum Answer { Yes, No, Unknown }
+
+@inline
+priv fn known(b: bool) -> Answer { if b { Answer.Yes } else { Answer.No } }
+
+priv fn quick(mut k: Checker, s: Store, a: u32, b: u32) -> Answer fails { Problem } {
+    if a == b || k.same.get(either(a, b)) != NONE { return .Yes }
+    match k.at(s, a) {
+        .Lam(_, _) => { if k.at(s, b) is .Lam(_, _) { return known(binders(mut k, s, a, b)?) } },
+        .Pi(_, _) => { if k.at(s, b) is .Pi(_, _) { return known(binders(mut k, s, a, b)?) } },
+        .Sort(x) => { if k.at(s, b) is .Sort(y) { return known(k.canon(s, x)? == k.canon(s, y)?) } },
+        .Nat(x) => { if k.at(s, b) is .Nat(y) { return known(x == y) } },
+        .Str(x) => { if k.at(s, b) is .Str(y) { return known(x == y) } },
+        .Bytes(x) => { if k.at(s, b) is .Bytes(y) { return known(x == y) } },
+        _ => {},
+    }
+    .Unknown
+}
+
+// Both sides get the same fresh variable for each binder.
+priv fn binders(mut k: Checker, s: Store, a: u32, b: u32) -> bool fails { Problem } {
+    let base = k.stack.len()
+    let n: u64 = 0
+    let (x, y) = (a, b)
+    loop {
+        let (d, p, e, q) = match k.at(s, x) {
+            .Lam(d, p) => match k.at(s, y) { .Lam(e, q) => (d, p, e, q), _ => { break } },
+            .Pi(d, p) => match k.at(s, y) { .Pi(e, q) => (d, p, e, q), _ => { break } },
+            _ => { break },
+        }
+        let right: u32 = NONE
+        if d != e {
+            right = k.subst(s, e, base, n)?
+            let left = k.subst(s, d, base, n)?
+            if !k.equal(s, left, right)? { k.stack.truncate(base); return false }
+        }
+        if ((k.flags(s, p) | k.flags(s, q)) & LOOSE) != 0 {
+            if right == NONE { right = k.subst(s, e, base, n)? }
+            k.stack.push(k.local(s, right)?)
+        } else { k.stack.push(d) }
+        n += 1
+        x = p
+        y = q
+        // The body may change from Pi to lambda, which ends the telescope.
+        if !(k.at(s, a) is .Lam(_, _)) && k.at(s, x) is .Lam(_, _) { break }
+        if !(k.at(s, a) is .Pi(_, _)) && k.at(s, x) is .Pi(_, _) { break }
+    }
+    let left = k.subst(s, x, base, n)?
+    let right = k.subst(s, y, base, n)?
+    k.stack.truncate(base)
+    k.equal(s, left, right)?
+}
+
+priv fn is_const(k: Checker, s: Store, t: u32, name: u32) -> bool {
+    name != NONE && k.at(s, t) == .Const(name, 0)
+}
+
+priv fn compare(mut k: Checker, s: Store, a: u32, b: u32) -> bool fails { Problem } {
+    match quick(mut k, s, a, b)? { .Yes => { return true }, .No => { return false }, _ => {} }
+    if is_const(k, s, b, s.known.yes) && ((k.flags(s, a) & HAS_LOCALS) == 0 || k.eager) {
+        let w = k.whnf(s, a)?
+        if w == b { return true }
+    }
+    let p = k.infer(s, a)?
+    if k.is_prop(s, p)? {
+        let q = k.infer(s, b)?
+        return k.equal(s, p, q)?
+    }
+    let x = k.core(s, a, true)?
+    let y = k.core(s, b, true)?
+    if x != a || y != b {
+        match quick(mut k, s, x, y)? { .Yes => { return true }, .No => { return false }, _ => {} }
+    }
+    loop {
+        match offsets(mut k, s, x, y)? { .Yes => { return true }, .No => { return false }, _ => {} }
+        if ((k.flags(s, x) | k.flags(s, y)) & HAS_LOCALS) == 0 || k.eager {
+            let v = k.native_step(s, x)?
+            if v != NONE { return k.equal(s, v, y)? }
+            let w = k.native_step(s, y)?
+            if w != NONE { return k.equal(s, x, w)? }
+        }
+        let (u, v, r) = lazy_step(mut k, s, x, y)?
+        x = u
+        y = v
+        match r {
+            .Same => { return true },
+            .Different => { return false },
+            .Stuck => { break },
+            .More => {},
+        }
+    }
+    match k.at(s, x) {
+        .Const(m, us) => {
+            if k.at(s, y) is .Const(n, vs) { if m == n && k.same_levels(s, us, vs)? { return true } }
+        },
+        .Proj(m, i, u) => {
+            if k.at(s, y) is .Proj(n, j, v) {
+                if m == n && i == j && projected(mut k, s, u, v, m, i)? { return true }
+            }
+        },
+        _ => {},
+    }
+    let p2 = k.core(s, x, false)?
+    let q2 = k.core(s, y, false)?
+    if p2 != x || q2 != y { return k.equal(s, p2, q2)? }
+    if applications(mut k, s, x, y)? { return true }
+    if eta(mut k, s, x, y)? || eta(mut k, s, y, x)? { return true }
+    if structure(mut k, s, x, y)? || structure(mut k, s, y, x)? { return true }
+    if s.legacy {
+        if string_ctor(mut k, s, x, y)? || string_ctor(mut k, s, y, x)? { return true }
+    }
+    unit_like(mut k, s, x, y)?
+}
+
+// Before 3.2 a literal equals the constructor application it expands to.
+priv fn string_ctor(mut k: Checker, s: Store, a: u32, b: u32) -> bool fails { Problem } {
+    let .Str(x) = k.at(s, a) else { return false }
+    let .App(f, _) = k.at(s, b) else { return false }
+    if !is_const(k, s, f, s.known.of_list) { return false }
+    let t = k.string_term(s, x)?
+    let w = k.whnf(s, t)?
+    k.equal(s, w, b)?
+}
+
+@derive(Copy, Eq)
+pub enum Progress { Same, Different, Stuck, More }
+
+priv fn step_projection(mut k: Checker, s: Store, t: u32) -> u32 fails { Problem } {
+    if !(k.at(s, k.head(s, t)) is .Proj(_, _, _)) { return NONE }
+    let r = k.core(s, t, false)?
+    if r == t { NONE } else { r }
+}
+
+// Unfold one side, or both, preferring the later definition.
+priv fn lazy_step(mut k: Checker, s: Store, a: u32, b: u32) -> (u32, u32, Progress) fails { Problem } {
+    k.steps += 1
+    if k.steps > k.fuel { fail limit("declaration work") }
+    let (x, y) = (a, b)
+    let (d, e) = (k.unfolds(s, a), k.unfolds(s, b))
+    if d == NONE && e == NONE { return (a, b, .Stuck) }
+    let left = e == NONE
+    let right = d == NONE
+    if d != NONE && e != NONE {
+        let (m, n) = (s.decls[d.to_u64()].height, s.decls[e.to_u64()].height)
+        left = m > n
+        right = m < n
+    }
+    if e == NONE {
+        let r = step_projection(mut k, s, b)?
+        if r != NONE { y = r; left = false; right = false }
+        else { let u = k.unfold(s, a, d)?; x = k.core(s, u, true)? }
+    } else if d == NONE {
+        let r = step_projection(mut k, s, a)?
+        if r != NONE { x = r; left = false; right = false }
+        else { let u = k.unfold(s, b, e)?; y = k.core(s, u, true)? }
+    } else if left { let u = k.unfold(s, a, d)?; x = k.core(s, u, true)? }
+    else if right { let u = k.unfold(s, b, e)?; y = k.core(s, u, true)? }
+    else {
+        let height = s.decls[d.to_u64()].height
+        let regular = height > 0 && height < NONE
+        if d == e && regular && k.at(s, a) is .App(_, _) && k.at(s, b) is .App(_, _) {
+            if k.apart.get(either(a, b)) == NONE {
+                if same_spine(mut k, s, a, b)? { return (a, b, .Same) }
+                k.apart.put(either(a, b), 1)
+            }
+        }
+        let u = k.unfold(s, a, d)?
+        x = k.core(s, u, true)?
+        let v = k.unfold(s, b, e)?
+        y = k.core(s, v, true)?
+    }
+    match quick(mut k, s, x, y)? {
+        .Yes => (x, y, .Same),
+        .No => (x, y, .Different),
+        .Unknown => (x, y, .More),
+    }
+}
+
+// Equal heads up to levels and pairwise equal arguments.
+priv fn same_spine(mut k: Checker, s: Store, a: u32, b: u32) -> bool fails { Problem } {
+    let .Const(_, us) = k.at(s, k.head(s, a)) else { return false }
+    let .Const(_, vs) = k.at(s, k.head(s, b)) else { return false }
+    if !k.same_levels(s, us, vs)? { return false }
+    let (x, y) = (a, b)
+    loop {
+        let .App(f, u) = k.at(s, x) else { break }
+        let .App(g, v) = k.at(s, y) else { return false }
+        if !k.equal(s, u, v)? { return false }
+        x = f
+        y = g
+    }
+    !(k.at(s, y) is .App(_, _))
+}
+
+priv fn projected(mut k: Checker, s: Store, a: u32, b: u32, name: u32, i: u32) -> bool fails { Problem } {
+    let (x, y) = (a, b)
+    loop {
+        let (u, v, r) = lazy_step(mut k, s, x, y)?
+        x = u
+        y = v
+        if r == .Same { return true }
+        if r == .More { continue }
+        let p = k.project(s, name, i, x)?
+        if p != NONE {
+            let q = k.project(s, name, i, y)?
+            if q != NONE { return k.equal(s, p, q)? }
+        }
+        return k.equal(s, x, y)?
+    }
+}
+
+priv fn successor(mut k: Checker, s: Store, t: u32) -> u32 fails { Problem } {
+    match k.at(s, t) {
+        .Nat(n) => if n == 0 { NONE } else { k.predecessor(s, n)? },
+        .App(f, x) => if is_const(k, s, f, s.known.succ) { x } else { NONE },
+        _ => NONE,
+    }
+}
+
+priv fn is_zero(k: Checker, s: Store, t: u32) -> bool {
+    k.at(s, t) == .Nat(0) || is_const(k, s, t, s.known.zero)
+}
+
+priv fn offsets(mut k: Checker, s: Store, a: u32, b: u32) -> Answer fails { Problem } {
+    if is_zero(k, s, a) && is_zero(k, s, b) { return .Yes }
+    let p = successor(mut k, s, a)?
+    if p == NONE { return .Unknown }
+    let q = successor(mut k, s, b)?
+    if q == NONE { return .Unknown }
+    known(k.equal(s, p, q)?)
+}
+
+priv fn applications(mut k: Checker, s: Store, a: u32, b: u32) -> bool fails { Problem } {
+    let n = k.arity(s, a)
+    if n == 0 || n != k.arity(s, b) { return false }
+    if !k.equal(s, k.head(s, a), k.head(s, b))? { return false }
+    for i in 0..n {
+        if !k.equal(s, k.argument(s, a, i), k.argument(s, b, i))? { return false }
+    }
+    true
+}
+
+priv fn eta(mut k: Checker, s: Store, a: u32, b: u32) -> bool fails { Problem } {
+    if k.at(s, a) is .Lam(_, _) && !(k.at(s, b) is .Lam(_, _)) {
+        let inferred = k.infer(s, b)?
+        let ty = k.whnf(s, inferred)?
+        let .Pi(d, _) = k.at(s, ty) else { return false }
+        let zero = k.node(s, .Var(0))?
+        let body = k.app(s, b, zero)?
+        let wide = k.node(s, .Lam(d, body))?
+        return k.equal(s, a, wide)?
+    }
+    if s.legacy { return false }
+    let r = partial_recursor(mut k, s, b)?
+    r != NONE && k.equal(s, a, r)?
+}
+
+// A recursor short of its major premise may still reduce once expanded,
+// by K or structure eta.
+priv fn partial_recursor(mut k: Checker, s: Store, t: u32) -> u32 fails { Problem } {
+    let .Const(name, _) = k.at(s, k.head(s, t)) else { return NONE }
+    let d = k.find(s, name)
+    if k.kind(s, d) != .Recursor { return NONE }
+    let r = s.recursors[s.decls[d.to_u64()].extra.to_u64()]
+    let at = (r.np + r.motives + r.minors + r.ni).to_u64()
+    let n = k.arity(s, t)
+    if n > at || r.major == NONE { return NONE }
+    if !r.k && !s.inductives[r.major.to_u64()].eta { return NONE }
+    let inferred = k.infer(s, t)?
+    let ty = k.whnf(s, inferred)?
+    let vars: Vec<u32> = []
+    let full = t
+    for _ in 0..at + 1 - n {
+        let .Pi(d2, b) = k.at(s, ty) else { return NONE }
+        let x = k.local(s, d2)?
+        vars.push(x)
+        full = k.app(s, full, x)?
+        let rest = k.subst1(s, b, x)?
+        ty = k.whnf(s, rest)?
+    }
+    let base = k.stack.len()
+    let (h, m) = k.unpack(s, full)
+    let out = eliminate(mut k, s, h, base, m)?
+    k.stack.truncate(base)
+    if out == NONE { NONE } else { k.bind(s, false, vars, out)? }
+}
+
+// `b` is a structure's constructor. Compare its fields with projections.
+priv fn structure(mut k: Checker, s: Store, a: u32, b: u32) -> bool fails { Problem } {
+    let row = k.constructor(s, b)
+    if row == NONE { return false }
+    let con = s.constructors[row.to_u64()]
+    if !s.inductives[con.induct.to_u64()].eta { return false }
+    let (x, y) = (a, b)
+    let p = k.infer(s, x)?
+    let q = k.infer(s, y)?
+    if !k.equal(s, p, q)? { return false }
+    let total = (con.np + con.nf).to_u64()
+    while k.arity(s, y) < total {
+        let .Pi(d, rest) = k.at(s, q) else { return false }
+        let v = k.local(s, d)?
+        x = k.app(s, x, v)?
+        y = k.app(s, y, v)?
+        q = k.subst1(s, rest, v)?
+    }
+    if s.legacy && k.arity(s, b) != total { return false }
+    if k.arity(s, y) != total { return false }
+    for i in 0..con.nf {
+        let u = k.node(s, .Proj(con.family, i, x))?
+        if !k.equal(s, u, k.argument(s, y, (con.np + i).to_u64()))? { return false }
+    }
+    true
+}
+
+priv fn unit_like(mut k: Checker, s: Store, a: u32, b: u32) -> bool fails { Problem } {
+    let inferred = k.infer(s, a)?
+    let ty = k.whnf(s, inferred)?
+    if !trivial(mut k, s, ty)? { return false }
+    let other = k.infer(s, b)?
+    k.equal(s, ty, other)?
+}
+
+// A structure whose fields are proofs or trivial, or a function into one.
+priv fn trivial(mut k: Checker, s: Store, t: u32) -> bool fails { Problem } {
+    let hit = k.units.get(t.to_u64())
+    if hit != NONE { return hit == 1 }
+    k.enter()?
+    let r = trivial_type(mut k, s, t)?
+    k.depth -= 1
+    k.units.put(t.to_u64(), if r { 1 } else { 0 })
+    r
+}
+
+priv fn trivial_type(mut k: Checker, s: Store, t: u32) -> bool fails { Problem } {
+    let i = k.whnf(s, t)?
+    if !s.legacy {
+        while k.at(s, i) is .Pi(d, b) {
+            let x = k.local(s, d)?
+            let rest = k.subst1(s, b, x)?
+            i = k.whnf(s, rest)?
+        }
+    }
+    let .Const(name, us) = k.at(s, k.head(s, i)) else { return false }
+    let row = k.family(s, name)
+    if row == NONE { return false }
+    let fam = s.inductives[row.to_u64()]
+    if !fam.eta || fam.ctors.len() != 1 { return false }
+    if s.legacy { return fam.fields == 0 }
+    let c = k.find(s, fam.ctors[0])
+    if c == NONE { return false }
+    let decl = s.decls[c.to_u64()]
+    let n = k.arity(s, i)
+    let ty = decl.ty
+    for _ in 0..n {
+        let .Pi(_, b) = k.at(s, ty) else { return false }
+        ty = b
+    }
+    let base = k.stack.len()
+    let opened = k.instance(s, ty, decl.params, us)?
+    let _ = k.unpack(s, i)
+    ty = k.subst(s, opened, base, n)?
+    k.stack.truncate(base)
+    while k.at(s, ty) is .Pi(d, b) {
+        if !k.is_prop(s, d)? && !trivial(mut k, s, d)? { return false }
+        let x = k.local(s, d)?
+        let rest = k.subst1(s, b, x)?
+        ty = k.whnf(s, rest)?
+    }
+    true
+}

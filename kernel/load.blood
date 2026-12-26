@@ -1,0 +1,643 @@
+namespace blean.kernel
+
+// A strict reader for lean4export's NDJSON. One record per line, keys in
+// any order, no unknown or repeated keys, ids in any order as long as
+// every reference is to an earlier record.
+
+// Record ids are dense in practice. Anything far away goes to a map.
+pub struct Ids {
+    // Ids below this stand for themselves.
+    plain: u64 = 0,
+    dense: Vec<u32> = [],
+    sparse: Map<u64, u32> = Map.new(),
+}
+
+pub fn Ids.set(mut t: Ids, id: u64, value: u32) fails { Problem } {
+    if t.lookup(id) != NONE { fail bad("duplicate id") }
+    if id < t.dense.len() { t.dense[id] = value }
+    else if id < t.dense.len() + 4096 {
+        while t.dense.len() < id { t.dense.push(NONE) }
+        t.dense.push(value)
+    } else { t.sparse.insert(id, value) }
+}
+
+pub fn Ids.lookup(t: Ids, id: u64) -> u32 {
+    if id < t.plain { return id.to_u32() }
+    let hit = if id < t.dense.len() { t.dense[id] } else { NONE }
+    if hit != NONE || t.sparse.is_empty() { return hit }
+    t.sparse.lookup(id) ?? NONE
+}
+
+pub fn Ids.get(t: Ids, id: u64) -> u32 fails { Problem } {
+    let hit = t.lookup(id)
+    if hit == NONE { fail bad("reference to an undefined id") }
+    hit
+}
+
+pub struct Loader {
+    store: Store,
+    names: Ids = Ids {},
+    levels: Ids = Ids {},
+    exprs: Ids = Ids {},
+    started: bool = false,
+    // The rows are being built by another thread, which `closed` waits for.
+    apart: bool = false,
+    closed: Vec<u32> = [],
+}
+
+pub fn malformed() -> Problem { bad("malformed export") }
+
+@inline
+priv fn space(b: [u8], mut p: u64) {
+    while p < b.len() && (b[p] == 32 || b[p] == 9 || b[p] == 13) { p += 1 }
+}
+
+@inline
+priv fn expect(b: [u8], mut p: u64, c: u8) fails { Problem } {
+    space(b, mut p)
+    if p >= b.len() || b[p] != c { fail malformed() }
+    p += 1
+}
+
+@inline
+priv fn peek(b: [u8], mut p: u64) -> u8 {
+    space(b, mut p)
+    if p < b.len() { b[p] } else { 0 }
+}
+
+// Is there nothing more? `peek` also gives 0 for a zero byte.
+priv fn finished(b: [u8], mut p: u64) -> bool {
+    space(b, mut p)
+    p >= b.len()
+}
+
+priv fn number(b: [u8], mut p: u64) -> u64 fails { Problem } {
+    space(b, mut p)
+    let start = p
+    let n: u64 = 0
+    while p < b.len() && b[p] >= 48 && b[p] <= 57 {
+        if n > 1000000000000000000 { fail limit("number") }
+        n = n * 10 + (b[p] - 48).to_u64()
+        p += 1
+    }
+    if p == start || (b[start] == 48 && p > start + 1) { fail malformed() }
+    if p < b.len() && (b[p] == 46 || b[p] == 101 || b[p] == 69) { fail malformed() }
+    n
+}
+
+// The bytes between quotes, and whether they hold an escape.
+priv fn quoted(b: [u8], mut p: u64) -> (u64, u64, bool) fails { Problem } {
+    expect(b, mut p, 34)?
+    let start = p
+    let escaped = false
+    loop {
+        if p >= b.len() || b[p] < 32 { fail malformed() }
+        if b[p] == 34 { break }
+        if b[p] == 92 { escaped = true; p += 1; if p >= b.len() { fail malformed() } }
+        p += 1
+    }
+    p += 1
+    (start, p - 1, escaped)
+}
+
+priv fn text(b: [u8], mut p: u64) -> str fails { Problem } {
+    let (start, end, escaped) = quoted(b, mut p)?
+    if !std.bytes.is_valid_utf8_range(b, start, end) { fail malformed() }
+    if escaped {
+        let whole = try { b[start - 1..end + 1].to_str()? } catch { std.Malformed { .. } => { fail malformed() } }
+        let parser = std.json.Pull.with_surrogates(whole, .Reject)
+        return try { parser.read_str()? } catch { std.json.Bad { .. } => { fail malformed() } }
+    }
+    try { b[start..end].to_str()? } catch { std.Malformed { .. } => { fail malformed() } }
+}
+
+priv fn same(b: [u8], start: u64, end: u64, word: str) -> bool {
+    let w: [u8] = word
+    if end - start != w.len() { return false }
+    for i in 0..w.len() { if b[start + i] != w[i] { return false } }
+    true
+}
+
+priv fn skip(b: [u8], mut p: u64, depth: u64) fails { Problem } {
+    if depth > 16 { fail malformed() }
+    match peek(b, mut p) {
+        34 => { let _ = quoted(b, mut p)? },
+        123 => {
+            p += 1
+            if peek(b, mut p) == 125 { p += 1; return }
+            loop {
+                let _ = quoted(b, mut p)?
+                expect(b, mut p, 58)?
+                skip(b, mut p, depth + 1)?
+                if peek(b, mut p) == 44 { p += 1; continue }
+                expect(b, mut p, 125)?
+                return
+            }
+        },
+        91 => {
+            p += 1
+            if peek(b, mut p) == 93 { p += 1; return }
+            loop {
+                skip(b, mut p, depth + 1)?
+                if peek(b, mut p) == 44 { p += 1; continue }
+                expect(b, mut p, 93)?
+                return
+            }
+        },
+        116 => literal_word(b, mut p, "true")?,
+        102 => literal_word(b, mut p, "false")?,
+        _ => { let _ = number(b, mut p)? },
+    }
+}
+
+priv fn literal_word(b: [u8], mut p: u64, word: str) fails { Problem } {
+    let end = p + word.len()
+    if end > b.len() || !same(b, p, end, word) { fail malformed() }
+    p = end
+}
+
+// The position of each expected key's value. Every key must be there.
+priv fn object(b: [u8], mut p: u64, keys: [str]) -> Vec<u64> fails { Problem } {
+    let out: Vec<u64> = Vec.filled(keys.len(), 0)
+    expect(b, mut p, 123)?
+    let found: u64 = 0
+    if peek(b, mut p) == 125 { p += 1 } else {
+        loop {
+            let (start, end, escaped) = quoted(b, mut p)?
+            if escaped { fail malformed() }
+            expect(b, mut p, 58)?
+            space(b, mut p)
+            let at = for i in 0..keys.len() { if same(b, start, end, keys[i]) { break i } }
+                     else { fail Problem { message: "unknown field in export", declined: true } }
+            if out[at] != 0 { fail malformed() }
+            out[at] = p
+            found += 1
+            skip(b, mut p, 0)?
+            if peek(b, mut p) == 44 { p += 1; continue }
+            expect(b, mut p, 125)?
+            break
+        }
+    }
+    if found != keys.len() { fail bad("missing field in export") }
+    out
+}
+
+priv fn number_at(b: [u8], at: u64) -> u64 fails { Problem } { let p = at; number(b, mut p)? }
+
+priv fn small_at(b: [u8], at: u64) -> u32 fails { Problem } {
+    let n = number_at(b, at)?
+    if n > 1000000 { fail limit("count") }
+    n.to_u32()
+}
+
+priv fn text_at(b: [u8], at: u64) -> str fails { Problem } { let p = at; text(b, mut p)? }
+
+priv fn flag_at(b: [u8], at: u64) -> bool fails { Problem } {
+    let p = at
+    if b[at] == 116 { literal_word(b, mut p, "true")?; true }
+    else { literal_word(b, mut p, "false")?; false }
+}
+
+// Positions of an array's elements.
+priv fn items(b: [u8], at: u64) -> Vec<u64> fails { Problem } {
+    let p = at
+    let out: Vec<u64> = []
+    expect(b, mut p, 91)?
+    if peek(b, mut p) == 93 { return out }
+    loop {
+        space(b, mut p)
+        out.push(p)
+        skip(b, mut p, 0)?
+        if peek(b, mut p) == 44 { p += 1; continue }
+        expect(b, mut p, 93)?
+        return out
+    }
+}
+
+priv fn refs(b: [u8], at: u64, ids: Ids) -> Vec<u32> fails { Problem } {
+    let p = at
+    let out: Vec<u32> = []
+    expect(b, mut p, 91)?
+    if peek(b, mut p) == 93 { return out }
+    loop {
+        let n = number(b, mut p)?
+        out.push(ids.get(n)?)
+        if peek(b, mut p) == 44 { p += 1; continue }
+        expect(b, mut p, 93)?
+        return out
+    }
+}
+
+pub fn load(b: [u8]) -> Store fails { Problem } {
+    let l = Loader { store: Store.new(false) }
+    l.names.set(0, 0)?
+    l.levels.set(0, 0)?
+    let at: u64 = 0
+    while at < b.len() {
+        let end = std.bytes.find_byte(b, at, b.len(), 10)
+        let line = b[at..end]
+        let p: u64 = 0
+        if !finished(line, mut p) { record(mut l, line)? }
+        at = end + 1
+    }
+    if !l.started { fail bad("empty export") }
+    let Loader { store, .. } = move l
+    finish(mut store)?
+    store
+}
+
+priv fn record(mut l: Loader, b: [u8]) fails { Problem } {
+    let p: u64 = 0
+    expect(b, mut p, 123)?
+    let id: u64 = 0
+    let kind: u8 = 0
+    let tag: (u64, u64) = (0, 0)
+    let value: u64 = 0
+    loop {
+        let (start, end, escaped) = quoted(b, mut p)?
+        if escaped { fail malformed() }
+        expect(b, mut p, 58)?
+        space(b, mut p)
+        if end - start == 2 && b[start] == 105 && (b[start + 1] == 110 || b[start + 1] == 108 || b[start + 1] == 101) {
+            if kind != 0 { fail malformed() }
+            kind = b[start + 1]
+            id = number(b, mut p)?
+        } else {
+            if value != 0 { fail malformed() }
+            tag = (start, end)
+            value = p
+            skip(b, mut p, 0)?
+        }
+        if peek(b, mut p) == 44 { p += 1; continue }
+        expect(b, mut p, 125)?
+        break
+    }
+    if !finished(b, mut p) || value == 0 { fail malformed() }
+    // Another thread owns the ids of terms, names and levels.
+    if l.apart && kind != 0 { fail malformed() }
+    let (x, y) = tag
+    if !l.started {
+        if kind != 0 || !same(b, x, y, "meta") { fail bad("export without a header") }
+        header(mut l, b, value)?
+        l.started = true
+        return
+    }
+    match kind {
+        101 => {
+            let n = expression(mut l, b, x, y, value)?
+            l.exprs.set(id, n)?
+        },
+        110 => {
+            let c = if same(b, x, y, "str") {
+                let f = object(b, mut value, ["pre", "str"])?
+                Component { parent: l.names.get(number_at(b, f[0])?)?, text: text_at(b, f[1])?, number: .None }
+            } else if same(b, x, y, "num") {
+                let f = object(b, mut value, ["pre", "i"])?
+                Component { parent: l.names.get(number_at(b, f[0])?)?, text: "", number: .Some(number_at(b, f[1])?) }
+            } else { fail malformed() }
+            let n = l.store.name(move c)?
+            l.names.set(id, n)?
+        },
+        108 => {
+            let r = level_row(l, b, x, y, value)?
+            let n = l.store.level(r)
+            l.levels.set(id, n)?
+        },
+        _ => declaration(mut l, b, x, y, value)?,
+    }
+}
+
+priv fn level_row(l: Loader, b: [u8], x: u64, y: u64, value: u64) -> RawLevel fails { Problem } {
+    if same(b, x, y, "succ") { .Succ(l.levels.get(number_at(b, value)?)?) }
+    else if same(b, x, y, "param") { .Param(l.names.get(number_at(b, value)?)?) }
+    else if same(b, x, y, "max") || same(b, x, y, "imax") {
+        let us = refs(b, value, l.levels)?
+        if us.len() != 2 { fail malformed() }
+        if y - x == 3 { RawLevel.Max(us[0], us[1]) } else { RawLevel.Imax(us[0], us[1]) }
+    } else { fail malformed() }
+}
+
+priv fn header(mut l: Loader, b: [u8], at: u64) fails { Problem } {
+    let whole = try { b[at..b.len()].to_str()? } catch { std.Malformed { .. } => { fail malformed() } }
+    let _ = whole
+    // Only the format version matters. Other metadata may vary.
+    let p = at
+    let version = ""
+    expect(b, mut p, 123)?
+    loop {
+        let (start, end, _) = quoted(b, mut p)?
+        expect(b, mut p, 58)?
+        space(b, mut p)
+        if same(b, start, end, "format") {
+            let q = p
+            if !version.is_empty() { fail Problem { message: "repeated export format", declined: true } }
+            let f = object(b, mut q, ["version"])?
+            version = text_at(b, f[0])?
+        }
+        skip(b, mut p, 0)?
+        if peek(b, mut p) == 44 { p += 1; continue }
+        break
+    }
+    if version == "3.2.0" { l.store.legacy = false }
+    else if version == "3.1.0" { l.store.legacy = true }
+    else { fail Problem { message: "unsupported export format $version", declined: true } }
+}
+
+priv fn expression(mut l: Loader, b: [u8], x: u64, y: u64, at: u64) -> u32 fails { Problem } {
+    let p = at
+    let n: Node = if same(b, x, y, "app") {
+        let f = object(b, mut p, ["fn", "arg"])?
+        .App(l.exprs.get(number_at(b, f[0])?)?, l.exprs.get(number_at(b, f[1])?)?)
+    } else if same(b, x, y, "lam") || same(b, x, y, "forallE") {
+        let f = object(b, mut p, ["type", "body", "name", "binderInfo"])?
+        let _ = l.names.get(number_at(b, f[2])?)?
+        let info = text_at(b, f[3])?
+        if !(info == "default" || info == "implicit" || info == "strictImplicit" || info == "instImplicit") {
+            fail malformed()
+        }
+        let (d, c) = (l.exprs.get(number_at(b, f[0])?)?, l.exprs.get(number_at(b, f[1])?)?)
+        if y - x == 3 { Node.Lam(d, c) } else { Node.Pi(d, c) }
+    } else if same(b, x, y, "const") {
+        let f = object(b, mut p, ["name", "us"])?
+        let name = l.names.get(number_at(b, f[0])?)?
+        let us = refs(b, f[1], l.levels)?
+        .Const(name, l.store.list(move us))
+    } else if same(b, x, y, "bvar") {
+        let i = number_at(b, at)?
+        if i >= 1000000000 { fail limit("bound variable") }
+        .Var(i.to_u32())
+    } else if same(b, x, y, "sort") { .Sort(l.levels.get(number_at(b, at)?)?) }
+    else if same(b, x, y, "letE") {
+        let f = object(b, mut p, ["type", "value", "body", "name", "nondep"])?
+        let _ = l.names.get(number_at(b, f[3])?)?
+        let _ = flag_at(b, f[4])?
+        .Let(l.exprs.get(number_at(b, f[0])?)?, l.exprs.get(number_at(b, f[1])?)?, l.exprs.get(number_at(b, f[2])?)?)
+    } else if same(b, x, y, "proj") {
+        let f = object(b, mut p, ["typeName", "idx", "struct"])?
+        .Proj(l.names.get(number_at(b, f[0])?)?, small_at(b, f[1])?, l.exprs.get(number_at(b, f[2])?)?)
+    } else if same(b, x, y, "natVal") {
+        let digits = text_at(b, at)?
+        if digits.is_empty() || (digits.len() > 1 && digits.starts_with("0")) { fail malformed() }
+        let d: [u8] = digits
+        for c in d { if c < 48 || c > 57 { fail malformed() } }
+        let v = std.bigint.BigInt.parse(digits) ?? { fail limit("numeral") }
+        .Nat(l.store.number(move v))
+    } else if same(b, x, y, "strVal") { .Str(l.store.text(text_at(b, at)?)) }
+    else if same(b, x, y, "byteArrayVal") {
+        let t = text_at(b, at)?
+        let d: [u8] = t
+        if d.len() % 2 != 0 { fail malformed() }
+        let row: Vec<u8> = []
+        for i in 0..d.len() / 2 { row.push(hex(d[2 * i])? * 16 + hex(d[2 * i + 1])?) }
+        .Bytes(l.store.byte_row(move row))
+    } else { fail Problem { message: "unknown expression in export", declined: true } }
+    l.store.node(n)?
+}
+
+priv fn hex(c: u8) -> u8 fails { Problem } {
+    if c >= 48 && c <= 57 { return c - 48 }
+    if c >= 97 && c <= 102 { return c - 87 }
+    fail malformed()
+}
+
+priv fn closed(mut l: Loader, b: [u8], at: u64) -> u32 fails { Problem } {
+    let t = l.exprs.get(number_at(b, at)?)?
+    // While rows are built elsewhere, this is checked once they are here.
+    if l.apart { l.closed.push(t); return t }
+    if (l.store.rows[t.to_u64()].loose & LOOSE) != 0 { fail bad("loose bound variable in a declaration") }
+    t
+}
+
+priv fn params(mut l: Loader, b: [u8], at: u64) -> u32 fails { Problem } {
+    let ps = refs(b, at, l.names)?
+    l.store.list(move ps)
+}
+
+priv fn safety(unsafe: bool) -> Safety { if unsafe { Safety.Unsafe } else { Safety.Safe } }
+
+priv fn declaration(mut l: Loader, b: [u8], x: u64, y: u64, at: u64) fails { Problem } {
+    let p = at
+    let d: Decl = if same(b, x, y, "thm") {
+        let f = object(b, mut p, ["name", "levelParams", "type", "value", "all"])?
+        let _ = refs(b, f[4], l.names)?
+        Decl {
+            name: l.names.get(number_at(b, f[0])?)?, kind: .Theorem, params: params(mut l, b, f[1])?,
+            ty: closed(mut l, b, f[2])?, body: closed(mut l, b, f[3])?,
+        }
+    } else if same(b, x, y, "def") {
+        let f = object(b, mut p, ["name", "levelParams", "type", "value", "all", "hints", "safety"])?
+        let _ = refs(b, f[4], l.names)?
+        let height: u32 = if b[f[5]] == 34 {
+            match text_at(b, f[5])? { "abbrev" => NONE, "opaque" => 0, _ => { fail malformed() } }
+        } else {
+            let q = f[5]
+            let h = object(b, mut q, ["regular"])?
+            let n = number_at(b, h[0])?
+            if n >= 4294967290 { fail limit("definition height") }
+            n.to_u32() + 1
+        }
+        let safe: Safety = match text_at(b, f[6])? {
+            "safe" => .Safe, "partial" => .Partial, "unsafe" => .Unsafe, _ => { fail malformed() },
+        }
+        Decl {
+            name: l.names.get(number_at(b, f[0])?)?, kind: .Def, safety: safe, params: params(mut l, b, f[1])?,
+            ty: closed(mut l, b, f[2])?, body: closed(mut l, b, f[3])?, height,
+        }
+    } else if same(b, x, y, "opaque") {
+        let f = object(b, mut p, ["name", "levelParams", "type", "value", "all", "isUnsafe"])?
+        let _ = refs(b, f[4], l.names)?
+        Decl {
+            name: l.names.get(number_at(b, f[0])?)?, kind: .Opaque, safety: safety(flag_at(b, f[5])?),
+            params: params(mut l, b, f[1])?, ty: closed(mut l, b, f[2])?, body: closed(mut l, b, f[3])?,
+        }
+    } else if same(b, x, y, "axiom") {
+        let f = object(b, mut p, ["name", "levelParams", "type", "isUnsafe"])?
+        Decl {
+            name: l.names.get(number_at(b, f[0])?)?, kind: .Axiom, safety: safety(flag_at(b, f[3])?),
+            params: params(mut l, b, f[1])?, ty: closed(mut l, b, f[2])?,
+        }
+    } else if same(b, x, y, "quot") {
+        let f = object(b, mut p, ["name", "levelParams", "type", "kind"])?
+        let kind: Kind = match text_at(b, f[3])? {
+            "type" => .Quot, "ctor" => .QuotMk, "lift" => .QuotLift, "ind" => .QuotInd, _ => { fail malformed() },
+        }
+        Decl {
+            name: l.names.get(number_at(b, f[0])?)?, kind, params: params(mut l, b, f[1])?, ty: closed(mut l, b, f[2])?,
+        }
+    } else if same(b, x, y, "inductive") { block(mut l, b, at)?; return }
+    else { fail Problem { message: "unknown record in export", declined: true } }
+    let id = l.store.declare(d)?
+    l.store.tasks.push(.Declare(id))
+}
+
+priv fn block(mut l: Loader, b: [u8], at: u64) fails { Problem } {
+    let p = at
+    let f = object(b, mut p, ["types", "ctors", "recs"])?
+    let types = items(b, f[0])?
+    if types.is_empty() { fail bad("empty inductive block") }
+    let row = l.store.blocks.len().to_u32()
+    let r = Block { types: [], ctors: [], recs: [] }
+    let old = l.store.legacy
+    let safe: Safety = .Safe
+    let members: Vec<u32> = []
+    for i in 0..types.len() {
+        let q = types[i]
+        let g = if old {
+            object(b, mut q, ["name", "levelParams", "type", "numParams", "numIndices", "all", "ctors",
+                "numNested", "isRec", "isUnsafe", "isReflexive"])?
+        } else {
+            object(b, mut q, ["name", "levelParams", "type", "numParams", "numIndices", "all", "ctors",
+                "numNested", "isRec", "isUnsafe", "isImpredicative", "isK", "hasProjections", "hasEta", "hasLargeElim"])?
+        }
+        let s = safety(flag_at(b, g[9])?)
+        if i == 0 { safe = s } else if s != safe { fail bad("mixed safety in an inductive block") }
+        let extra = l.store.inductives.len().to_u32()
+        let ps = params(mut l, b, g[1])?
+        let name = l.names.get(number_at(b, g[0])?)?
+        let ty = closed(mut l, b, g[2])?
+        let d = l.store.declare(Decl { name, kind: .Inductive, safety: s, params: ps, ty, extra })?
+        members.push(name)
+        let ctors = refs(b, g[6], l.names)?
+        let recursive = flag_at(b, g[8])?
+        let np = small_at(b, g[3])?
+        let ni = small_at(b, g[4])?
+        let one = ctors.len() == 1
+        l.store.inductives.push(Inductive {
+            decl: d, block: row, np, ni,
+            all: refs(b, g[5], l.names)?,
+            nested: number_at(b, g[7])?,
+            recursive,
+            impredicative: !old && flag_at(b, g[10])?,
+            k: !old && flag_at(b, g[11])?,
+            projections: if old { one } else { flag_at(b, g[12])? },
+            eta: if old { one && ni == 0 && !recursive } else { flag_at(b, g[13])? },
+            large: !old && flag_at(b, g[14])?,
+            ctors: move ctors,
+        })
+        r.types.push(extra)
+    }
+    for i in r.types {
+        if l.store.inductives[i.to_u64()].all != members { fail bad("inductive block disagrees with its members") }
+    }
+    // Constructors in the order the types list them.
+    let given: Map<u32, u64> = Map.new()
+    for q in items(b, f[1])? {
+        let z = q
+        let g = object(b, mut z, ["name", "levelParams", "type", "induct", "cidx", "numParams", "numFields", "isUnsafe"])?
+        let name = l.names.get(number_at(b, g[0])?)?
+        if given.lookup(name) is .Some(_) { fail bad("duplicate constructor") }
+        given.insert(name, q)
+    }
+    let used: u64 = 0
+    for i in 0..r.types.len() {
+        let induct = r.types[i]
+        let names = l.store.inductives[induct.to_u64()].ctors.clone()
+        for j in 0..names.len() {
+            let .Some(q) = given.lookup(names[j]) else { fail bad("missing constructor") }
+            let z = q
+            let g = object(b, mut z, ["name", "levelParams", "type", "induct", "cidx", "numParams", "numFields", "isUnsafe"])?
+            if l.names.get(number_at(b, g[3])?)? != members[i] || safety(flag_at(b, g[7])?) != safe {
+                fail bad("constructor of another type")
+            }
+            let extra = l.store.constructors.len().to_u32()
+            let ps = params(mut l, b, g[1])?
+            let ty = closed(mut l, b, g[2])?
+            let d = l.store.declare(Decl { name: names[j], kind: .Constructor, safety: safe, params: ps, ty, extra })?
+            let nf = small_at(b, g[6])?
+            l.store.constructors.push(Constructor {
+                decl: d, family: members[i], induct, index: small_at(b, g[4])?, np: small_at(b, g[5])?, nf,
+            })
+            if j == 0 { l.store.inductives[induct.to_u64()].fields = nf }
+            r.ctors.push(extra)
+            used += 1
+        }
+    }
+    if used != given.len() { fail bad("constructor outside its block") }
+    for q in items(b, f[2])? {
+        let z = q
+        let g = object(b, mut z, ["name", "levelParams", "type", "numParams", "numIndices", "numMotives",
+            "numMinors", "rules", "k", "isUnsafe", "all"])?
+        if safety(flag_at(b, g[9])?) != safe { fail bad("mixed safety in an inductive block") }
+        let extra = l.store.recursors.len().to_u32()
+        let name = l.names.get(number_at(b, g[0])?)?
+        let ps = params(mut l, b, g[1])?
+        let ty = closed(mut l, b, g[2])?
+        let d = l.store.declare(Decl { name, kind: .Recursor, safety: safe, params: ps, ty, extra })?
+        let rules: Vec<Rule> = []
+        for t in items(b, g[7])? {
+            let w = t
+            let h = object(b, mut w, ["ctor", "nfields", "rhs"])?
+            rules.push(Rule {
+                ctor: l.names.get(number_at(b, h[0])?)?, nf: small_at(b, h[1])?, rhs: closed(mut l, b, h[2])?,
+            })
+        }
+        let all = refs(b, g[10], l.names)?
+        if all != members { fail bad("recursor disagrees with its block") }
+        let k = flag_at(b, g[8])?
+        let large = ps != l.store.decls[l.store.inductives[r.types[0].to_u64()].decl.to_u64()].params
+        l.store.recursors.push(Recursor {
+            decl: d, np: small_at(b, g[3])?, ni: small_at(b, g[4])?, motives: small_at(b, g[5])?,
+            minors: small_at(b, g[6])?, k, large, rules: move rules, all: move all,
+        })
+        if old && k { for i in r.types { l.store.inductives[i.to_u64()].k = true } }
+        r.recs.push(extra)
+    }
+    l.store.tasks.push(.Induct(row))
+    l.store.blocks.push(move r)
+}
+
+// Resolve what refers to rows, and give built-in names their meaning.
+priv fn finish(mut s: Store) fails { Problem } {
+    for i in 0..s.recursors.len() {
+        let r = s.recursors[i]
+        let ty = s.decls[r.decl.to_u64()].ty
+        let n = (r.np + r.motives + r.minors + r.ni).to_u64()
+        for _ in 0..n { if s.rows[ty.to_u64()].node is .Pi(_, b) { ty = b } }
+        let .Pi(major, _) = s.rows[ty.to_u64()].node else { fail bad("recursor type has too few binders") }
+        let h = major
+        while s.rows[h.to_u64()].node is .App(f, _) { h = f }
+        let .Const(name, _) = s.rows[h.to_u64()].node else { fail bad("recursor without a major premise") }
+        let d = s.decl_of[name.to_u64()]
+        if d == 0 || s.decls[(d - 1).to_u64()].kind != .Inductive { fail bad("recursor without a major premise") }
+        s.recursors[i].major = s.decls[(d - 1).to_u64()].extra
+    }
+    let one = s.level(.Succ(0))
+    let type0 = s.node(.Sort(one))?
+    let nat = s.child(0, "Nat")
+    if nat != NONE {
+        let (zero, succ) = (s.child(nat, "zero"), s.child(nat, "succ"))
+        let c = s.node(.Const(nat, 0))?
+        let step = s.node(.Pi(c, c))?
+        if family(s, nat, type0, [(zero, c), (succ, step)]) {
+            s.known.nat = nat
+            s.known.zero = zero
+            s.known.succ = succ
+        }
+    }
+    let boolean = s.child(0, "Bool")
+    if boolean != NONE {
+        let (no, yes) = (s.child(boolean, "false"), s.child(boolean, "true"))
+        let c = s.node(.Const(boolean, 0))?
+        if family(s, boolean, type0, [(no, c), (yes, c)]) { s.known.no = no; s.known.yes = yes }
+    }
+    s.known.eager = s.child(0, "eagerReduce")
+}
+
+// Is `name` a safe type with exactly these constructors, in order?
+pub fn family(s: Store, name: u32, ty: u32, ctors: Vec<(u32, u32)>) -> bool {
+    let d = s.decl_of[name.to_u64()]
+    if d == 0 { return false }
+    let decl = s.decls[(d - 1).to_u64()]
+    if decl.kind != .Inductive || decl.safety != .Safe || decl.params != 0 || !s.same_term(decl.ty, ty) {
+        return false
+    }
+    let ind = s.inductives[decl.extra.to_u64()]
+    if ind.np != 0 || ind.ni != 0 || ind.all.len() != 1 || ind.ctors.len() != ctors.len() { return false }
+    for i in 0..ctors.len() {
+        let (c, want) = ctors[i]
+        if c == NONE || ind.ctors[i] != c { return false }
+        let e = s.decl_of[c.to_u64()]
+        if e == 0 || !s.same_term(s.decls[(e - 1).to_u64()].ty, want) { return false }
+    }
+    true
+}

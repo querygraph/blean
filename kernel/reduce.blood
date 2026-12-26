@@ -1,0 +1,287 @@
+namespace blean.kernel
+
+// Weak head reduction, following Lean 4.38's type_checker.cpp and
+// inductive.h. Exports before format 3.2 use the 4.37 rules.
+
+// The value a literal's structure has at field `i`, or NONE when stuck.
+priv fn project(mut k: Checker, s: Store, name: u32, i: u32, c: u32) -> u32 fails { Problem } {
+    let v = c
+    match k.at(s, c) {
+        .Str(x) => {
+            if s.legacy {
+                let t = k.string_term(s, x)?
+                v = k.whnf(s, t)?
+            } else {
+                if name != s.known.string || i != 0 { return NONE }
+                return k.string_bytes(s, x)?
+            }
+        },
+        .Bytes(x) => {
+            if name != s.known.bytes || i != 0 { return NONE }
+            return k.byte_data(s, x)?
+        },
+        _ => {},
+    }
+    let row = k.constructor(s, v)
+    if row == NONE { return NONE }
+    let con = s.constructors[row.to_u64()]
+    if con.family != name { return NONE }
+    let at = con.np.to_u64() + i.to_u64()
+    if at >= k.arity(s, v) { return NONE }
+    k.argument(s, v, at)
+}
+
+pub fn Checker.project(mut k: Checker, s: Store, name: u32, i: u32, c: u32) -> u32 fails { Problem } {
+    project(mut k, s, name, i, c)?
+}
+
+// `String.ofList [Char.ofNat c, ...]`, which older exports expand to.
+pub fn Checker.string_term(mut k: Checker, s: Store, x: u32) -> u32 fails { Problem } {
+    let of_nat = k.node(s, .Const(s.known.char_of_nat, 0))?
+    let items: Vec<u32> = []
+    for c in s.strings[x.to_u64()].chars() {
+        let code = k.node(s, .Nat(c))?
+        items.push(k.app(s, of_nat, code)?)
+    }
+    let list = k.list_term(s, s.known.char, items)?
+    let f = k.node(s, .Const(s.known.of_list, 0))?
+    k.app(s, f, list)?
+}
+
+pub fn Checker.list_term(mut k: Checker, s: Store, element: u32, items: Vec<u32>) -> u32 fails { Problem } {
+    let us = k.list(s, [0])
+    let ty = k.node(s, .Const(element, 0))?
+    let nil = k.node(s, .Const(s.known.nil, us))?
+    let cons = k.node(s, .Const(s.known.cons, us))?
+    let step = k.app(s, cons, ty)?
+    let list = k.app(s, nil, ty)?
+    let i = items.len()
+    while i > 0 {
+        i -= 1
+        let front = k.app(s, step, items[i])?
+        list = k.app(s, front, list)?
+    }
+    list
+}
+
+pub fn Checker.string_bytes(mut k: Checker, s: Store, x: u32) -> u32 fails { Problem } {
+    let view: [u8] = s.strings[x.to_u64()]
+    let row = view.to_vec()
+    if s.bytes_ids.lookup(row) is .Some(id) { return k.node(s, .Bytes(id))? }
+    if k.bytes_ids.lookup(row) is .Some(id) { return k.node(s, .Bytes(id))? }
+    let id = (s.bytes.len() + k.bytes.len()).to_u32()
+    k.bytes.push(row.clone())
+    k.bytes_ids.insert(move row, id)
+    k.node(s, .Bytes(id))?
+}
+
+pub fn Checker.byte_row(k: Checker, s: Store, x: u32) -> Vec<u8> {
+    let i = x.to_u64()
+    if i < s.bytes.len() { s.bytes[i].clone() } else { k.bytes[i - s.bytes.len()].clone() }
+}
+
+// `Array.mk [UInt8.ofNat b, ...]`.
+pub fn Checker.byte_data(mut k: Checker, s: Store, x: u32) -> u32 fails { Problem } {
+    let of_nat = k.node(s, .Const(s.known.uint8_of_nat, 0))?
+    let items: Vec<u32> = []
+    for b in k.byte_row(s, x) {
+        let code = k.node(s, .Nat(b.to_u32()))?
+        items.push(k.app(s, of_nat, code)?)
+    }
+    let list = k.list_term(s, s.known.uint8, items)?
+    let us = k.list(s, [0])
+    let mk = k.node(s, .Const(s.known.array_mk, us))?
+    let ty = k.node(s, .Const(s.known.uint8, 0))?
+    let f = k.app(s, mk, ty)?
+    k.app(s, f, list)?
+}
+
+// The constructor a K-like premise must equal, judged by its type alone.
+priv fn by_type(mut k: Checker, s: Store, r: Recursor, major: u32) -> u32 fails { Problem } {
+    let inferred = k.infer(s, major)?
+    let ty = k.whnf(s, inferred)?
+    let fam = s.inductives[r.major.to_u64()]
+    let .Const(name, us) = k.at(s, k.head(s, ty)) else { return major }
+    if name != s.decls[fam.decl.to_u64()].name || fam.ctors.is_empty() { return major }
+    let c = k.node(s, .Const(fam.ctors[0], us))?
+    let np = std.num.min(r.np.to_u64(), k.arity(s, ty))
+    for i in 0..np { c = k.app(s, c, k.argument(s, ty, i))? }
+    let have = k.infer(s, c)?
+    if k.equal(s, ty, have)? { c } else { major }
+}
+
+// Structure eta on a major premise.
+priv fn expand(mut k: Checker, s: Store, r: Recursor, major: u32) -> u32 fails { Problem } {
+    let fam = s.inductives[r.major.to_u64()]
+    if !fam.eta || k.constructor(s, major) != NONE { return major }
+    if s.legacy && !r.large { return major }
+    let inferred = k.infer(s, major)?
+    let ty = k.whnf(s, inferred)?
+    let name = s.decls[fam.decl.to_u64()].name
+    let .Const(head, us) = k.at(s, k.head(s, ty)) else { return major }
+    if head != name || k.arity(s, ty) < fam.np.to_u64() || fam.ctors.is_empty() { return major }
+    let c = k.node(s, .Const(fam.ctors[0], us))?
+    for i in 0..fam.np.to_u64() { c = k.app(s, c, k.argument(s, ty, i))? }
+    for i in 0..fam.fields {
+        let p = k.node(s, .Proj(name, i, major))?
+        c = k.app(s, c, p)?
+    }
+    c
+}
+
+// A quotient or recursor step on arguments at `base`, or NONE.
+priv fn eliminate(mut k: Checker, s: Store, h: u32, base: u64, n: u64) -> u32 fails { Problem } {
+    let .Const(name, us) = k.at(s, h) else { return NONE }
+    let d = k.find(s, name)
+    let kind = k.kind(s, d)
+    if kind == .QuotLift || kind == .QuotInd {
+        let at: u64 = if kind == .QuotLift { 5 } else { 4 }
+        if n <= at { return NONE }
+        let mk = k.whnf(s, k.stack[base + at])?
+        let .Const(made, _) = k.at(s, k.head(s, mk)) else { return NONE }
+        if k.kind(s, k.find(s, made)) != .QuotMk || k.arity(s, mk) != 3 { return NONE }
+        let r = k.app(s, k.stack[base + 3], k.argument(s, mk, 2))?
+        return k.spread(s, r, base + at + 1, base + n)?
+    }
+    if kind != .Recursor { return NONE }
+    let decl = s.decls[d.to_u64()]
+    let r = s.recursors[decl.extra.to_u64()]
+    if r.rules.is_empty() || r.major == NONE { return NONE }
+    let shared = (r.np + r.motives + r.minors).to_u64()
+    let at = shared + r.ni.to_u64()
+    if n <= at { return NONE }
+    let major = k.stack[base + at]
+    if r.k { major = by_type(mut k, s, r, major)? }
+    // A proof is not reduced. It may still expand below.
+    let ty = k.infer(s, major)?
+    if !k.is_prop(s, ty)? { major = k.whnf(s, major)? }
+    match k.at(s, major) {
+        .Nat(x) => { major = k.nat_term(s, x)? },
+        .Str(x) if s.legacy => {
+            let t = k.string_term(s, x)?
+            major = k.whnf(s, t)?
+        },
+        _ => { major = expand(mut k, s, r, major)? },
+    }
+    let .Const(ctor, _) = k.at(s, k.head(s, major)) else { return NONE }
+    for rule in r.rules {
+        if rule.ctor != ctor { continue }
+        let have = k.arity(s, major)
+        let nf = rule.nf.to_u64()
+        if nf > have || k.list_len(s, us) != s.lists[decl.params.to_u64()].len() { return NONE }
+        let mark = k.stack.len()
+        for i in 0..shared { k.stack.push(k.stack[base + i]) }
+        for i in have - nf..have { k.stack.push(k.argument(s, major, i)) }
+        let body = rule.rhs
+        for _ in 0..shared + nf {
+            let .Lam(_, b) = k.at(s, body) else { fail bad("recursor rule has too few binders") }
+            body = b
+        }
+        let rhs = k.instance(s, body, decl.params, us)?
+        let out = k.subst(s, rhs, mark, shared + nf)?
+        k.stack.truncate(mark)
+        return k.spread(s, out, base + at + 1, base + n)?
+    }
+    NONE
+}
+
+pub fn Checker.nat_term(mut k: Checker, s: Store, n: u32) -> u32 fails { Problem } {
+    if n == 0 { return k.node(s, .Const(s.known.zero, 0))? }
+    let pred = k.predecessor(s, n)?
+    let succ = k.node(s, .Const(s.known.succ, 0))?
+    k.app(s, succ, pred)?
+}
+
+pub fn Checker.predecessor(mut k: Checker, s: Store, n: u32) -> u32 fails { Problem } {
+    if n < BIG { return k.node(s, .Nat(n - 1))? }
+    let x = k.big(s, n).sub(std.bigint.BigInt.one())
+    k.number(s, x)?
+}
+
+// Beta, zeta, projection and recursor steps, without unfolding the head.
+// In cheap mode a projected structure is not unfolded either.
+pub fn Checker.core(mut k: Checker, s: Store, e: u32, cheap: bool) -> u32 fails { Problem } {
+    if !(k.at(s, e) is .App(_, _) | .Let(_, _, _) | .Proj(_, _, _)) { return e }
+    let hit = k.heads.get(e.to_u64())
+    if hit == NONE && cheap { hit = k.cheap.get(e.to_u64()) }
+    if hit != NONE { return hit }
+    k.enter()?
+    let cur = e
+    let base = k.stack.len()
+    loop {
+        let next: u32 = match k.at(s, cur) {
+            .Let(_, v, b) => k.subst1(s, b, v)?,
+            .Proj(name, i, x) => {
+                let c = if cheap { k.core(s, x, true)? } else { k.whnf(s, x)? }
+                project(mut k, s, name, i, c)?
+            },
+            .App(_, _) => {
+                let (h, n) = k.unpack(s, cur)
+                let f = k.core(s, h, cheap)?
+                if k.at(s, f) is .Lam(_, _) {
+                    let body = f
+                    let m: u64 = 0
+                    while m < n && k.at(s, body) is .Lam(_, b) { body = b; m += 1 }
+                    let r = k.subst(s, body, base, m)?
+                    k.spread(s, r, base + m, base + n)?
+                } else if f == h { eliminate(mut k, s, h, base, n)? }
+                else { k.spread(s, f, base, base + n)? }
+            },
+            _ => NONE,
+        }
+        k.stack.truncate(base)
+        if next == NONE { break }
+        cur = next
+        k.steps += 1
+        if k.steps > k.fuel { fail limit("declaration work") }
+        let known = k.heads.get(cur.to_u64())
+        if known == NONE && cheap { known = k.cheap.get(cur.to_u64()) }
+        if known != NONE { cur = known; break }
+    }
+    k.depth -= 1
+    if cheap { k.cheap.put(e.to_u64(), cur) } else { k.heads.put(e.to_u64(), cur) }
+    cur
+}
+
+// The row of the definition or theorem that unfolds at the head, or NONE.
+pub fn Checker.unfolds(k: Checker, s: Store, t: u32) -> u32 {
+    let .Const(name, us) = k.at(s, k.head(s, t)) else { return NONE }
+    let d = k.find(s, name)
+    if !(k.kind(s, d) is .Def | .Theorem) { return NONE }
+    if s.lists[s.decls[d.to_u64()].params.to_u64()].len() != k.list_len(s, us) { return NONE }
+    d
+}
+
+pub fn Checker.unfold(mut k: Checker, s: Store, t: u32, d: u32) -> u32 fails { Problem } {
+    let h = k.head(s, t)
+    let .Const(_, us) = k.at(s, h) else { return t }
+    let decl = s.decls[d.to_u64()]
+    let value = k.instance(s, decl.body, decl.params, us)?
+    if h == t { return value }
+    let base = k.stack.len()
+    let (_, n) = k.unpack(s, t)
+    let r = k.spread(s, value, base, base + n)?
+    k.stack.truncate(base)
+    r
+}
+
+pub fn Checker.whnf(mut k: Checker, s: Store, e: u32) -> u32 fails { Problem } {
+    if !(k.at(s, e) is .App(_, _) | .Let(_, _, _) | .Proj(_, _, _) | .Const(_, _)) { return e }
+    let hit = k.full.get(e.to_u64())
+    if hit != NONE { return hit }
+    k.enter()?
+    let cur = e
+    loop {
+        cur = k.core(s, cur, false)?
+        let r = k.native_step(s, cur)?
+        if r != NONE { cur = r; break }
+        let d = k.unfolds(s, cur)
+        if d == NONE { break }
+        cur = k.unfold(s, cur, d)?
+        k.steps += 1
+        if k.steps > k.fuel { fail limit("declaration work") }
+    }
+    k.depth -= 1
+    k.full.put(e.to_u64(), cur)
+    cur
+}

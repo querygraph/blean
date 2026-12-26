@@ -1,0 +1,788 @@
+namespace blean.kernel
+
+// A cleared table costs what was used, not what was reserved. One
+// declaration that needs a large table does not slow down the rest.
+pub struct Table {
+    keys: Vec<u64> = Vec.filled(1024, 0),
+    vals: Vec<u32> = Vec.filled(1024, 0),
+    used: Vec<u32> = [],
+}
+
+pub fn Table.clear(mut t: Table) {
+    if t.vals.len() > 65536 {
+        t.keys = Vec.filled(1024, 0)
+        t.vals = Vec.filled(1024, 0)
+    } else {
+        for i in t.used { t.vals[i.to_u64()] = 0 }
+    }
+    t.used.clear()
+}
+
+@inline
+priv fn slot_of(key: u64, mask: u64) -> u64 {
+    let y = key.wrapping_mul(MULT)
+    ((y ^ (y >> 31)) >> 5) & mask
+}
+
+// The stored value, or NONE.
+pub fn Table.get(t: Table, key: u64) -> u32 {
+    let mask = t.vals.len() - 1
+    let i = slot_of(key, mask)
+    while t.vals[i] != 0 {
+        if t.keys[i] == key { return t.vals[i] - 1 }
+        i = (i + 1) & mask
+    }
+    NONE
+}
+
+pub fn Table.put(mut t: Table, key: u64, value: u32) {
+    let mask = t.vals.len() - 1
+    let i = slot_of(key, mask)
+    while t.vals[i] != 0 {
+        if t.keys[i] == key { t.vals[i] = value + 1; return }
+        i = (i + 1) & mask
+    }
+    t.keys[i] = key
+    t.vals[i] = value + 1
+    t.used.push(i.to_u32())
+    if t.used.len() * 2 > t.vals.len() { grow_table(mut t) }
+}
+
+@cold
+priv fn grow_table(mut t: Table) {
+    let size = t.vals.len() * 4
+    let keys: Vec<u64> = Vec.filled(size, 0)
+    let vals: Vec<u32> = Vec.filled(size, 0)
+    for j in 0..t.used.len() {
+        let old = t.used[j].to_u64()
+        let i = slot_of(t.keys[old], size - 1)
+        while vals[i] != 0 { i = (i + 1) & (size - 1) }
+        keys[i] = t.keys[old]
+        vals[i] = t.vals[old]
+        t.used[j] = i.to_u32()
+    }
+    t.keys = move keys
+    t.vals = move vals
+}
+
+@inline
+priv fn pair(a: u32, b: u32) -> u64 { (a.to_u64() << 32) | b.to_u64() }
+
+@inline
+priv fn either(a: u32, b: u32) -> u64 { if a < b { pair(a, b) } else { pair(b, a) } }
+
+// One declaration's scratch state. Ids below `base` are the store's.
+// Nothing here survives `begin`, so no answer can depend on what a worker
+// checked earlier or on declarations that became visible since.
+pub struct Checker {
+    base: u32 = 0,
+    nodes: Vec<Node> = [],
+    loose: Vec<u32> = [],
+    slots: Vec<u32> = Vec.filled(4096, 0),
+    used: Vec<u32> = [],
+    // The type of each variable handed out. Never handed out twice.
+    locals: Vec<u32> = [],
+    // One plus a variable's position while its binder is being closed.
+    spot: Vec<u32> = [],
+    stack: Vec<u32> = [],
+    levels: Vec<RawLevel> = [],
+    level_params: Vec<bool> = [],
+    level_ids: Map<RawLevel, u32> = Map.new(),
+    lists: Vec<Vec<u32>> = [],
+    list_ids: Map<Vec<u32>, u32> = Map.new(),
+    forms: Levels = Levels {},
+    canonical: Table = Table {},
+    // Levels already instantiated, for one pair of parameters and arguments.
+    placed: Table = Table {},
+    placed_params: u32 = NONE,
+    placed_us: u32 = NONE,
+    // Levels known to be positive (1) or not known to be (2).
+    positive: Table = Table {},
+    contexts: Map<u64, u32> = Map.new(),
+    nats: Vec<std.bigint.BigInt> = [],
+    nat_ids: Map<std.bigint.BigInt, u32> = Map.new(),
+    bytes: Vec<Vec<u8>> = [],
+    bytes_ids: Map<Vec<u8>, u32> = Map.new(),
+    // Results by term. A checked type never comes from an unchecked one.
+    types: Table = Table {},
+    checked: Table = Table {},
+    heads: Table = Table {},
+    cheap: Table = Table {},
+    full: Table = Table {},
+    units: Table = Table {},
+    instances: Table = Table {},
+    same: Table = Table {},
+    apart: Table = Table {},
+    memo: Table = Table {},
+    // The declaration's universe parameters.
+    params: u32 = 0,
+    // Declarations below `limit` are visible. Those from `sealed` on are
+    // constants without structure, while their own block is checked.
+    limit: u32 = 0,
+    sealed: u32 = NONE,
+    // Types of the families a nested block adds, by name past the store's.
+    extra: Vec<u32> = [],
+    native: u32 = 4294967295,
+    eager: bool = false,
+    depth: u32 = 0,
+    steps: u64 = 0,
+    fuel: u64 = FUEL,
+}
+
+pub const FUEL: u64 = 4000000000
+priv const DEPTH: u32 = 600000
+
+pub fn Checker.begin(mut k: Checker, s: Store, params: u32, limit: u32) {
+    k.base = s.rows.len().to_u32()
+    k.nodes.clear()
+    k.loose.clear()
+    for i in k.used { k.slots[i.to_u64()] = 0 }
+    k.used.clear()
+    k.locals.clear()
+    k.spot.clear()
+    k.stack.clear()
+    if !k.levels.is_empty() {
+        k.levels.clear()
+        k.level_params.clear()
+        k.level_ids.clear()
+    }
+    if !k.lists.is_empty() { k.lists.clear(); k.list_ids.clear() }
+    if k.forms.forms.len() > 4096 { k.forms = Levels {} }
+    k.canonical.clear()
+    k.placed.clear()
+    k.placed_params = NONE
+    k.placed_us = NONE
+    k.positive.clear()
+    if !k.contexts.is_empty() { k.contexts.clear() }
+    if !k.nats.is_empty() { k.nats.clear(); k.nat_ids.clear() }
+    if !k.bytes.is_empty() { k.bytes.clear(); k.bytes_ids.clear() }
+    k.types.clear()
+    k.checked.clear()
+    k.heads.clear()
+    k.cheap.clear()
+    k.full.clear()
+    k.units.clear()
+    k.instances.clear()
+    k.same.clear()
+    k.apart.clear()
+    k.memo.clear()
+    k.params = params
+    k.limit = limit
+    k.sealed = NONE
+    k.extra.clear()
+    k.eager = false
+    k.depth = 0
+    k.steps = 0
+}
+
+// Forget results that depended on what was visible.
+pub fn Checker.reveal(mut k: Checker, limit: u32, sealed: u32) {
+    k.types.clear()
+    k.checked.clear()
+    k.heads.clear()
+    k.cheap.clear()
+    k.full.clear()
+    k.units.clear()
+    k.same.clear()
+    k.apart.clear()
+    k.limit = limit
+    k.sealed = sealed
+}
+
+@inline
+pub fn Checker.enter(mut k: Checker) fails { Problem } {
+    k.depth += 1
+    k.steps += 1
+    if k.depth > DEPTH { fail limit("recursion") }
+    if k.steps > k.fuel { fail limit("declaration work") }
+}
+
+@inline
+pub fn Checker.at(k: Checker, s: Store, t: u32) -> Node {
+    if t < k.base { s.rows[t.to_u64()].node } else { k.nodes[(t - k.base).to_u64()] }
+}
+
+@inline
+pub fn Checker.flags(k: Checker, s: Store, t: u32) -> u32 {
+    if t < k.base { s.rows[t.to_u64()].loose } else { k.loose[(t - k.base).to_u64()] }
+}
+
+pub fn Checker.node(mut k: Checker, s: Store, n: Node) -> u32 fails { Problem } {
+    let shared = match n {
+        .App(a, b) | .Lam(a, b) | .Pi(a, b) => a < k.base && b < k.base,
+        .Let(a, b, c) => a < k.base && b < k.base && c < k.base,
+        .Proj(_, _, e) => e < k.base,
+        .Local(_) => false,
+        .Nat(i) => i < BIG || (i - BIG).to_u64() < s.nats.len(),
+        .Bytes(i) => i.to_u64() < s.bytes.len(),
+        .Sort(l) => l.to_u64() < s.levels.len(),
+        .Const(name, us) => name.to_u64() < s.names.len() && us.to_u64() < s.lists.len(),
+        _ => true,
+    }
+    if shared {
+        let hit = s.lookup_node(n)
+        if hit != NONE { return hit }
+    }
+    let mask = k.slots.len() - 1
+    let i = (hash_node(n) >> 7) & mask
+    while k.slots[i] != 0 {
+        let at = k.slots[i] - 1
+        if k.nodes[at.to_u64()] == n { return k.base + at }
+        i = (i + 1) & mask
+    }
+    let flags = match n {
+        .App(a, b) | .Lam(a, b) | .Pi(a, b) => flags_of(n, k.flags(s, a), k.flags(s, b), 0),
+        .Let(a, b, c) => flags_of(n, k.flags(s, a), k.flags(s, b), k.flags(s, c)),
+        .Proj(_, _, e) => k.flags(s, e),
+        .Sort(l) => if k.level_open(s, l) { HAS_LEVELS } else { 0 },
+        .Const(_, us) => {
+            let has: u32 = 0
+            let m = k.list_len(s, us)
+            for j in 0..m { if k.level_open(s, k.list_at(s, us, j)) { has = HAS_LEVELS } }
+            has
+        },
+        _ => flags_of(n, 0, 0, 0),
+    }
+    if k.nodes.len() >= 134217728 { fail limit("term arena") }
+    let at = k.nodes.len().to_u32()
+    k.nodes.push(n)
+    k.loose.push(flags)
+    k.slots[i] = at + 1
+    k.used.push(i.to_u32())
+    if k.nodes.len() * 2 > k.slots.len() {
+        let size = k.slots.len() * 4
+        let slots: Vec<u32> = Vec.filled(size, 0)
+        for j in 0..k.nodes.len() {
+            let x = (hash_node(k.nodes[j]) >> 7) & (size - 1)
+            while slots[x] != 0 { x = (x + 1) & (size - 1) }
+            slots[x] = j.to_u32() + 1
+            k.used[j] = x.to_u32()
+        }
+        k.slots = move slots
+    }
+    k.base + at
+}
+
+@inline
+pub fn Checker.app(mut k: Checker, s: Store, f: u32, a: u32) -> u32 fails { Problem } {
+    k.node(s, .App(f, a))?
+}
+
+pub fn Checker.local(mut k: Checker, s: Store, ty: u32) -> u32 fails { Problem } {
+    let i = k.locals.len().to_u32()
+    k.locals.push(ty)
+    k.spot.push(0)
+    k.node(s, .Local(i))?
+}
+
+// --- Universe levels -------------------------------------------------
+
+pub fn Checker.level_at(k: Checker, s: Store, l: u32) -> RawLevel {
+    let n = s.levels.len().to_u32()
+    if l < n { s.levels[l.to_u64()] } else { k.levels[(l - n).to_u64()] }
+}
+
+pub fn Checker.level_open(k: Checker, s: Store, l: u32) -> bool {
+    let n = s.levels.len().to_u32()
+    if l < n { s.level_params[l.to_u64()] } else { k.level_params[(l - n).to_u64()] }
+}
+
+pub fn Checker.level(mut k: Checker, s: Store, l: RawLevel) -> u32 {
+    if s.level_ids.lookup(l) is .Some(id) { return id }
+    if k.level_ids.lookup(l) is .Some(id) { return id }
+    let has = match l {
+        .Zero => false,
+        .Param(_) => true,
+        .Succ(a) => k.level_open(s, a),
+        .Max(a, b) | .Imax(a, b) => k.level_open(s, a) || k.level_open(s, b),
+    }
+    let id = (s.levels.len() + k.levels.len()).to_u32()
+    k.levels.push(l)
+    k.level_params.push(has)
+    k.level_ids.insert(l, id)
+    id
+}
+
+// The number a level is written as, or NONE.
+priv fn explicit(k: Checker, s: Store, l: u32) -> u32 {
+    let n: u32 = 0
+    let cur = l
+    while k.level_at(s, cur) is .Succ(a) { cur = a; n += 1 }
+    if cur == 0 { n } else { NONE }
+}
+
+priv fn offset(k: Checker, s: Store, l: u32) -> (u32, u32) {
+    let n: u32 = 0
+    let cur = l
+    while k.level_at(s, cur) is .Succ(a) { cur = a; n += 1 }
+    (cur, n)
+}
+
+priv fn operand(k: Checker, s: Store, l: u32, part: u32) -> bool {
+    if k.level_at(s, l) is .Max(a, b) { a == part || b == part } else { false }
+}
+
+// These two simplify exactly as Lean's constructors do, because the
+// recursors they appear in are compared structurally.
+pub fn Checker.max(mut k: Checker, s: Store, a: u32, b: u32) -> u32 {
+    let (x, y) = (explicit(k, s, a), explicit(k, s, b))
+    if x != NONE && y != NONE { return if x >= y { a } else { b } }
+    if a == b || b == 0 { return a }
+    if a == 0 || operand(k, s, b, a) { return b }
+    if operand(k, s, a, b) { return a }
+    let (p, m) = offset(k, s, a)
+    let (q, n) = offset(k, s, b)
+    if p == q { return if m > n { a } else { b } }
+    k.level(s, .Max(a, b))
+}
+
+priv fn never_zero(mut k: Checker, s: Store, l: u32) -> bool {
+    match k.level_at(s, l) {
+        .Zero | .Param(_) => false,
+        .Succ(_) => true,
+        // A level may share its parts many times over.
+        .Max(a, b) => {
+            let hit = k.positive.get(l.to_u64())
+            if hit != NONE { return hit == 1 }
+            let r = never_zero(mut k, s, a) || never_zero(mut k, s, b)
+            k.positive.put(l.to_u64(), if r { 1 } else { 2 })
+            r
+        },
+        .Imax(_, b) => never_zero(mut k, s, b),
+    }
+}
+
+pub fn Checker.imax(mut k: Checker, s: Store, a: u32, b: u32) -> u32 {
+    if never_zero(mut k, s, b) { return k.max(s, a, b) }
+    if b == 0 || a == 0 || explicit(k, s, a) == 1 || a == b { return b }
+    k.level(s, .Imax(a, b))
+}
+
+pub fn Checker.list_len(k: Checker, s: Store, us: u32) -> u64 {
+    let n = s.lists.len()
+    if us.to_u64() < n { s.lists[us.to_u64()].len() } else { k.lists[us.to_u64() - n].len() }
+}
+
+pub fn Checker.list_at(k: Checker, s: Store, us: u32, i: u64) -> u32 {
+    let n = s.lists.len()
+    if us.to_u64() < n { s.lists[us.to_u64()][i] } else { k.lists[us.to_u64() - n][i] }
+}
+
+pub fn Checker.list(mut k: Checker, s: Store, move items: Vec<u32>) -> u32 {
+    if s.list_ids.lookup(items) is .Some(id) { return id }
+    if k.list_ids.lookup(items) is .Some(id) { return id }
+    let id = (s.lists.len() + k.lists.len()).to_u32()
+    k.lists.push(items.clone())
+    k.list_ids.insert(move items, id)
+    id
+}
+
+priv fn level_instance(mut k: Checker, s: Store, l: u32, params: u32, us: u32) -> u32 fails { Problem } {
+    if !k.level_open(s, l) { return l }
+    if k.placed_params != params || k.placed_us != us {
+        k.placed.clear()
+        k.placed_params = params
+        k.placed_us = us
+    }
+    let hit = k.placed.get(l.to_u64())
+    if hit != NONE { return hit }
+    k.enter()?
+    let r = match k.level_at(s, l) {
+        .Zero => 0,
+        .Param(name) => {
+            let at = for i in 0..k.list_len(s, params) { if k.list_at(s, params, i) == name { break i } }
+                     else { fail bad("undeclared universe parameter") }
+            k.list_at(s, us, at)
+        },
+        .Succ(a) => {
+            let x = level_instance(mut k, s, a, params, us)?
+            k.level(s, .Succ(x))
+        },
+        .Max(a, b) => {
+            let x = level_instance(mut k, s, a, params, us)?
+            let y = level_instance(mut k, s, b, params, us)?
+            if x == a && y == b { l } else { k.max(s, x, y) }
+        },
+        .Imax(a, b) => {
+            let x = level_instance(mut k, s, a, params, us)?
+            let y = level_instance(mut k, s, b, params, us)?
+            if x == a && y == b { l } else { k.imax(s, x, y) }
+        },
+    }
+    k.depth -= 1
+    k.placed.put(l.to_u64(), r)
+    r
+}
+
+// The canonical form of a level over the declaration's own parameters.
+// Two levels are equal for every assignment exactly when these agree.
+pub fn Checker.canon(mut k: Checker, s: Store, l: u32) -> u32 fails { Problem } {
+    if l == 0 { return 0 }
+    let hit = k.canonical.get(l.to_u64())
+    if hit != NONE { return hit }
+    k.enter()?
+    let r = match k.level_at(s, l) {
+        .Zero => 0,
+        .Param(name) => {
+            let at: u32 = NONE
+            for i in 0..k.list_len(s, k.params) {
+                if k.list_at(s, k.params, i) == name { at = i.to_u32() }
+            }
+            if at == NONE { fail bad("undeclared universe parameter") }
+            k.forms.parameter(at)?
+        },
+        .Succ(a) => { let x = k.canon(s, a)?; k.forms.succ(x)? },
+        .Max(a, b) => {
+            let x = k.canon(s, a)?
+            let y = k.canon(s, b)?
+            k.forms.max(x, y)?
+        },
+        .Imax(a, b) => {
+            let x = k.canon(s, a)?
+            let y = k.canon(s, b)?
+            k.forms.imax(x, y)?
+        },
+    }
+    k.depth -= 1
+    k.canonical.put(l.to_u64(), r)
+    r
+}
+
+pub fn Checker.same_levels(mut k: Checker, s: Store, a: u32, b: u32) -> bool fails { Problem } {
+    if a == b { return true }
+    let n = k.list_len(s, a)
+    if n != k.list_len(s, b) { return false }
+    for i in 0..n {
+        if k.canon(s, k.list_at(s, a, i))? != k.canon(s, k.list_at(s, b, i))? { return false }
+    }
+    true
+}
+
+// --- Substitution ----------------------------------------------------
+
+// Replace the innermost `n` variables by closed terms on the stack, the
+// last of them for variable 0.
+pub fn Checker.subst(mut k: Checker, s: Store, t: u32, base: u64, n: u64) -> u32 fails { Problem } {
+    if n == 0 || (k.flags(s, t) & LOOSE) == 0 { return t }
+    k.memo.clear()
+    substitute(mut k, s, t, 0, base, n)?
+}
+
+priv fn substitute(mut k: Checker, s: Store, t: u32, d: u32, base: u64, n: u64) -> u32 fails { Problem } {
+    if (k.flags(s, t) & LOOSE) <= d { return t }
+    let node = k.at(s, t)
+    if node is .Var(i) {
+        let j = (i - d).to_u64()
+        if j < n { return k.stack[base + n - 1 - j] }
+        return k.node(s, .Var(i - n.to_u32()))?
+    }
+    let key = pair(t, d)
+    let hit = k.memo.get(key)
+    if hit != NONE { return hit }
+    k.enter()?
+    let r = match node {
+        .App(a, b) => {
+            let x = substitute(mut k, s, a, d, base, n)?
+            let y = substitute(mut k, s, b, d, base, n)?
+            k.node(s, .App(x, y))?
+        },
+        .Lam(a, b) => {
+            let x = substitute(mut k, s, a, d, base, n)?
+            let y = substitute(mut k, s, b, d + 1, base, n)?
+            k.node(s, .Lam(x, y))?
+        },
+        .Pi(a, b) => {
+            let x = substitute(mut k, s, a, d, base, n)?
+            let y = substitute(mut k, s, b, d + 1, base, n)?
+            k.node(s, .Pi(x, y))?
+        },
+        .Let(a, b, c) => {
+            let x = substitute(mut k, s, a, d, base, n)?
+            let y = substitute(mut k, s, b, d, base, n)?
+            let z = substitute(mut k, s, c, d + 1, base, n)?
+            k.node(s, .Let(x, y, z))?
+        },
+        .Proj(a, i, e) => {
+            let x = substitute(mut k, s, e, d, base, n)?
+            k.node(s, .Proj(a, i, x))?
+        },
+        _ => t,
+    }
+    k.depth -= 1
+    k.memo.put(key, r)
+    r
+}
+
+pub fn Checker.subst1(mut k: Checker, s: Store, t: u32, x: u32) -> u32 fails { Problem } {
+    let base = k.stack.len()
+    k.stack.push(x)
+    let r = k.subst(s, t, base, 1)?
+    k.stack.truncate(base)
+    r
+}
+
+priv fn abstracted(mut k: Checker, s: Store, t: u32, d: u32) -> u32 fails { Problem } {
+    if (k.flags(s, t) & HAS_LOCALS) == 0 { return t }
+    let node = k.at(s, t)
+    if node is .Local(i) {
+        let p = k.spot[i.to_u64()]
+        if p == 0 { return t }
+        if p > d { fail bad("variable out of scope") }
+        return k.node(s, .Var(d - p))?
+    }
+    let key = pair(t, d)
+    let hit = k.memo.get(key)
+    if hit != NONE { return hit }
+    k.enter()?
+    let r = match node {
+        .App(a, b) => {
+            let x = abstracted(mut k, s, a, d)?
+            let y = abstracted(mut k, s, b, d)?
+            k.node(s, .App(x, y))?
+        },
+        .Lam(a, b) => {
+            let x = abstracted(mut k, s, a, d)?
+            let y = abstracted(mut k, s, b, d + 1)?
+            k.node(s, .Lam(x, y))?
+        },
+        .Pi(a, b) => {
+            let x = abstracted(mut k, s, a, d)?
+            let y = abstracted(mut k, s, b, d + 1)?
+            k.node(s, .Pi(x, y))?
+        },
+        .Let(a, b, c) => {
+            let x = abstracted(mut k, s, a, d)?
+            let y = abstracted(mut k, s, b, d)?
+            let z = abstracted(mut k, s, c, d + 1)?
+            k.node(s, .Let(x, y, z))?
+        },
+        .Proj(a, i, e) => {
+            let x = abstracted(mut k, s, e, d)?
+            k.node(s, .Proj(a, i, x))?
+        },
+        _ => t,
+    }
+    k.depth -= 1
+    k.memo.put(key, r)
+    r
+}
+
+// Close a term over variables, outermost first, with Pi or lambda.
+pub fn Checker.bind(mut k: Checker, s: Store, pi: bool, vars: Vec<u32>, body: u32) -> u32 fails { Problem } {
+    if vars.is_empty() { return body }
+    k.memo.clear()
+    for i in 0..vars.len() {
+        if k.at(s, vars[i]) is .Local(x) { k.spot[x.to_u64()] = i.to_u32() + 1 }
+    }
+    let n = vars.len()
+    let r = abstracted(mut k, s, body, n.to_u32())?
+    let i = n
+    while i > 0 {
+        i -= 1
+        let .Local(x) = k.at(s, vars[i]) else { fail bad("not a variable") }
+        let ty = abstracted(mut k, s, k.locals[x.to_u64()], i.to_u32())?
+        r = k.node(s, if pi { Node.Pi(ty, r) } else { Node.Lam(ty, r) })?
+    }
+    for v in vars { if k.at(s, v) is .Local(x) { k.spot[x.to_u64()] = 0 } }
+    r
+}
+
+// A declaration's type or value at the given universe levels.
+pub fn Checker.instance(mut k: Checker, s: Store, t: u32, params: u32, us: u32) -> u32 fails { Problem } {
+    if (k.flags(s, t) & HAS_LEVELS) == 0 { return t }
+    let key = pair(params, us)
+    let id = k.contexts.lookup(key) ?? NONE
+    if id == NONE {
+        id = k.contexts.len().to_u32()
+        k.contexts.insert(key, id)
+    }
+    instantiate(mut k, s, t, params, us, id)?
+}
+
+priv fn instantiate(mut k: Checker, s: Store, t: u32, params: u32, us: u32, id: u32) -> u32 fails { Problem } {
+    if (k.flags(s, t) & HAS_LEVELS) == 0 { return t }
+    let key = pair(id, t)
+    let hit = k.instances.get(key)
+    if hit != NONE { return hit }
+    k.enter()?
+    let r = match k.at(s, t) {
+        .Sort(l) => { let x = level_instance(mut k, s, l, params, us)?; k.node(s, .Sort(x))? },
+        .Const(name, ls) => {
+            let out: Vec<u32> = []
+            for i in 0..k.list_len(s, ls) {
+                out.push(level_instance(mut k, s, k.list_at(s, ls, i), params, us)?)
+            }
+            let list = k.list(s, move out)
+            k.node(s, .Const(name, list))?
+        },
+        .App(a, b) => {
+            let x = instantiate(mut k, s, a, params, us, id)?
+            let y = instantiate(mut k, s, b, params, us, id)?
+            k.node(s, .App(x, y))?
+        },
+        .Lam(a, b) => {
+            let x = instantiate(mut k, s, a, params, us, id)?
+            let y = instantiate(mut k, s, b, params, us, id)?
+            k.node(s, .Lam(x, y))?
+        },
+        .Pi(a, b) => {
+            let x = instantiate(mut k, s, a, params, us, id)?
+            let y = instantiate(mut k, s, b, params, us, id)?
+            k.node(s, .Pi(x, y))?
+        },
+        .Let(a, b, c) => {
+            let x = instantiate(mut k, s, a, params, us, id)?
+            let y = instantiate(mut k, s, b, params, us, id)?
+            let z = instantiate(mut k, s, c, params, us, id)?
+            k.node(s, .Let(x, y, z))?
+        },
+        .Proj(a, i, e) => {
+            let x = instantiate(mut k, s, e, params, us, id)?
+            k.node(s, .Proj(a, i, x))?
+        },
+        _ => t,
+    }
+    k.depth -= 1
+    k.instances.put(key, r)
+    r
+}
+
+// --- Applications ----------------------------------------------------
+
+pub fn Checker.head(k: Checker, s: Store, t: u32) -> u32 {
+    let h = t
+    while k.at(s, h) is .App(f, _) { h = f }
+    h
+}
+
+pub fn Checker.arity(k: Checker, s: Store, t: u32) -> u64 {
+    let n: u64 = 0
+    let h = t
+    while k.at(s, h) is .App(f, _) { h = f; n += 1 }
+    n
+}
+
+// Push the arguments, first lowest, and return the head and their count.
+pub fn Checker.unpack(mut k: Checker, s: Store, t: u32) -> (u32, u64) {
+    let n = k.arity(s, t)
+    let base = k.stack.len()
+    for _ in 0..n { k.stack.push(0) }
+    let cur = t
+    let i = n
+    while k.at(s, cur) is .App(f, a) {
+        i -= 1
+        k.stack[base + i] = a
+        cur = f
+    }
+    (cur, n)
+}
+
+pub fn Checker.argument(k: Checker, s: Store, t: u32, i: u64) -> u32 {
+    let skip = k.arity(s, t) - i - 1
+    let cur = t
+    while k.at(s, cur) is .App(f, a) {
+        if skip == 0 { return a }
+        skip -= 1
+        cur = f
+    }
+    cur
+}
+
+// Apply to the stack entries from `from` up to `to`.
+pub fn Checker.spread(mut k: Checker, s: Store, f: u32, from: u64, to: u64) -> u32 fails { Problem } {
+    let r = f
+    for i in from..to { r = k.node(s, .App(r, k.stack[i]))? }
+    r
+}
+
+pub fn Checker.apply(mut k: Checker, s: Store, f: u32, args: Vec<u32>) -> u32 fails { Problem } {
+    let r = f
+    for a in args { r = k.node(s, .App(r, a))? }
+    r
+}
+
+// Structural equality, which is id equality only in an indexed store.
+pub fn Checker.identical(mut k: Checker, s: Store, a: u32, b: u32) -> bool fails { Problem } {
+    if a == b { return true }
+    if !s.slots.is_empty() { return false }
+    k.memo.clear()
+    identical(mut k, s, a, b)?
+}
+
+priv fn identical(mut k: Checker, s: Store, a: u32, b: u32) -> bool fails { Problem } {
+    if a == b || k.memo.get(pair(a, b)) != NONE { return true }
+    let r = match k.at(s, a) {
+        .App(x, y) => {
+            let .App(u, v) = k.at(s, b) else { return false }
+            identical(mut k, s, x, u)? && identical(mut k, s, y, v)?
+        },
+        .Lam(x, y) => {
+            let .Lam(u, v) = k.at(s, b) else { return false }
+            identical(mut k, s, x, u)? && identical(mut k, s, y, v)?
+        },
+        .Pi(x, y) => {
+            let .Pi(u, v) = k.at(s, b) else { return false }
+            identical(mut k, s, x, u)? && identical(mut k, s, y, v)?
+        },
+        .Let(x, y, z) => {
+            let .Let(u, v, w) = k.at(s, b) else { return false }
+            identical(mut k, s, x, u)? && identical(mut k, s, y, v)? && identical(mut k, s, z, w)?
+        },
+        .Proj(m, i, x) => {
+            let .Proj(n, j, u) = k.at(s, b) else { return false }
+            m == n && i == j && identical(mut k, s, x, u)?
+        },
+        n => n == k.at(s, b),
+    }
+    if r { k.memo.put(pair(a, b), 1) }
+    r
+}
+
+// --- Declarations ----------------------------------------------------
+
+// The row of a visible, safe declaration, or NONE.
+pub fn Checker.find(k: Checker, s: Store, name: u32) -> u32 {
+    if name.to_u64() >= s.names.len() { return NONE }
+    let d = s.decl_of[name.to_u64()]
+    if d == 0 || d > k.limit { return NONE }
+    if s.decls[(d - 1).to_u64()].safety != .Safe { return NONE }
+    d - 1
+}
+
+pub fn Checker.kind(k: Checker, s: Store, d: u32) -> Kind {
+    if d == NONE || d >= k.sealed { return Kind.Axiom }
+    s.decls[d.to_u64()].kind
+}
+
+// The inductive row of a visible family name, or NONE.
+pub fn Checker.family(k: Checker, s: Store, name: u32) -> u32 {
+    let d = k.find(s, name)
+    if k.kind(s, d) == .Inductive { s.decls[d.to_u64()].extra } else { NONE }
+}
+
+// The constructor row at the head of a term, or NONE.
+pub fn Checker.constructor(k: Checker, s: Store, t: u32) -> u32 {
+    let .Const(name, _) = k.at(s, k.head(s, t)) else { return NONE }
+    let d = k.find(s, name)
+    if k.kind(s, d) == .Constructor { s.decls[d.to_u64()].extra } else { NONE }
+}
+
+pub fn Checker.number(mut k: Checker, s: Store, n: std.bigint.BigInt) -> u32 fails { Problem } {
+    if n.bit_len() < 32 { return k.node(s, .Nat(n.to_u64_wrapping().to_u32()))? }
+    // Storing a number costs its size. Counting down from a huge one would
+    // otherwise fill the memory in few steps.
+    k.steps += n.bit_len() / 32
+    if k.steps > k.fuel { fail limit("declaration work") }
+    if s.nat_ids.lookup(n) is .Some(id) { return k.node(s, .Nat(id))? }
+    if k.nat_ids.lookup(n) is .Some(id) { return k.node(s, .Nat(id))? }
+    let id = BIG + (s.nats.len() + k.nats.len()).to_u32()
+    k.nats.push(n.clone())
+    k.nat_ids.insert(n.clone(), id)
+    k.node(s, .Nat(id))?
+}
+
+pub fn Checker.big(k: Checker, s: Store, n: u32) -> std.bigint.BigInt {
+    if n < BIG { return std.bigint.BigInt.from_u64(n.to_u64()) }
+    let i = (n - BIG).to_u64()
+    if i < s.nats.len() { s.nats[i].clone() } else { k.nats[i - s.nats.len()].clone() }
+}

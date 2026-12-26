@@ -1,0 +1,144 @@
+namespace blean
+
+// Numerical levels are immediate. Higher ids name maxima of guarded
+// atoms. Each atom is a constant or a parameter plus an offset. It
+// contributes zero unless every parameter in its guard is positive.
+// This is the guarded-max representation of Lean 4.38, also used by
+// LeanOx. Unlike enumerating zero/nonzero assignments it handles many
+// independent imax arguments without enumerating their combinations.
+priv const SYMBOLIC: u32 = 1073741824
+
+@derive(Copy, Eq)
+priv struct Guard {
+    lo: u64 = 0,
+    hi: u64 = 0,
+}
+
+priv fn Guard.union(a: Guard, b: Guard) -> Guard {
+    Guard { lo: a.lo | b.lo, hi: a.hi | b.hi }
+}
+
+priv fn Guard.includes(a: Guard, b: Guard) -> bool {
+    (a.lo & b.lo) == b.lo && (a.hi & b.hi) == b.hi
+}
+
+priv fn singleton(i: u32) -> Guard fails { Problem } {
+    if i >= 128 { fail limit("universe parameter") }
+    let bit: u64 = 1
+    if i < 64 { Guard { lo: bit << i.to_u64() } }
+    else { Guard { hi: bit << (i - 64).to_u64() } }
+}
+
+@derive(Copy, Eq)
+priv struct Atom {
+    guard: Guard = Guard {},
+    param: u32 = 0,
+    offset: u32 = 0,
+}
+
+// A parameter is positive under its own guard, so u+k covers a
+// constant up to k+1 there. It cannot dominate a different variable.
+priv fn covers(a: Atom, b: Atom) -> bool {
+    if !b.guard.includes(a.guard) { return false }
+    if b.param == 0 && a.param != 0 { return a.offset + 1 >= b.offset }
+    a.param == b.param && a.offset >= b.offset
+}
+
+priv fn add_atom(mut parts: Vec<Atom>, x: Atom) fails { Problem } {
+    if x.param == 0 && x.offset == 0 { return }
+    for p in parts { if covers(p, x) { return } }
+    let n: u64 = 0
+    for i in 0..parts.len() {
+        let p = parts[i]
+        if !covers(x, p) {
+            if n != i { parts[n] = p }
+            n += 1
+        }
+    }
+    if n >= 4096 { fail limit("universe width") }
+    parts.truncate(n)
+    parts.push(x)
+}
+
+priv struct Levels {
+    forms: Vec<Vec<Atom>> = [],
+}
+
+priv fn Levels.intern(mut l: Levels, move parts: Vec<Atom>) -> u32 fails { Problem } {
+    if parts.is_empty() { return 0 }
+    if parts.len() == 1 && parts[0].guard == (Guard {}) && parts[0].param == 0 {
+        return parts[0].offset
+    }
+    for i in 0..l.forms.len() {
+        if l.forms[i].len() != parts.len() { continue }
+        let same = for p in parts {
+            if !l.forms[i].contains(p) { break false }
+        } else { true }
+        if same { return SYMBOLIC + i.to_u32() }
+    }
+    if l.forms.len() >= 65536 { fail limit("symbolic universe") }
+    let id = SYMBOLIC + l.forms.len().to_u32()
+    l.forms.push(move parts)
+    id
+}
+
+pub fn Levels.parameter(mut l: Levels, index: u32) -> u32 fails { Problem } {
+    l.intern([Atom { param: index + 1, guard: singleton(index)? }])?
+}
+
+priv fn Levels.atoms(l: Levels, id: u32) -> Vec<Atom> {
+    if id == 0 { return [] }
+    if id < SYMBOLIC { return [Atom { offset: id }] }
+    l.forms[(id - SYMBOLIC).to_u64()].clone()
+}
+
+pub fn Levels.succ(mut l: Levels, id: u32) -> u32 fails { Problem } {
+    if id < SYMBOLIC {
+        if id + 1 >= SYMBOLIC { fail limit("universe successor") }
+        return id + 1
+    }
+    let parts = l.atoms(id)
+    for x in mut parts {
+        if x.offset + 1 >= SYMBOLIC { fail limit("universe successor") }
+        x.offset += 1
+    }
+    // If every guarded atom vanishes the successor still contributes 1.
+    add_atom(mut parts, Atom { offset: 1 })?
+    l.intern(move parts)?
+}
+
+pub fn Levels.combine(mut l: Levels, a: u32, b: u32, impredicative: bool) -> u32 fails { Problem } {
+    if a == 0 || a == b { return b }
+    if b == 0 { return if impredicative { 0 } else { a } }
+    if a < SYMBOLIC && b < SYMBOLIC { return std.num.max(a, b) }
+    let left = l.atoms(a)
+    let right = l.atoms(b)
+    let result = right.clone()
+    if !impredicative || b < SYMBOLIC {
+        for x in left { add_atom(mut result, x)? }
+    } else {
+        // imax a b includes a exactly when some atom of b is positive.
+        if left.len() * right.len() > 65536 { fail limit("universe product") }
+        for x in left {
+            for y in right {
+                add_atom(mut result, Atom { guard: x.guard.union(y.guard), ..x })?
+            }
+        }
+    }
+    l.intern(move result)?
+}
+
+test "imax sees zero and distributes over the right maximum" {
+    let l = Levels {}
+    let a = l.parameter(0)?
+    let b = l.parameter(120)?
+    let c = l.parameter(63)?
+    assert l.combine(a, 0, true)? == 0
+    assert l.combine(a, b, true)? != l.combine(b, a, true)?
+    let ab = l.combine(a, b, true)?
+    let ac = l.combine(a, c, true)?
+    let bc = l.combine(b, c, false)?
+    assert l.combine(a, bc, true)? == l.combine(ab, ac, false)?
+    let next = l.succ(b)?
+    assert l.combine(a, next, true)? == l.combine(a, next, false)?
+}

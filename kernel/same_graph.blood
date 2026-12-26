@@ -1,0 +1,109 @@
+namespace blean.kernel
+
+// Did two readers build the same thing from one file? `a` may hold one
+// term several times, as the fast reader does. In `b` equal terms have one
+// id. Returns what differs first, or an empty string.
+pub fn graph_difference(a: Store, b: Store) -> str {
+    if a.legacy != b.legacy { return "format" }
+    if a.names.len() != b.names.len() { return "number of names" }
+    for i in 0..a.names.len() { if a.names[i] != b.names[i] { return "name $i" } }
+    if a.name_ids.len() != b.name_ids.len() { return "name index" }
+    if a.levels != b.levels || a.level_params != b.level_params { return "levels" }
+    // Lists, numbers and strings by content, since ids follow first use.
+    let lists: Vec<u32> = []
+    for x in a.lists { lists.push(b.list_ids.lookup(x) ?? NONE) }
+    let nats: Vec<u32> = []
+    for x in a.nats { nats.push(b.nat_ids.lookup(x) ?? NONE) }
+    let strings: Vec<u32> = []
+    for x in a.strings { strings.push(b.string_ids.lookup(x) ?? NONE) }
+    if a.lists.len() != b.lists.len() || a.nats.len() != b.nats.len() || a.strings.len() != b.strings.len() ||
+        a.bytes != b.bytes { return "number of literals or lists" }
+    let at: Vec<u32> = []
+    at.reserve(a.rows.len())
+    let seen: Vec<bool> = Vec.filled(b.rows.len(), false)
+    for i in 0..a.rows.len() {
+        let n: Node = match a.rows[i].node {
+            .App(x, y) => .App(at[x.to_u64()], at[y.to_u64()]),
+            .Lam(x, y) => .Lam(at[x.to_u64()], at[y.to_u64()]),
+            .Pi(x, y) => .Pi(at[x.to_u64()], at[y.to_u64()]),
+            .Let(x, y, z) => .Let(at[x.to_u64()], at[y.to_u64()], at[z.to_u64()]),
+            .Proj(name, j, e) => .Proj(name, j, at[e.to_u64()]),
+            .Const(name, us) => .Const(name, lists[us.to_u64()]),
+            .Nat(x) if x >= BIG => .Nat(nats[(x - BIG).to_u64()]),
+            .Str(x) => .Str(strings[x.to_u64()]),
+            other => other,
+        }
+        let t = b.lookup_node(n)
+        if t == NONE { return "term $i" }
+        let (x, y) = (a.rows[i], b.rows[t.to_u64()])
+        if x.mask != y.mask || x.loose != y.loose || x.plain != y.plain { return "what is known of term $i" }
+        seen[t.to_u64()] = true
+        at.push(t)
+    }
+    for i in 0..seen.len() { if !seen[i] { return "a missing term, $i" } }
+    if a.decls.len() != b.decls.len() || a.decl_of != b.decl_of { return "declarations" }
+    for i in 0..a.decls.len() {
+        let (x, y) = (a.decls[i], b.decls[i])
+        let body = x.kind is .Def | .Theorem | .Opaque
+        if x.name != y.name || x.kind != y.kind || x.safety != y.safety || x.height != y.height ||
+            x.extra != y.extra || lists[x.params.to_u64()] != y.params || at[x.ty.to_u64()] != y.ty ||
+            (body && at[x.body.to_u64()] != y.body) || (!body && x.body != y.body) { return "declaration ${a.label(x.name)}" }
+    }
+    if a.inductives.len() != b.inductives.len() || a.constructors.len() != b.constructors.len() ||
+        a.recursors.len() != b.recursors.len() || a.blocks.len() != b.blocks.len() ||
+        a.tasks.len() != b.tasks.len() { return "blocks" }
+    for i in 0..a.inductives.len() {
+        let x = a.inductives.get_view(i) ?? { return "inductive type $i" }
+        let y = b.inductives.get_view(i) ?? { return "inductive type $i" }
+        if x.decl != y.decl || x.block != y.block || x.np != y.np || x.ni != y.ni || x.fields != y.fields ||
+            x.ctors != y.ctors || x.all != y.all || x.nested != y.nested || x.recursive != y.recursive ||
+            x.impredicative != y.impredicative || x.k != y.k || x.projections != y.projections ||
+            x.eta != y.eta || x.large != y.large { return "inductive type $i" }
+    }
+    for i in 0..a.constructors.len() {
+        let (x, y) = (a.constructors[i], b.constructors[i])
+        if x.decl != y.decl || x.family != y.family || x.induct != y.induct || x.index != y.index ||
+            x.np != y.np || x.nf != y.nf { return "constructor $i" }
+    }
+    for i in 0..a.recursors.len() {
+        let x = a.recursors.get_view(i) ?? { return "recursor $i" }
+        let y = b.recursors.get_view(i) ?? { return "recursor $i" }
+        if x.decl != y.decl || x.np != y.np || x.ni != y.ni || x.motives != y.motives || x.minors != y.minors ||
+            x.k != y.k || x.major != y.major || x.large != y.large || x.all != y.all ||
+            x.rules.len() != y.rules.len() { return "recursor $i" }
+        for j in 0..x.rules.len() {
+            let (p, q) = (x.rules[j], y.rules[j])
+            if p.ctor != q.ctor || p.nf != q.nf || at[p.rhs.to_u64()] != q.rhs { return "a rule of recursor $i" }
+        }
+    }
+    for i in 0..a.blocks.len() {
+        let x = a.blocks.get_view(i) ?? { return "block $i" }
+        let y = b.blocks.get_view(i) ?? { return "block $i" }
+        if x.types != y.types || x.ctors != y.ctors || x.recs != y.recs { return "block $i" }
+    }
+    for i in 0..a.tasks.len() {
+        let same = match a.tasks[i] {
+            .Declare(d) => b.tasks[i] is .Declare(e) && d == e,
+            .Induct(d) => b.tasks[i] is .Induct(e) && d == e,
+        }
+        if !same { return "task $i" }
+    }
+    let (x, y) = (a.known, b.known)
+    if x.nat != y.nat || x.zero != y.zero || x.succ != y.succ || x.yes != y.yes || x.no != y.no || x.eager != y.eager {
+        return "built-in names"
+    }
+    ""
+}
+
+// For tests: which reader takes a file, and whether both agree on it.
+pub fn compare_readers(b: [u8], workers: u64) -> str needs { std.tasks.Tasks } fails { Problem } {
+    let fast = load_fast(b, workers)
+    let strict = load(b)?
+    match fast {
+        .Some(s) => {
+            let d = graph_difference(s, strict)
+            if d.is_empty() { "same" } else { "different: $d" }
+        },
+        .None => "strict only",
+    }
+}

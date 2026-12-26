@@ -1,0 +1,54 @@
+namespace blean
+
+// An application spine is stored in reverse, with the last argument
+// first. Do not inspect the contents of a constructor until the head
+// of the fully applied eliminator is known.
+priv fn Machine.spine(k: Machine, term: u32, mut args: Vec<u32>) -> Option<u32> {
+    let v = term
+    while k.values[v.to_u64()] is .App(f, a) {
+        if args.len() >= 256 { return .None }
+        args.push(a)
+        v = f
+    }
+    if k.values[v.to_u64()] is .Global(id) { return .Some(id) }
+    .None
+}
+
+pub fn Machine.iota(mut k: Machine, m: Module, f: u32, arg: u32, depth: u64)
+    -> Option<u32> fails { Problem } {
+    let args: Vec<u32> = []
+    let .Some(head) = Machine.spine(k, f, mut args) else { return .None }
+    let name = m.decls[head.to_u64()].origin
+    let .Some(red) = m.reducers.lookup(name) else { return .None }
+    let n = red.ctors.len()
+    let arity = if red.identity { 5 } else { n + 1 }
+    if args.len() != arity { return .None }
+    Machine.tick(mut k, depth)?
+    if red.singleton { return .Some(args[0]) }
+    // K for the identity family requires matching endpoints. The major
+    // premise need not reduce to a constructor in this case.
+    if red.identity && Machine.equal(mut k, m, args[0], args[3], depth + 1)? {
+        return .Some(args[1])
+    }
+    let fields: Vec<u32> = []
+    let .Some(con) = Machine.spine(k, arg, mut fields) else { return .None }
+    let ctor = m.decls[con.to_u64()].origin
+    if red.identity {
+        // α, x, motive, reflCase, y, refl
+        if ctor == red.ctors[0] && fields.len() == 2 { return .Some(args[1]) }
+        return .None
+    }
+    for i in 0..n {
+        if red.ctors[i] != ctor { continue }
+        let d = red.arities[i].to_u64()
+        if d != fields.len() { return .None }
+        let v = args[n - 1 - i]
+        for j in 0..d { v = Machine.apply(mut k, m, v, fields[d - 1 - j], depth + 1)? }
+        for j in 0..d {
+            let ih = Machine.apply(mut k, m, f, fields[d - 1 - j], depth + 1)?
+            v = Machine.apply(mut k, m, v, ih, depth + 1)?
+        }
+        return .Some(v)
+    }
+    .None
+}

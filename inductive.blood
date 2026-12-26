@@ -1,0 +1,298 @@
+namespace blean
+
+// A restricted family of inductives. Reconstruct the complete recursor
+// telescope and each computation rule, then compare with the input up to
+// binder names and sharing. No supplied rule is installed as executable
+// code. The evaluator knows just the validated constructor arities.
+priv struct Reducer {
+    identity: bool,
+    singleton: bool = false,
+    ctors: Vec<u32>,
+    arities: Vec<u32>,
+}
+
+priv struct Block {
+    family: u32,
+    recursor: u32,
+    params: Vec<u32>,
+    universes: Vec<u32>,
+    reducer: Reducer,
+}
+
+// Prefix notation for the expected expressions. Level parameters here
+// are canonical name ids, never the export's arbitrary level indices.
+@derive(Copy, Eq)
+priv enum Pattern {
+    Pi, Lam, App, Var(u32), Sort(u32), Prop, Family, Ctor(u32), Rec,
+}
+
+priv fn matches_levels(g: Graph, raw: Vec<u32>, names: Vec<u32>) -> bool {
+    if raw.len() != names.len() { return false }
+    for i in 0..raw.len() {
+        let .Param(n) = g.levels[raw[i].to_u64()] else { return false }
+        if n != names[i] { return false }
+    }
+    true
+}
+
+priv fn conforms(g: Graph, b: Block, term: u32, spec: Vec<Pattern>) -> bool {
+    let stack: Vec<u32> = [term]
+    for p in spec {
+        if stack.is_empty() { return false }
+        let index = stack.pop() ?? 0
+        let node = g.exprs[index.to_u64()]
+        match (p, node) {
+            (.Pi, .Pi(a, z)) | (.Lam, .Lam(a, z)) | (.App, .App(a, z)) => {
+                stack.push(z)
+                stack.push(a)
+            },
+            (.Var(v), .Var(w)) => { if v != w { return false } },
+            (.Prop, .Sort(0)) => {},
+            (.Sort(n), .Sort(l)) => {
+                let .Param(w) = g.levels[l.to_u64()] else { return false }
+                if n != w { return false }
+            },
+            (.Family, .Const(i)) | (.Ctor(_), .Const(i)) | (.Rec, .Const(i)) => {
+                let k = g.requests[i.to_u64()]
+                let name = match p {
+                    .Ctor(j) => b.reducer.ctors[j.to_u64()],
+                    .Rec => b.recursor,
+                    _ => b.family,
+                }
+                if k.name != name { return false }
+                if p == .Rec {
+                    if !matches_levels(g, k.levels, b.universes) { return false }
+                } else if !matches_levels(g, k.levels, b.params) { return false }
+            },
+            _ => { return false },
+        }
+    }
+    stack.is_empty()
+}
+
+// One index, no constructor fields, and two parameters. This family
+// admits large elimination since its only constructor is reflexivity.
+priv fn identity_spec(u: u32, target: Pattern, rule: bool) -> Vec<Pattern> {
+    let bind = if rule { Pattern.Lam } else { Pattern.Pi }
+    let out: Vec<Pattern> = [
+        bind, .Sort(u), bind, .Var(0),
+        bind, .Pi, .Var(1), .Pi, .App, .App, .App, .Family, .Var(2), .Var(1), .Var(0), target,
+        bind, .App, .App, .Var(0), .Var(1), .App, .App, .Ctor(0), .Var(2), .Var(1),
+    ]
+    if rule { out.push(.Var(0)) }
+    else {
+        let tail: Vec<Pattern> = [
+            .Pi, .Var(3), .Pi, .App, .App, .App, .Family, .Var(4), .Var(3), .Var(0),
+            .App, .App, .Var(3), .Var(1), .Var(0),
+        ]
+        for p in tail { out.push(p) }
+    }
+    out
+}
+
+// Homogeneous trees have zero parameters and indices. A constructor
+// takes d children. Its minor takes d children and d induction hypotheses.
+priv fn tree_spec(b: Block, rule: Option<u32>) -> Vec<Pattern> {
+    let bind = if rule is .Some(_) { Pattern.Lam } else { Pattern.Pi }
+    let target = if b.universes.len() == b.params.len() { Pattern.Prop }
+                 else { Pattern.Sort(b.universes[0]) }
+    let out: Vec<Pattern> = [bind, .Pi, .Family, target]
+    let n = b.reducer.ctors.len().to_u32()
+    for slot in 0..b.reducer.ctors.len() {
+        let i = slot.to_u32()
+        let d = b.reducer.arities[slot]
+        out.push(bind)
+        for _ in 0..d.to_u64() { out.push(.Pi); out.push(.Family) }
+        for j in 0..d.to_u64() {
+            out.push(.Pi)
+            out.push(.App)
+            out.push(.Var(i + d + j.to_u32()))
+            out.push(.Var(d - 1))
+        }
+        out.push(.App)
+        out.push(.Var(i + d * 2))
+        for _ in 0..d.to_u64() { out.push(.App) }
+        out.push(.Ctor(i))
+        for j in 0..d.to_u64() { out.push(.Var(d * 2 - j.to_u32() - 1)) }
+    }
+    if rule is .Some(i) {
+        let d = b.reducer.arities[i.to_u64()]
+        for _ in 0..d.to_u64() { out.push(.Lam); out.push(.Family) }
+        for _ in 0..(2 * d.to_u64()) { out.push(.App) }
+        out.push(.Var(n + d - 1 - i))
+        for j in 0..d.to_u64() { out.push(.Var(d - 1 - j.to_u32())) }
+        for j in 0..d.to_u64() {
+            for _ in 0..(n.to_u64() + 2) { out.push(.App) }
+            out.push(.Rec)
+            for k in 0..(n.to_u64() + 1) { out.push(.Var(n + d - k.to_u32())) }
+            out.push(.Var(d - 1 - j.to_u32()))
+        }
+    } else {
+        out.push(.Pi)
+        out.push(.Family)
+        out.push(.App)
+        out.push(.Var(n + 1))
+        out.push(.Var(0))
+    }
+    out
+}
+
+priv fn name_list(r: Reader, obj: std.json.Cursor, key: str) -> Vec<u32>
+    fails { Problem, std.json.Bad } {
+    let a = obj.field(key)?
+    let result: Vec<u32> = []
+    while a.next_elem()? is .Some(x) {
+        result.push(resolve(r.names, x)?)
+        if result.len() > 128 { fail limit("inductive list") }
+    }
+    result
+}
+
+priv fn component(r: Reader, parent: u32, text: str) -> Option<u32> {
+    r.components.lookup(Component { parent, text: text.clone(), number: .None })
+}
+
+priv fn ensure_inductive(ok: bool) fails { Problem } {
+    if !ok { fail Problem { message: "inconsistent inductive or recursor" } }
+}
+
+priv fn add_inductive_constant(mut r: Reader, name: u32, params: Vec<u32>, ty: u32)
+    fails { Problem } {
+    if r.graph.signatures.lookup(name) is .Some(_) { fail Problem { message: "duplicate declaration" } }
+    let args: Vec<u32> = []
+    for i in 0..params.len() {
+        args.push(Levels.parameter(mut r.graph.module.levels, i.to_u32())?)
+    }
+    r.graph.signatures.insert(name, Signature { kind: .Axiom, params: params.clone(), type_id: ty, body: 0 })
+    let _ = instantiate(mut r.graph, Instance { name, levels: args }, 0)?
+}
+
+priv fn read_inductive(mut r: Reader, obj: std.json.Cursor) fails { Problem, std.json.Bad } {
+    let types = obj.field("types")?
+    let recs = obj.field("recs")?
+    if (try types.index(1)).is_ok() || (try recs.index(1)).is_ok() {
+        fail unsupported("mutual inductive")
+    }
+    let t = types.index(0)?
+    if !(try recs.index(0)).is_ok() { fail unsupported("inductive without recursor") }
+    let rec = recs.index(0)?
+    let family = resolve(r.names, t.field("name")?)?
+    let recursor = resolve(r.names, rec.field("name")?)?
+    let params = name_list(r, t, "levelParams")?
+    let universes = name_list(r, rec, "levelParams")?
+    let ctors = name_list(r, t, "ctors")?
+    let ty = resolve(r.exprs, t.field("type")?)?
+    let np = t.field("numParams")?.as_u64()?
+    let ni = t.field("numIndices")?.as_u64()?
+    let identity = np == 2 && ni == 1 && params.len() == 1 && ctors.len() == 1
+    if !identity && (np != 0 || ni != 0 || params.len() > 1) { fail unsupported("indexed or parameterized family") }
+    if t.field("numNested")?.as_u64()? != 0 { fail unsupported("nested inductive") }
+    if t.field("isUnsafe")?.as_bool()? || rec.field("isUnsafe")?.as_bool()? { fail unsupported("unsafe inductive") }
+    let b = Block { family, recursor, params, universes, reducer: Reducer { identity, ctors, arities: [] } }
+    let prop = r.graph.exprs[ty.to_u64()] is .Sort(0)
+    let n = b.reducer.ctors.len()
+    if identity {
+        if !conforms(r.graph, b, ty, [.Pi, .Sort(b.params[0]), .Pi, .Var(0), .Pi, .Var(1), .Prop]) {
+            fail unsupported("indexed family")
+        }
+    } else {
+        let .Sort(level) = r.graph.exprs[ty.to_u64()] else { fail unsupported("inductive telescope") }
+        if !b.params.is_empty() && !(n == 1 && conforms(r.graph, b, ty, [.Sort(b.params[0])])) {
+            fail unsupported("polymorphic inductive")
+        }
+        if b.params.is_empty() && !prop && !(r.graph.levels[level.to_u64()] is .Succ(0)) {
+            fail unsupported("inductive universe")
+        }
+    }
+    let constructor_rows = obj.field("ctors")?
+    let fieldless = n == 1 && constructor_rows.index(0)?.field("numFields")?.as_u64()? == 0
+    let structure = fieldless && !identity
+    let old_k = (identity || prop) && fieldless
+    let large = if r.renovated { t.field("hasLargeElim")?.as_bool()? } else { !prop || n < 2 }
+    let k = if r.renovated { t.field("isK")?.as_bool()? } else { old_k }
+    let eta = if r.renovated { t.field("hasEta")?.as_bool()? } else { structure }
+    if r.renovated {
+        let impred = t.field("isImpredicative")?.as_bool()?
+        let projections = t.field("hasProjections")?.as_bool()?
+        ensure_inductive(!impred || prop || identity)?
+        ensure_inductive(!k || old_k)?
+        ensure_inductive(!projections || (n == 1 && ni == 0 && !impred))?
+        ensure_inductive(!eta || projections)?
+        let positive = !prop && !identity && b.params.is_empty()
+        ensure_inductive(!large || (!impred && (positive || n == 0 || (n == 1 && (eta || k)))))?
+    } else if prop && n == 1 && !fieldless { fail unsupported("propositional fields") }
+    ensure_inductive(component(r, family, "rec") == .Some(recursor))?
+    ensure_inductive(name_list(r, t, "all")? == [family] && name_list(r, rec, "all")? == [family])?
+    ensure_inductive(rec.field("numParams")?.as_u64()? == np && rec.field("numIndices")?.as_u64()? == ni)?
+    ensure_inductive(rec.field("numMotives")?.as_u64()? == 1 && rec.field("numMinors")?.as_u64()? == n)?
+    ensure_inductive(rec.field("k")?.as_bool()? == k)?
+    if large {
+        ensure_inductive(b.universes.len() == b.params.len() + 1)?
+        if !b.params.is_empty() {
+            ensure_inductive(b.universes[1] == b.params[0] && b.universes[0] != b.params[0])?
+        }
+    } else { ensure_inductive(b.universes == b.params)? }
+    let constructors = obj.field("ctors")?
+    let ctor_types: Vec<u32> = []
+    let recursive = false
+    for i in 0..n {
+        let c = constructors.index(i)?
+        if c.field("isUnsafe")?.as_bool()? { fail unsupported("unsafe constructor") }
+        let fields = c.field("numFields")?.as_u64()?
+        if fields > 32 { fail limit("constructor arity") }
+        let ct = resolve(r.exprs, c.field("type")?)?
+        if identity {
+            if !conforms(r.graph, b, ct, [.Pi, .Sort(b.params[0]), .Pi, .Var(0),
+                .App, .App, .App, .Family, .Var(1), .Var(0), .Var(0)]) { fail unsupported("indexed constructor") }
+            ensure_inductive(fields == 0)?
+        } else {
+            let shape: Vec<Pattern> = []
+            for _ in 0..fields { shape.push(.Pi); shape.push(.Family) }
+            shape.push(.Family)
+            if !conforms(r.graph, b, ct, shape) { fail unsupported("non-homogeneous constructor") }
+            if fields > 0 {
+                if prop || !b.params.is_empty() { fail unsupported("recursive proposition or polymorphic tree") }
+                recursive = true
+            }
+        }
+        ensure_inductive(resolve(r.names, c.field("induct")?)? == family && c.field("cidx")?.as_u64()? == i)?
+        ensure_inductive(resolve(r.names, c.field("name")?)? == b.reducer.ctors[i])?
+        ensure_inductive(name_list(r, c, "levelParams")? == b.params && c.field("numParams")?.as_u64()? == np)?
+        b.reducer.arities.push(fields.to_u32())
+        ctor_types.push(ct)
+    }
+    ensure_inductive(!(try constructors.index(n)).is_ok())?
+    ensure_inductive(t.field("isRec")?.as_bool()? == recursive)?
+    ensure_inductive(!eta || !recursive)?
+    if eta && structure { r.graph.module.units.insert(family, true) }
+    b.reducer.singleton = structure && (eta || k)
+    let target = if large { Pattern.Sort(b.universes[0]) } else { Pattern.Prop }
+    let rt = resolve(r.exprs, rec.field("type")?)?
+    let spec = if identity { identity_spec(b.params[0], target, false) } else { tree_spec(b, .None) }
+    ensure_inductive(conforms(r.graph, b, rt, spec))?
+    let rules = rec.field("rules")?
+    let count: u64 = if large || !r.renovated { n } else { 0 }
+    for i in 0..count {
+        let rule = rules.index(i)?
+        ensure_inductive(resolve(r.names, rule.field("ctor")?)? == b.reducer.ctors[i])?
+        ensure_inductive(rule.field("nfields")?.as_u64()? == b.reducer.arities[i].to_u64())?
+        let rhs = resolve(r.exprs, rule.field("rhs")?)?
+        let expected = if identity { identity_spec(b.params[0], target, true) }
+                       else { tree_spec(b, .Some(i.to_u32())) }
+        ensure_inductive(conforms(r.graph, b, rhs, expected))?
+    }
+    ensure_inductive(!(try rules.index(count)).is_ok())?
+    add_inductive_constant(mut r, family, b.params, ty)?
+    for i in 0..n { add_inductive_constant(mut r, b.reducer.ctors[i], b.params, ctor_types[i])? }
+    add_inductive_constant(mut r, recursor, b.universes, rt)?
+    // Only treat a literal as unary syntax after checking the full
+    // package, including the constructor identities, in this stream.
+    if component(r, 0, "Nat") == .Some(family) && b.reducer.arities == [0, 1] &&
+        component(r, family, "zero") == .Some(b.reducer.ctors[0]) &&
+        component(r, family, "succ") == .Some(b.reducer.ctors[1]) {
+        let zero = r.graph.requests.len().to_u32()
+        for c in b.reducer.ctors { r.graph.requests.push(Instance { name: c, levels: [] }) }
+        r.naturals = .Some((zero, zero + 1))
+    }
+    if count > 0 { r.graph.module.reducers.insert(recursor, b.reducer.clone()) }
+}

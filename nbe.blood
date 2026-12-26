@@ -23,6 +23,7 @@ priv struct Binding {
 // Environment 0 is empty. Nonempty environments use one-based handles.
 // An open term's cache key includes its entire lexical environment.
 priv struct Machine {
+    levels: Levels = Levels {},
     values: Vec<Value> = [],
     ids: Map<Value, u32> = Map.new(),
     envs: Vec<Binding> = [],
@@ -32,7 +33,7 @@ priv struct Machine {
     steps: u64 = 0,
 }
 
-priv fn Machine.tick(mut k: Machine, depth: u64) fails { Problem } {
+pub fn Machine.tick(mut k: Machine, depth: u64) fails { Problem } {
     if depth > 512 { fail limit("evaluation depth") }
     if k.steps >= 2000000 { fail limit("declaration work") }
     k.steps += 1
@@ -83,10 +84,13 @@ priv fn key(term: u32, env: u32) -> u64 {
     (env.to_u64() << 32) | term.to_u64()
 }
 
-priv fn Machine.apply(mut k: Machine, m: Module, f: u32, arg: u32, depth: u64) -> u32 fails { Problem } {
+pub fn Machine.apply(mut k: Machine, m: Module, f: u32, arg: u32, depth: u64) -> u32 fails { Problem } {
     if k.values[f.to_u64()] is .Lambda(domain, body, env) {
         let extended = k.bind(env, arg, domain)?
         return k.eval(m, body, extended, depth + 1)?
+    }
+    if !m.reducers.is_empty() && k.values[f.to_u64()] is .App(_, _) {
+        if Machine.iota(mut k, m, f, arg, depth)? is .Some(result) { return result }
     }
     k.intern(.App(f, arg))?
 }
@@ -169,9 +173,38 @@ priv fn Machine.is_prop(mut k: Machine, m: Module, v: u32, depth: u64) -> bool f
     }
 }
 
+// A dependent function into a unit-like type is itself unit-like.
+// Argument comparison can consult this only at a common domain.
+priv fn Machine.unit_like(mut k: Machine, m: Module, ty: u32, depth: u64) -> bool fails { Problem } {
+    k.tick(depth)?
+    match k.values[ty.to_u64()] {
+        .Global(i) => m.units.lookup(m.decls[i.to_u64()].origin) is .Some(true),
+        .Pi(dom, _, _, _) => {
+            let x = k.local(dom)?
+            let body = k.codomain(m, ty, x, depth + 1)?
+            k.unit_like(m, body, depth + 1)?
+        },
+        _ => false,
+    }
+}
+
+// In a common function domain, a partially applied recursor can
+// make progress on a fresh major premise (K or structure eta).
+priv fn Machine.pending(k: Machine, m: Module, term: u32) -> bool {
+    let current = term
+    let applied: u64 = 0
+    while k.values[current.to_u64()] is .App(f, _) {
+        current = f
+        applied += 1
+    }
+    let .Global(i) = k.values[current.to_u64()] else { return false }
+    let .Some(red) = m.reducers.lookup(m.decls[i.to_u64()].origin) else { return false }
+    applied < (if red.identity { 6 } else { red.ctors.len() + 2 })
+}
+
 // Only identical handles may bypass conversion. Under two binders use
 // the same fresh neutral on both sides, even if their closures differ.
-priv fn Machine.equal(mut k: Machine, m: Module, x: u32, y: u32, depth: u64) -> bool fails { Problem } {
+pub fn Machine.equal(mut k: Machine, m: Module, x: u32, y: u32, depth: u64) -> bool fails { Problem } {
     if x == y { return true }
     k.tick(depth)?
     let left = k.values[x.to_u64()]
@@ -184,7 +217,17 @@ priv fn Machine.equal(mut k: Machine, m: Module, x: u32, y: u32, depth: u64) -> 
             // domain, any two well-typed arguments are proof irrelevant.
             let pi = k.neutral_type(m, f, depth + 1)?
             let .Pi(domain, _, _, _) = k.values[pi.to_u64()] else { return false }
-            k.is_prop(m, domain, depth + 1)?
+            if k.is_prop(m, domain, depth + 1)? { return true }
+            if !m.units.is_empty() && k.unit_like(m, domain, depth + 1)? { return true }
+            if k.values[domain.to_u64()] is .Pi(dom, _, _, _) {
+                if k.pending(m, a) || k.pending(m, b) {
+                    let fresh = k.local(dom)?
+                    let l = k.apply(m, a, fresh, depth + 1)?
+                    let r = k.apply(m, b, fresh, depth + 1)?
+                    return k.equal(m, l, r, depth + 1)?
+                }
+            }
+            false
         },
         (.Pi(a, _, _, _), .Pi(b, _, _, _)) => {
             if !k.equal(m, a, b, depth + 1)? { return false }
@@ -223,7 +266,10 @@ priv fn Machine.infer(mut k: Machine, m: Module, term: u32, context: u32, depth:
     if k.types.lookup(cache_key) is .Some(hit) { return hit }
     let node = m.terms[term.to_u64()]
     let result = match node {
-        .Sort(n) => k.intern(.Sort(n + 1))?,
+        .Sort(n) => {
+            let level = Levels.succ(mut k.levels, n)?
+            k.intern(.Sort(level))?
+        },
         .Var(i) => { return k.lookup(env, i)?.type_id },
         .Const(i) => k.eval(m, m.decls[i.to_u64()].type_id, 0, depth + 1)?,
         .App(f, a) => {
@@ -256,7 +302,8 @@ priv fn Machine.infer(mut k: Machine, m: Module, term: u32, context: u32, depth:
             } else {
                 let w = k.universe(body_type)?
                 // Lean's imax: quantifying into Prop stays in Prop.
-                k.intern(.Sort(if w == 0 || w >= u { w } else { u }))?
+                let level = Levels.combine(mut k.levels, u, w, true)?
+                k.intern(.Sort(level))?
             }
         },
     }
@@ -283,6 +330,7 @@ priv fn check_range(m: Module, start: u64, end: u64) fails { Problem } {
     // open-term memo tables and the value arena grow on demand.
     let n = end - start
     let machine = Machine {
+        levels: m.levels.clone(),
         values: Vec.with_capacity(n * 12),
         ids: Map.with_capacity(n * 8),
         envs: Vec.with_capacity(n * 4),

@@ -99,8 +99,37 @@ priv fn identifier(s: str) -> bool {
         "def" | "theorem" | "axiom" | "opaque" | "fun" | "forall" | "∀" |
         "let" | "→" | "⇒" | "by" | "Prop" | "Type" | "Sort" | "prelude" |
         "import" | "unsafe" | "partial" | "sorry" | "admit" => false,
-        _ => true,
+        _ => !reserved(s),
     }
+}
+
+// Words Lean 4.37 reserves even in a file that imports nothing. The fragment
+// has no use for them, and Lean would not read them as names.
+priv const RESERVED: [str; 118] = [
+    "StateRefT", "abbrev", "add_decl_doc", "assert_not_exists", "assert_not_imported",
+    "attribute", "binder_predicate", "break", "builtin_initialize", "catch", "class",
+    "coinductive", "coinductive_fixpoint", "continue", "dbg_trace", "declare_syntax_cat",
+    "decreasing_by", "deprecated_module", "deprecated_syntax", "deriving", "do",
+    "docs_to_verso", "elab", "elab_rules", "else", "end", "example", "export", "extends",
+    "finally", "for", "from", "grind_pattern", "have", "haveI", "hiding", "idbg", "if", "in",
+    "include", "inductive", "inductive_fixpoint", "inferInstanceAs", "infix", "infixl",
+    "infixr", "init_grind_norm", "init_quot", "initialize", "instance", "leading_parser",
+    "letI", "let_delayed", "let_expr", "let_fun", "let_tmp", "local", "logNamedError",
+    "logNamedErrorAt", "logNamedWarning", "logNamedWarningAt", "macro", "macro_rules", "match",
+    "match_expr", "meta", "monotonicity_by", "mut", "mutual", "namespace", "no_index", "nofun",
+    "nomatch", "noncomputable", "nonrec", "notation", "omit", "open", "partial_fixpoint",
+    "postfix", "prefix", "private", "protected", "public", "recall", "recommended_spelling",
+    "register_error_explanation", "register_tactic_tag", "renaming", "repeat", "return",
+    "scoped", "section", "set_option", "show", "show_term_elab", "structure", "suffices",
+    "syntax", "tactic_alt", "tactic_extension", "tactic_name", "tactic_tag", "termination_by",
+    "then", "throwNamedError", "throwNamedErrorAt", "trailing_parser", "try", "universe",
+    "unless", "unlock_limits", "until", "variable", "where", "while", "with",
+    "with_weak_namespace",
+]
+
+priv fn reserved(s: str) -> bool {
+    for w in RESERVED { if w == s { return true } }
+    false
 }
 
 priv fn Parser.name(mut p: Parser) -> str fails { Problem } {

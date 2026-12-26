@@ -1,0 +1,1015 @@
+namespace blean.kernel
+
+// The fast kernel. It evaluates with closures instead of substituting,
+// and keeps what it learns from one declaration to the next. It is only
+// ever asked to accept: whatever it cannot finish, or finds wrong, is
+// checked again by `Checker`, whose answer stands.
+//
+// Values are interned. A closure pairs a stored term with an environment
+// of just the variables the term uses, so equal instances of a term are
+// usually equal ids.
+@derive(Copy, Eq)
+pub enum Val {
+    Sort(u32),
+    Local(u32),
+    // Name and list of canonical levels.
+    Const(u32, u32),
+    // A head that is not an application itself, and its arguments, which
+    // are kept like an environment.
+    App(u32, u32),
+    // A binder and its environment.
+    Lam(u32, u32),
+    Pi(u32, u32),
+    // The type of Lam(term, env). Its codomain is inferred on demand.
+    PiOf(u32, u32),
+    // An argument not evaluated yet.
+    Thunk(u32, u32),
+    Proj(u32, u32, u32),
+    // Below 2^31 the number itself, otherwise an index into the store's
+    // naturals followed by the machine's.
+    Nat(u32),
+    Str(u32),
+    Bytes(u32),
+}
+
+// Results by value id. Zero means not computed.
+@derive(Copy)
+pub struct Memo {
+    core: u32 = 0,
+    cheap: u32 = 0,
+    full: u32 = 0,
+    ty: u32 = 0,
+    delta: u32 = 0,
+    key: u32 = 0,
+    // The highest rank of the variables it mentions. Zero if it is closed.
+    rank: u32 = 0,
+    flags: u32 = 0,
+}
+
+priv const PROP_KNOWN: u32 = 2
+priv const PROP: u32 = 4
+priv const UNIT_KNOWN: u32 = 8
+priv const UNIT: u32 = 16
+// No native operation applies.
+priv const PLAIN: u32 = 32
+
+// Where to find a term's variables. The first `n` indices are on the
+// machine's stack, last binder first. The rest are in `env`, which is
+// laid out for `term`.
+@derive(Copy)
+pub struct Frame { term: u32, env: u32, base: u64 = 0, n: u32 = 0 }
+
+// A checked application `term` in environment `env`, and where its type
+// stands: under the binders of `under`, a part of the type `whole`, with the
+// arguments from `from` on. Only for the same term and environment.
+@derive(Copy)
+pub struct Prefix {
+    term: u32 = 4294967295, env: u32 = 0,
+    whole: u32 = 0, under: u32 = 0, closed: u32 = 0, rest: u32 = 0, from: u32 = 0,
+    of: bool = false,
+}
+
+priv const PREFIXES: u64 = 4096
+
+// The value an application had when it was last evaluated, and the
+// variables it used then, in the order of its mask. With the same variables
+// it has the same value, and no environment has to be made to see that.
+@derive(Copy)
+pub struct Recent { term: u32 = 4294967295, context: u32 = 0, value: u32 = 0, used: [u32; 5] = [0; 5] }
+
+priv const RECENT_USED: u64 = 5
+priv const RECENT: u64 = 1024
+
+pub struct Machine {
+    vals: Vec<Val> = [],
+    memo: Vec<Memo> = [],
+    slots: Vec<u32> = Vec.filled(65536, 0),
+    // Values in `slots`.
+    hashed: u64 = 0,
+    // An environment is a universe context followed by its values.
+    cells: Vec<u32> = [],
+    env_at: Vec<u32> = [],
+    env_rank: Vec<u32> = [],
+    // The application whose arguments these are, or 0. Its head stands in
+    // place of the context, so the cells alone tell it from the others and
+    // it is not in `slots`.
+    env_app: Vec<u32> = [],
+    env_slots: Vec<u32> = Vec.filled(65536, 0),
+    tmp: Vec<u32> = [],
+    // The variables from index 63 on that a term uses, which its mask does
+    // not tell apart: a list of indices for each term that has any.
+    wide: Table = Table {},
+    wide_lists: Vec<Vec<u32>> = [[]],
+    wide_ids: Map<Vec<u32>, u32> = Map.new(),
+    stack: Vec<u32> = [],
+    // Argument terms waiting to be delayed.
+    terms: Vec<u32> = [],
+    // Types and ranks of the locals, and the local of each rank and type.
+    locals: Vec<u32> = [],
+    ranks: Vec<u32> = [],
+    named: Table = Table {},
+    levels: Levels = Levels {},
+    lists: Vec<Vec<u32>> = [[]],
+    list_ids: Map<Vec<u32>, u32> = Map.new(),
+    // The last value of a sort, constant or closed application by term and context,
+    // at a slot of its own.
+    constants: Vec<(u64, u32)> = [],
+    contexts: Vec<(u32, u32)> = [],
+    context_ids: Table = Table {},
+    level_memo: Table = Table {},
+    list_memo: Table = Table {},
+    nats: Vec<std.bigint.BigInt> = [],
+    nat_ids: Map<std.bigint.BigInt, u32> = Map.new(),
+    bytes: Vec<Vec<u8>> = [],
+    bytes_ids: Map<Vec<u8>, u32> = Map.new(),
+    // By term and environment. The environment names the universe
+    // context, so a checked result holds for its declaration's parameters.
+    types: Table = Table {},
+    checked: Table = Table {},
+    // Checked applications that others continue, each at a slot of its own.
+    prefixes: Vec<Prefix> = [],
+    evaluated: Vec<Recent> = [],
+    // By key. `same` also has pairs by id.
+    same: Table = Table {},
+    apart: Table = Table {},
+    // Guesses that ran out.
+    cut: Table = Table {},
+    // Pairs found unequal. Only a shortcut to a "no".
+    unequal: Table = Table {},
+    limit: u32 = 0,
+    eager: bool = false,
+    ops: Vec<u32> = [],
+    depth: u32 = 0,
+    steps: u64 = 0,
+    // Where the work must stop: the declaration's fuel, or a guess's.
+    fence: u64 = 0,
+    keys: Vec<Node> = [],
+    key_slots: Vec<u32> = Vec.filled(65536, 0),
+    fixed_keys: Table = Table {},
+    term_keys: Table = Table {},
+    ready: bool = false,
+    // By declaration, whether it takes cases. See value_cases.blood.
+    shapes: Vec<u32> = [],
+    cases: Vec<Cases> = [],
+    branches: Vec<Branch> = [],
+    // By declaration, which arguments are proofs. Bit 63 marks the known.
+    proofs: Vec<u64> = [],
+}
+
+priv const PLAIN_SIZE: u8 = 100
+priv const MACHINE_FUEL: u64 = 100000000
+priv const MACHINE_DEPTH: u32 = 400000
+// Values kept from one declaration to the next, at most.
+priv const SESSION: u64 = 30000
+// A table that one large declaration grew past this starts small again, so
+// that the next ones find their entries in cache.
+priv const KEPT: u64 = 65536
+
+// A slot holds an id below 2^28 under four bits of the hash, so most
+// probes that do not match never look at the entry itself.
+priv const ID: u32 = 268435455
+
+@inline
+priv fn tag_of(h: u64) -> u32 { (h >> 60).to_u32() << 28 }
+
+priv fn wipe(mut v: Vec<u32>) { for i in 0..v.len() { v[i] = 0 } }
+
+pub fn Machine.reset(mut k: Machine, s: Store) {
+    k.vals.clear()
+    k.hashed = 0
+    k.memo.clear()
+    k.vals.push(.Sort(0))
+    k.memo.push(Memo {})
+    if k.slots.len() > KEPT { k.slots = Vec.filled(65536, 0) } else { wipe(mut k.slots) }
+    k.cells.clear()
+    k.cells.push(0)
+    k.env_at.clear()
+    k.env_at.push(0)
+    k.env_at.push(1)
+    k.env_rank.clear()
+    k.env_rank.push(0)
+    k.env_app.clear()
+    k.env_app.push(0)
+    if k.env_slots.len() > KEPT { k.env_slots = Vec.filled(65536, 0) } else { wipe(mut k.env_slots) }
+    k.constants.clear()
+    for _ in 0..FIXED { k.constants.push((0, 0)) }
+    k.wide.clear()
+    k.wide_lists = [[]]
+    k.wide_ids = Map.new()
+    k.evaluated.clear()
+    for _ in 0..RECENT { k.evaluated.push(Recent {}) }
+    k.prefixes.clear()
+    for _ in 0..PREFIXES { k.prefixes.push(Prefix {}) }
+    k.stack.clear()
+    k.terms.clear()
+    k.locals.clear()
+    k.ranks.clear()
+    k.named.clear()
+    k.nats.clear()
+    k.nat_ids = Map.new()
+    k.bytes.clear()
+    k.bytes_ids = Map.new()
+    k.keys.clear()
+    k.keys.push(.Var(0))
+    if k.key_slots.len() > KEPT { k.key_slots = Vec.filled(65536, 0) } else { wipe(mut k.key_slots) }
+    k.fixed_keys.clear()
+    k.term_keys.clear()
+    k.types.clear()
+    k.checked.clear()
+    k.same.clear()
+    k.apart.clear()
+    k.unequal.clear()
+    k.cut.clear()
+    k.depth = 0
+    if k.ops.is_empty() || k.lists.len() > 65536 || k.levels.forms.len() > 65536 {
+        k.levels = Levels {}
+        k.lists = [[]]
+        k.list_ids = Map.new()
+        k.list_ids.insert([], 0)
+        k.contexts = [(0, 0)]
+        k.context_ids.clear()
+        k.level_memo.clear()
+        k.list_memo.clear()
+    }
+    k.ready = true
+    if k.ops.is_empty() {
+        k.proofs = Vec.filled(s.decls.len(), 0)
+        for o in OPERATIONS { k.ops.push(s.child(s.known.nat, o)) }
+    }
+}
+
+@inline
+priv fn tick(mut k: Machine) fails { Problem } {
+    k.steps += 1
+    if k.steps > k.fence { fail limit("declaration work") }
+}
+
+@inline
+priv fn deeper(mut k: Machine) fails { Problem } {
+    k.depth += 1
+    if k.depth > MACHINE_DEPTH { fail limit("recursion") }
+    tick(mut k)?
+}
+
+@inline
+priv fn hash_val(v: Val) -> u64 {
+    match v {
+        .Sort(a) => mix(1, a),
+        .Local(a) => mix(2, a),
+        .Const(a, b) => mix(mix(3, a), b),
+        .App(a, b) => mix(mix(4, a), b),
+        .Lam(a, b) => mix(mix(5, a), b),
+        .Pi(a, b) => mix(mix(6, a), b),
+        .PiOf(a, b) => mix(mix(7, a), b),
+        .Thunk(a, b) => mix(mix(8, a), b),
+        .Proj(a, b, c) => mix(mix(mix(9, a), b), c),
+        .Nat(a) => mix(10, a),
+        .Str(a) => mix(11, a),
+        .Bytes(a) => mix(12, a),
+    }
+}
+
+@inline
+pub fn Machine.at(k: Machine, v: u32) -> Val { k.vals[v.to_u64()] }
+
+@inline
+pub fn Machine.open_value(k: Machine, v: u32) -> bool { k.memo[v.to_u64()].rank != 0 }
+
+@inline
+pub fn Machine.rank(k: Machine, v: u32) -> u32 { k.memo[v.to_u64()].rank }
+
+pub fn Machine.intern(mut k: Machine, v: Val) -> u32 fails { Problem } {
+    let mask = k.slots.len() - 1
+    let h = hash_val(v)
+    let tag = tag_of(h)
+    let i = (h >> 7) & mask
+    loop {
+        let slot = k.slots[i]
+        if slot == 0 { break }
+        let id = slot & ID
+        if (slot ^ id) == tag && k.vals[id.to_u64()] == v { return id }
+        i = (i + 1) & mask
+    }
+    let id = k.vals.len().to_u32()
+    if id >= ID { fail limit("value arena") }
+    let rank: u32 = match v {
+        .Local(i) => k.ranks[i.to_u64()],
+        .App(f, e) => std.num.max(k.rank(f), k.env_rank[e.to_u64()]),
+        .Lam(_, e) | .Pi(_, e) | .PiOf(_, e) | .Thunk(_, e) => k.env_rank[e.to_u64()],
+        .Proj(_, _, x) => k.rank(x),
+        _ => 0,
+    }
+    k.vals.push(v)
+    k.memo.push(Memo { rank })
+    k.slots[i] = id | tag
+    k.hashed += 1
+    if k.hashed * 2 > k.slots.len() { grow_values(mut k) }
+    id
+}
+
+@cold
+priv fn grow_values(mut k: Machine) {
+    let size = k.slots.len() * 2
+    let slots: Vec<u32> = Vec.filled(size, 0)
+    for id in 1..k.vals.len() {
+        if k.vals[id] is .App(_, _) { continue }
+        let h = hash_val(k.vals[id])
+        let i = (h >> 7) & (size - 1)
+        while slots[i] != 0 { i = (i + 1) & (size - 1) }
+        slots[i] = id.to_u32() | tag_of(h)
+    }
+    k.slots = move slots
+}
+
+priv fn hash_cells(cells: [u32]) -> u64 {
+    let h: u64 = cells.len()
+    for c in cells { h = mix(h, c) }
+    h
+}
+
+// Intern the environment in `tmp`.
+priv fn intern_env(mut k: Machine) -> u32 fails { Problem } {
+    let n = k.tmp.len()
+    if n == 1 && k.tmp[0] == 0 { return 0 }
+    let mask = k.env_slots.len() - 1
+    let h = hash_cells(k.tmp)
+    let tag = tag_of(h)
+    let i = (h >> 7) & mask
+    loop {
+        let slot = k.env_slots[i]
+        if slot == 0 { break }
+        if (slot & (ID ^ 4294967295)) != tag { i = (i + 1) & mask; continue }
+        let id = (slot & ID).to_u64()
+        let at = k.env_at[id].to_u64()
+        if k.env_at[id + 1].to_u64() - at == n {
+            let same = for j in 0..n {
+                if k.cells[at + j] != k.tmp[j] { break false }
+            } else { true }
+            if same { return id.to_u32() }
+        }
+        i = (i + 1) & mask
+    }
+    // A new environment costs its size, or long ones would seem free.
+    k.steps += n / 8
+    let id = k.env_rank.len().to_u32()
+    let rank: u32 = 0
+    for j in 0..n {
+        let c = k.tmp[j]
+        k.cells.push(c)
+        if j > 0 { rank = std.num.max(rank, k.rank(c)) }
+    }
+    if k.cells.len() >= 2147483648 || id >= ID { fail limit("environment arena") }
+    k.env_at.push(k.cells.len().to_u32())
+    k.env_rank.push(rank)
+    k.env_app.push(0)
+    k.env_slots[i] = id | tag
+    if k.env_rank.len() * 2 > k.env_slots.len() { grow_envs(mut k) }
+    id
+}
+
+@cold
+priv fn grow_envs(mut k: Machine) {
+    let size = k.env_slots.len() * 2
+    let slots: Vec<u32> = Vec.filled(size, 0)
+    for id in 1..k.env_rank.len() {
+        let (a, b) = (k.env_at[id].to_u64(), k.env_at[id + 1].to_u64())
+        let h = hash_cells(k.cells.view_of()[a..b])
+        let i = (h >> 7) & (size - 1)
+        while slots[i] != 0 { i = (i + 1) & (size - 1) }
+        slots[i] = id.to_u32() | tag_of(h)
+    }
+    k.env_slots = move slots
+}
+
+// Variable `i` of `term` in an environment laid out for it, or zero.
+priv fn env_get(k: Machine, s: Store, term: u32, env: u32, i: u32) -> u32 {
+    let mask = s.rows[term.to_u64()].mask
+    let start = k.env_at[env.to_u64()].to_u64() + 1
+    let one: u64 = 1
+    if i < 63 {
+        let bit = one << i.to_u64()
+        if (mask & bit) == 0 { return 0 }
+        return k.cells[start + (mask & (bit - 1)).popcount()]
+    }
+    let top = one << 63
+    if (mask & top) == 0 { return 0 }
+    let w = k.wide.get(term.to_u64())
+    if w == NONE { return 0 }
+    let j = position(k.wide_lists[w.to_u64()], i)
+    if j == k.wide_lists[w.to_u64()].len() || k.wide_lists[w.to_u64()][j] != i { return 0 }
+    k.cells[start + (mask & (top - 1)).popcount() + j]
+}
+
+@inline
+priv fn frame_get(k: Machine, s: Store, f: Frame, i: u32) -> u32 {
+    if i < f.n { k.stack[f.base + (f.n - 1 - i).to_u64()] } else { env_get(k, s, f.term, f.env, i - f.n) }
+}
+
+priv fn variable(k: Machine, s: Store, f: Frame, i: u32) -> u32 fails { Problem } {
+    let v = frame_get(k, s, f, i)
+    if v == 0 { fail bad("unbound variable") }
+    v
+}
+
+@inline
+priv fn frame_context(k: Machine, f: Frame) -> u32 { k.cells[k.env_at[f.env.to_u64()].to_u64()] }
+
+// Where `i` stands in a sorted list, or where it would.
+priv fn position(xs: [u32], i: u32) -> u64 {
+    let (a, b) = (0u64, xs.len())
+    while a < b {
+        let m = (a + b) / 2
+        if xs[m] < i { a = m + 1 } else { b = m }
+    }
+    a
+}
+
+// The list of variables from index 63 on that a term uses. Copying all that
+// are in scope would make deeply nested terms cost the square of their depth.
+priv fn wide_of(mut k: Machine, s: Store, t: u32) -> u32 fails { Problem } {
+    if (s.rows[t.to_u64()].mask >> 63) == 0 { return 0 }
+    let hit = k.wide.get(t.to_u64())
+    if hit != NONE { return hit }
+    deeper(mut k)?
+    let r: u32 = match s.rows[t.to_u64()].node {
+        .Var(i) => wide_list(mut k, [i])?,
+        .App(a, b) => { let x = wide_of(mut k, s, a)?; let y = wide_of(mut k, s, b)?; wide_union(mut k, x, y)? },
+        .Lam(a, b) | .Pi(a, b) => {
+            let x = wide_of(mut k, s, a)?
+            let y = wide_of(mut k, s, b)?
+            let z = wide_under(mut k, y)?
+            wide_union(mut k, x, z)?
+        },
+        .Let(a, b, c) => {
+            let x = wide_of(mut k, s, a)?
+            let y = wide_of(mut k, s, b)?
+            let z = wide_union(mut k, x, y)?
+            let u = wide_of(mut k, s, c)?
+            let v = wide_under(mut k, u)?
+            wide_union(mut k, z, v)?
+        },
+        .Proj(_, _, e) => wide_of(mut k, s, e)?,
+        _ => { fail bad("variable in a closed term") },
+    }
+    k.depth -= 1
+    k.wide.put(t.to_u64(), r)
+    r
+}
+
+priv fn wide_list(mut k: Machine, move xs: Vec<u32>) -> u32 fails { Problem } {
+    k.steps += xs.len() / 8
+    if k.wide_ids.lookup(xs) is .Some(id) { return id }
+    let id = k.wide_lists.len().to_u32()
+    k.wide_ids.insert(xs.clone(), id)
+    k.wide_lists.push(move xs)
+    id
+}
+
+// The same variables seen from outside a binder.
+priv fn wide_under(mut k: Machine, a: u32) -> u32 fails { Problem } {
+    let out: Vec<u32> = []
+    for i in k.wide_lists[a.to_u64()] { if i > 63 { out.push(i - 1) } }
+    if out.is_empty() { return 0 }
+    wide_list(mut k, move out)?
+}
+
+priv fn wide_union(mut k: Machine, a: u32, b: u32) -> u32 fails { Problem } {
+    if a == b || b == 0 { return a }
+    if a == 0 { return b }
+    let out: Vec<u32> = []
+    let (i, j) = (0u64, 0u64)
+    let (n, m) = (k.wide_lists[a.to_u64()].len(), k.wide_lists[b.to_u64()].len())
+    while i < n || j < m {
+        let x = if i < n { k.wide_lists[a.to_u64()][i] } else { NONE }
+        let y = if j < m { k.wide_lists[b.to_u64()][j] } else { NONE }
+        out.push(std.num.min(x, y))
+        if x <= y { i += 1 }
+        if y <= x { j += 1 }
+    }
+    if out.len() == n { return a }
+    if out.len() == m { return b }
+    wide_list(mut k, move out)?
+}
+
+// The environment of `child`, a subterm seen from frame `f`.
+pub fn Machine.close(mut k: Machine, s: Store, child: u32, f: Frame) -> u32 fails { Problem } {
+    let loose = s.rows[child.to_u64()].loose
+    if loose == 0 { return 0 }
+    let mask = s.rows[child.to_u64()].mask
+    if f.n == 0 && mask == s.rows[f.term.to_u64()].mask && loose == s.rows[f.term.to_u64()].loose
+        && ((mask >> 63) == 0 || wide_of(mut k, s, child)? == wide_of(mut k, s, f.term)?) { return f.env }
+    k.tmp.clear()
+    k.tmp.push(if (loose & HAS_LEVELS) != 0 { frame_context(k, f) } else { 0 })
+    let one: u64 = 1
+    let rest = mask & ((one << 63) - 1)
+    while rest != 0 {
+        let i = rest.trailing_zeros().to_u32()
+        rest = rest & (rest - 1)
+        let v = frame_get(k, s, f, i)
+        if v == 0 { fail bad("unbound variable") }
+        k.tmp.push(v)
+    }
+    if (mask >> 63) != 0 {
+        let w = wide_of(mut k, s, child)?.to_u64()
+        for j in 0..k.wide_lists[w].len() {
+            let v = frame_get(k, s, f, k.wide_lists[w][j])
+            if v == 0 { fail bad("unbound variable") }
+            k.tmp.push(v)
+        }
+    }
+    intern_env(mut k)?
+}
+
+// --- Universes -------------------------------------------------------
+
+pub fn Machine.level_list(mut k: Machine, move us: Vec<u32>) -> u32 {
+    if us.is_empty() { return 0 }
+    if k.list_ids.lookup(us) is .Some(id) { return id }
+    let id = k.lists.len().to_u32()
+    k.lists.push(us.clone())
+    k.list_ids.insert(move us, id)
+    id
+}
+
+// The environment that only gives universe parameters their levels.
+pub fn Machine.context(mut k: Machine, params: u32, us: u32) -> u32 fails { Problem } {
+    if params == 0 { return 0 }
+    let key = pair(params, us)
+    let id = k.context_ids.get(key)
+    if id == NONE {
+        id = k.contexts.len().to_u32()
+        k.contexts.push((params, us))
+        k.context_ids.put(key, id)
+    }
+    k.tmp.clear()
+    k.tmp.push(id)
+    intern_env(mut k)?
+}
+
+// The canonical form of a stored level.
+pub fn Machine.level(mut k: Machine, s: Store, l: u32, context: u32) -> u32 fails { Problem } {
+    if l == 0 { return 0 }
+    let c: u32 = if s.level_params[l.to_u64()] { context } else { 0 }
+    let key = pair(c, l)
+    let hit = k.level_memo.get(key)
+    if hit != NONE { return hit }
+    let r: u32 = match s.levels[l.to_u64()] {
+        .Zero => 0,
+        .Param(name) => {
+            let (params, us) = k.contexts[c.to_u64()]
+            let at = for i in 0..s.lists[params.to_u64()].len() {
+                if s.lists[params.to_u64()][i] == name { break i }
+            } else { fail bad("undeclared universe parameter") }
+            k.lists[us.to_u64()][at]
+        },
+        .Succ(a) => { let x = k.level(s, a, c)?; k.levels.succ(x)? },
+        .Max(a, b) => {
+            let x = k.level(s, a, c)?
+            let y = k.level(s, b, c)?
+            k.levels.max(x, y)?
+        },
+        .Imax(a, b) => {
+            let x = k.level(s, a, c)?
+            let y = k.level(s, b, c)?
+            k.levels.imax(x, y)?
+        },
+    }
+    k.level_memo.put(key, r)
+    r
+}
+
+priv fn constant_value(mut k: Machine, s: Store, name: u32, us: u32, f: Frame) -> u32 fails { Problem } {
+    if us == 0 { return k.intern(.Const(name, 0))? }
+    let c = frame_context(k, f)
+    let key = pair(c, us)
+    let list = k.list_memo.get(key)
+    if list == NONE {
+        let out: Vec<u32> = []
+        for i in 0..s.lists[us.to_u64()].len() { out.push(k.level(s, s.lists[us.to_u64()][i], c)?) }
+        list = k.level_list(move out)
+        k.list_memo.put(key, list)
+    }
+    k.intern(.Const(name, list))?
+}
+
+// --- Evaluation ------------------------------------------------------
+
+// A subterm as an argument. What may reduce, or is large, waits in a
+// thunk, which every equal instance shares. The rest is built now: most
+// arguments are looked at sooner or later.
+// The value kept at `place` if it is for this term with these variables,
+// else 0.
+@inline
+priv fn recall(k: Machine, s: Store, place: u64, t: u32, f: Frame) -> u32 {
+    if k.evaluated[place].term != t { return 0 }
+    let x = k.evaluated[place]
+    if (s.rows[t.to_u64()].loose & HAS_LEVELS) != 0 && x.context != frame_context(k, f) { return 0 }
+    let rest = s.rows[t.to_u64()].mask
+    let j: u64 = 0
+    while rest != 0 {
+        if x.used[j] != frame_get(k, s, f, rest.trailing_zeros().to_u32()) { return 0 }
+        rest = rest & (rest - 1)
+        j += 1
+    }
+    x.value
+}
+
+// What to keep about a term that uses few enough variables.
+@inline
+priv fn recent(k: Machine, s: Store, t: u32, f: Frame, value: u32) -> Recent {
+    let x = Recent { term: t, context: frame_context(k, f), value }
+    let rest = s.rows[t.to_u64()].mask
+    let j: u64 = 0
+    while rest != 0 {
+        x.used[j] = frame_get(k, s, f, rest.trailing_zeros().to_u32())
+        rest = rest & (rest - 1)
+        j += 1
+    }
+    x
+}
+
+@inline
+priv fn few(s: Store, t: u32) -> bool {
+    let mask = s.rows[t.to_u64()].mask
+    (mask >> 63) == 0 && mask.popcount() <= RECENT_USED
+}
+
+pub fn Machine.delay(mut k: Machine, s: Store, t: u32, f: Frame) -> u32 fails { Problem } {
+    match s.rows[t.to_u64()].node {
+        .Var(i) => variable(k, s, f, i)?,
+        .App(_, _) if s.rows[t.to_u64()].plain <= PLAIN_SIZE => k.eval(s, t, f)?,
+        .App(_, _) | .Let(_, _, _) | .Proj(_, _, _) => {
+            let env = k.close(s, t, f)?
+            k.intern(.Thunk(t, env))?
+        },
+        _ => k.eval(s, t, f)?,
+    }
+}
+
+priv const FIXED: u64 = 8192
+
+@inline
+priv fn fixed_slot(t: u32, c: u32) -> u64 { (t.to_u64() ^ (c.to_u64() * 61)) & (FIXED - 1) }
+
+// Head normal form for beta and zeta. Recursors, projections and
+// definitions at the head are left for `core` and `whnf`.
+pub fn Machine.eval(mut k: Machine, s: Store, t: u32, f: Frame) -> u32 fails { Problem } {
+    match s.rows[t.to_u64()].node {
+        .Var(i) => { let v = variable(k, s, f, i)?; k.force(s, v)? },
+        .Lam(_, _) => { let env = k.close(s, t, f)?; k.intern(.Lam(t, env))? },
+        .Pi(_, _) => { let env = k.close(s, t, f)?; k.intern(.Pi(t, env))? },
+        .Const(n, us) => {
+            let c: u32 = if (s.rows[t.to_u64()].loose & HAS_LEVELS) != 0 { frame_context(k, f) } else { 0 }
+            let key = pair(t, c)
+            let i = fixed_slot(t, c)
+            let (have, v) = k.constants[i]
+            if have == key && v != 0 { return v }
+            let r = constant_value(mut k, s, n, us, f)?
+            k.constants[i] = (key, r)
+            r
+        },
+        .Sort(l) => {
+            let c: u32 = if (s.rows[t.to_u64()].loose & HAS_LEVELS) != 0 { frame_context(k, f) } else { 0 }
+            let key = pair(t, c)
+            let i = fixed_slot(t, c)
+            let (have, v) = k.constants[i]
+            if have == key && v != 0 { return v }
+            let u = k.level(s, l, c)?
+            let r = k.intern(.Sort(u))?
+            k.constants[i] = (key, r)
+            r
+        },
+        .Nat(i) => k.intern(.Nat(i))?,
+        .Str(i) => k.intern(.Str(i))?,
+        .Bytes(i) => k.intern(.Bytes(i))?,
+        .Local(_) => { fail bad("variable in a stored term") },
+        .Proj(n, i, e) => { let x = k.delay(s, e, f)?; k.intern(.Proj(n, i, x))? },
+        .Let(_, v, b) => {
+            deeper(mut k)?
+            let x = k.delay(s, v, f)?
+            // Extend the arguments in place when they end the stack.
+            let mark = k.stack.len()
+            let inner = if f.n > 0 && f.base + f.n.to_u64() == mark { Frame { n: f.n + 1, ..f } }
+                        else { Frame { term: t, env: k.close(s, t, f)?, base: mark, n: 1 } }
+            k.stack.push(x)
+            let r = k.eval(s, b, inner)?
+            k.stack.truncate(mark)
+            k.depth -= 1
+            r
+        },
+        .App(_, _) => {
+            // Without variables the value is the same wherever this stands.
+            let loose = s.rows[t.to_u64()].loose
+            let fixed = (loose & LOOSE) == 0
+            let key: u64 = 0
+            let slot: u64 = 0
+            if fixed {
+                let c: u32 = if loose != 0 { frame_context(k, f) } else { 0 }
+                key = pair(t, c)
+                slot = fixed_slot(t, c)
+                let (have, v) = k.constants[slot]
+                if have == key && v != 0 { return v }
+            }
+            let place = t.to_u64() & (RECENT - 1)
+            let keep = !fixed && s.rows[t.to_u64()].uses > 1 && few(s, t)
+            if keep {
+                let v = recall(k, s, place, t, f)
+                if v != 0 { return v }
+            }
+            deeper(mut k)?
+            let n: u64 = 0
+            let head = t
+            while s.rows[head.to_u64()].node is .App(g, _) { head = g; n += 1 }
+            let base = k.stack.len()
+            for _ in 0..n { k.stack.push(0) }
+            let cur = t
+            let i = n
+            while s.rows[cur.to_u64()].node is .App(g, a) {
+                i -= 1
+                let x = k.delay(s, a, f)?
+                k.stack[base + i] = x
+                cur = g
+            }
+            let h = k.eval(s, head, f)?
+            let r = k.apply(s, h, base, n)?
+            k.stack.truncate(base)
+            k.depth -= 1
+            if fixed { k.constants[slot] = (key, r) }
+            if keep { k.evaluated[place] = recent(k, s, t, f, r) }
+            r
+        },
+    }
+}
+
+// Apply to `n` values on the stack, first argument lowest. Nested lambdas
+// take their arguments together.
+pub fn Machine.apply(mut k: Machine, s: Store, head: u32, base: u64, n: u64) -> u32 fails { Problem } {
+    let h = head
+    let done: u64 = 0
+    while done < n {
+        h = k.force(s, h)?
+        let .Lam(t, env) = k.at(h) else {
+            return k.join(h, base + done, n - done)?
+        }
+        tick(mut k)?
+        let body = t
+        let taken: u64 = 0
+        while done + taken < n && s.rows[body.to_u64()].node is .Lam(_, b) { body = b; taken += 1 }
+        h = k.eval(s, body, Frame { term: t, env, base: base + done, n: taken.to_u32() })?
+        done += taken
+    }
+    h
+}
+
+@inline
+pub fn Machine.force(mut k: Machine, s: Store, v: u32) -> u32 fails { Problem } {
+    if k.at(v) is .Thunk(_, _) { forced(mut k, s, v)? } else { v }
+}
+
+priv fn forced(mut k: Machine, s: Store, v: u32) -> u32 fails { Problem } {
+    let hit = k.memo[v.to_u64()].core
+    if hit != 0 { return hit }
+    let .Thunk(t, env) = k.at(v) else { return v }
+    let r = k.eval(s, t, Frame { term: t, env })?
+    k.memo[v.to_u64()].core = r
+    r
+}
+
+// A value that is no function, applied to `n` values on the stack.
+pub fn Machine.join(mut k: Machine, v: u32, base: u64, n: u64) -> u32 fails { Problem } {
+    if n == 0 { return v }
+    k.tmp.clear()
+    let h = v
+    if k.at(v) is .App(f, e) {
+        h = f
+        k.tmp.push(h)
+        let at = k.env_at[e.to_u64()].to_u64()
+        for i in at + 1..k.env_at[e.to_u64() + 1].to_u64() { k.tmp.push(k.cells[i]) }
+    } else {
+        k.tmp.push(h)
+    }
+    for i in base..base + n { k.tmp.push(k.stack[i]) }
+    let args = intern_env(mut k)?
+    let old = k.env_app[args.to_u64()]
+    if old != 0 { return old }
+    let id = k.vals.len().to_u32()
+    if id >= ID { fail limit("value arena") }
+    k.vals.push(.App(h, args))
+    k.memo.push(Memo { rank: std.num.max(k.rank(h), k.env_rank[args.to_u64()]) })
+    k.env_app[args.to_u64()] = id
+    id
+}
+
+pub fn Machine.join_one(mut k: Machine, v: u32, a: u32) -> u32 fails { Problem } {
+    let base = k.stack.len()
+    k.stack.push(a)
+    let r = k.join(v, base, 1)?
+    k.stack.truncate(base)
+    r
+}
+
+@inline
+pub fn Machine.head(k: Machine, v: u32) -> u32 { if k.at(v) is .App(f, _) { f } else { v } }
+
+@inline
+pub fn Machine.arity(k: Machine, v: u32) -> u64 {
+    let .App(_, e) = k.at(v) else { return 0 }
+    (k.env_at[e.to_u64() + 1] - k.env_at[e.to_u64()] - 1).to_u64()
+}
+
+// Push the arguments of an application, first argument lowest.
+pub fn Machine.unpack(mut k: Machine, v: u32) -> (u32, u64) {
+    let .App(f, e) = k.at(v) else { return (v, 0) }
+    let at = k.env_at[e.to_u64()].to_u64() + 1
+    let n = k.env_at[e.to_u64() + 1].to_u64() - at
+    for i in 0..n { k.stack.push(k.cells[at + i]) }
+    (f, n)
+}
+
+@inline
+pub fn Machine.argument(k: Machine, v: u32, i: u64) -> u32 {
+    let .App(_, e) = k.at(v) else { return v }
+    k.cells[k.env_at[e.to_u64()].to_u64() + 1 + i]
+}
+
+// --- Binders ---------------------------------------------------------
+
+// A variable of type `ty` that is not mentioned by any value whose rank is
+// at most `floor`. It ranks just above them and above its type, so what a
+// value mentions, directly or through the types of its variables, never
+// ranks higher than the value. Evaluation and inference add no variables.
+//
+// The variable depends only on its rank and type, so opening the same
+// binder again gives the same variable and finds the earlier work.
+priv fn local_for(mut k: Machine, s: Store, ty: u32, floor: u32) -> u32 fails { Problem } {
+    let rank = std.num.max(floor, k.rank(ty)) + 1
+    let hit = k.named.get(pair(rank, ty))
+    if hit != NONE { return hit }
+    let name = pair(rank, k.key(s, ty)? | BIG)
+    let v = k.named.get(name)
+    if v == NONE {
+        let i = k.locals.len().to_u32()
+        k.locals.push(ty)
+        k.ranks.push(rank)
+        v = k.intern(.Local(i))?
+        k.named.put(name, v)
+    }
+    k.named.put(pair(rank, ty), v)
+    v
+}
+
+@inline
+priv fn higher(k: Machine, a: u32, b: u32) -> u32 { std.num.max(k.rank(a), k.rank(b)) }
+
+// The binder term and environment of a function or function type, and
+// whether its codomain must be inferred.
+priv fn closure(k: Machine, v: u32) -> (u32, u32, bool) {
+    match k.at(v) {
+        .Lam(t, e) | .Pi(t, e) => (t, e, false),
+        .PiOf(t, e) => (t, e, true),
+        _ => (NONE, 0, false),
+    }
+}
+
+@inline
+priv fn is_pi(k: Machine, v: u32) -> bool { k.at(v) is .Pi(_, _) | .PiOf(_, _) }
+
+@inline
+priv fn binder(s: Store, t: u32) -> (u32, u32) {
+    match s.rows[t.to_u64()].node { .Lam(a, b) | .Pi(a, b) => (a, b), _ => (NONE, NONE) }
+}
+
+// What is left of a function type once its binders are in the frame.
+@inline
+priv fn result(mut k: Machine, s: Store, t: u32, f: Frame, of: bool) -> u32 fails { Problem } {
+    if of { k.infer(s, t, f, false)? } else { k.eval(s, t, f)? }
+}
+
+pub fn Machine.domain(mut k: Machine, s: Store, v: u32) -> u32 fails { Problem } {
+    let (t, env, _) = closure(k, v)
+    if t == NONE { fail bad("function type expected") }
+    let (a, _) = binder(s, t)
+    k.eval(s, a, Frame { term: t, env })?
+}
+
+pub fn Machine.codomain(mut k: Machine, s: Store, v: u32, x: u32) -> u32 fails { Problem } {
+    let (t, env, of) = closure(k, v)
+    if t == NONE { fail bad("function type expected") }
+    let (_, b) = binder(s, t)
+    let base = k.stack.len()
+    k.stack.push(x)
+    let r = result(mut k, s, b, Frame { term: t, env, base, n: 1 }, of)?
+    k.stack.truncate(base)
+    r
+}
+
+// The type of a function of type `ty` applied to `n` values at `base`.
+priv fn type_applied(mut k: Machine, s: Store, ty: u32, base: u64, n: u64) -> u32 fails { Problem } {
+    let cur = ty
+    let done: u64 = 0
+    while done < n {
+        cur = k.whnf(s, cur)?
+        if !is_pi(k, cur) { fail bad("function expected") }
+        let (t, env, of) = closure(k, cur)
+        if of {
+            // A result that mentions none of the binders is known already.
+            let m = k.memo[cur.to_u64()]
+            if m.delta != 0 && m.cheap.to_u64() <= n - done { cur = m.delta; done += m.cheap.to_u64(); continue }
+        }
+        let b = t
+        let taken: u64 = 0
+        while done + taken < n {
+            match s.rows[b.to_u64()].node {
+                .Pi(_, c) if !of => { b = c },
+                .Lam(_, c) if of => { b = c },
+                _ => { break },
+            }
+            taken += 1
+        }
+        cur = result(mut k, s, b, Frame { term: t, env, base: base + done, n: taken.to_u32() }, of)?
+        done += taken
+    }
+    cur
+}
+
+// --- Declarations ----------------------------------------------------
+
+pub fn Machine.find(k: Machine, s: Store, name: u32) -> u32 {
+    if name == NONE { return NONE }
+    let d = s.decl_of[name.to_u64()]
+    if d == 0 || d > k.limit { return NONE }
+    if s.decls[(d - 1).to_u64()].safety != .Safe { return NONE }
+    d - 1
+}
+
+pub fn Machine.kind(k: Machine, s: Store, d: u32) -> Kind {
+    if d == NONE { Kind.Axiom } else { s.decls[d.to_u64()].kind }
+}
+
+pub fn Machine.family(k: Machine, s: Store, name: u32) -> u32 {
+    let d = k.find(s, name)
+    if k.kind(s, d) == .Inductive { s.decls[d.to_u64()].extra } else { NONE }
+}
+
+pub fn Machine.constructor(k: Machine, s: Store, v: u32) -> u32 {
+    let .Const(name, _) = k.at(k.head(v)) else { return NONE }
+    let d = k.find(s, name)
+    if k.kind(s, d) == .Constructor { s.decls[d.to_u64()].extra } else { NONE }
+}
+
+pub fn Machine.number(mut k: Machine, s: Store, n: std.bigint.BigInt) -> u32 fails { Problem } {
+    if n.bit_len() < 32 { return k.intern(.Nat(n.to_u64_wrapping().to_u32()))? }
+    // Storing a number costs its size. Counting down from a huge one would
+    // otherwise fill the memory in few steps.
+    k.steps += n.bit_len() / 32
+    if k.steps > k.fence { fail limit("declaration work") }
+    if s.nat_ids.lookup(n) is .Some(id) { return k.intern(.Nat(id))? }
+    if k.nat_ids.lookup(n) is .Some(id) { return k.intern(.Nat(id))? }
+    let id = BIG + (s.nats.len() + k.nats.len()).to_u32()
+    k.nats.push(n.clone())
+    k.nat_ids.insert(n.clone(), id)
+    k.intern(.Nat(id))?
+}
+
+pub fn Machine.big(k: Machine, s: Store, n: u32) -> std.bigint.BigInt {
+    if n < BIG { return std.bigint.BigInt.from_u64(n.to_u64()) }
+    let i = (n - BIG).to_u64()
+    if i < s.nats.len() { s.nats[i].clone() } else { k.nats[i - s.nats.len()].clone() }
+}
+
+priv fn predecessor(mut k: Machine, s: Store, n: u32) -> u32 fails { Problem } {
+    if n < BIG { return k.intern(.Nat(n - 1))? }
+    let x = k.big(s, n).sub(std.bigint.BigInt.one())
+    k.number(s, x)?
+}
+
+// A closed stored term at the given levels.
+priv fn instance_value(mut k: Machine, s: Store, t: u32, params: u32, us: u32) -> u32 fails { Problem } {
+    let env = if (s.rows[t.to_u64()].loose & HAS_LEVELS) == 0 { 0 } else { k.context(params, us)? }
+    k.eval(s, t, Frame { term: t, env })?
+}
+
+// Check one definition, theorem, opaque or axiom.
+pub fn Machine.check_decl(mut k: Machine, s: Store, d: u32) fails { Problem } {
+    if !k.ready || k.vals.len() > SESSION || d < k.limit { k.reset(s) }
+    let decl = s.decls[d.to_u64()]
+    k.limit = d
+    k.steps = 0
+    k.fence = MACHINE_FUEL
+    k.depth = 0
+    k.eager = false
+    let us: Vec<u32> = []
+    // This stops at the most parameters a level can have, so it comes first.
+    for i in 0..s.lists[decl.params.to_u64()].len() { us.push(k.levels.parameter(i.to_u32())?) }
+    distinct(s, decl.params)?
+    let list = k.level_list(move us)
+    let context = k.context(decl.params, list)?
+    let a = Frame { term: decl.ty, env: if s.rows[decl.ty.to_u64()].loose == 0 { 0 } else { context } }
+    let sort = k.infer(s, decl.ty, a, true)?
+    let l = k.sort_of(s, sort)?
+    if decl.kind == .Theorem && l != 0 { fail bad("a theorem must state a proposition") }
+    if decl.kind == .Axiom { return }
+    let b = Frame { term: decl.body, env: if s.rows[decl.body.to_u64()].loose == 0 { 0 } else { context } }
+    let want = k.eval(s, decl.ty, a)?
+    if !k.check(s, decl.body, b, want)? { fail bad("value has the wrong type") }
+}

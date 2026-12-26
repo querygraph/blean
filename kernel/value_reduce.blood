@@ -1,0 +1,378 @@
+namespace blean.kernel
+
+// Reduction on values. Each rule mirrors the one in reduce.blood.
+
+priv fn list_value(mut k: Machine, s: Store, element: u32, items: Vec<u32>) -> u32 fails { Problem } {
+    let us = k.level_list([0])
+    let ty = k.intern(.Const(element, 0))?
+    let nil = k.intern(.Const(s.known.nil, us))?
+    let cons = k.intern(.Const(s.known.cons, us))?
+    let step = k.join_one(cons, ty)?
+    let list = k.join_one(nil, ty)?
+    let i = items.len()
+    while i > 0 {
+        i -= 1
+        let front = k.join_one(step, items[i])?
+        list = k.join_one(front, list)?
+    }
+    list
+}
+
+priv fn string_value(mut k: Machine, s: Store, x: u32) -> u32 fails { Problem } {
+    let of_nat = k.intern(.Const(s.known.char_of_nat, 0))?
+    let items: Vec<u32> = []
+    for c in s.strings[x.to_u64()].chars() {
+        let code = k.intern(.Nat(c))?
+        items.push(k.join_one(of_nat, code)?)
+    }
+    let list = list_value(mut k, s, s.known.char, items)?
+    let f = k.intern(.Const(s.known.of_list, 0))?
+    k.join_one(f, list)?
+}
+
+priv fn byte_view(k: Machine, s: Store, x: u32) -> Vec<u8> {
+    let i = x.to_u64()
+    if i < s.bytes.len() { s.bytes[i].clone() } else { k.bytes[i - s.bytes.len()].clone() }
+}
+
+priv fn project_value(mut k: Machine, s: Store, name: u32, i: u32, c: u32) -> u32 fails { Problem } {
+    let v = c
+    match k.at(c) {
+        .Str(x) => {
+            if s.legacy {
+                let t = string_value(mut k, s, x)?
+                v = k.whnf(s, t)?
+            } else {
+                if name != s.known.string || i != 0 { return NONE }
+                let view: [u8] = s.strings[x.to_u64()]
+                let row = view.to_vec()
+                if s.bytes_ids.lookup(row) is .Some(id) { return k.intern(.Bytes(id))? }
+                if k.bytes_ids.lookup(row) is .Some(id) { return k.intern(.Bytes(id))? }
+                let id = (s.bytes.len() + k.bytes.len()).to_u32()
+                k.bytes.push(row.clone())
+                k.bytes_ids.insert(move row, id)
+                return k.intern(.Bytes(id))?
+            }
+        },
+        .Bytes(x) => {
+            if name != s.known.bytes || i != 0 { return NONE }
+            let of_nat = k.intern(.Const(s.known.uint8_of_nat, 0))?
+            let items: Vec<u32> = []
+            for b in byte_view(k, s, x) {
+                let code = k.intern(.Nat(b.to_u32()))?
+                items.push(k.join_one(of_nat, code)?)
+            }
+            let list = list_value(mut k, s, s.known.uint8, items)?
+            let us = k.level_list([0])
+            let mk = k.intern(.Const(s.known.array_mk, us))?
+            let ty = k.intern(.Const(s.known.uint8, 0))?
+            let f = k.join_one(mk, ty)?
+            return k.join_one(f, list)?
+        },
+        _ => {},
+    }
+    let row = k.constructor(s, v)
+    if row == NONE { return NONE }
+    let con = s.constructors[row.to_u64()]
+    if con.family != name { return NONE }
+    let at = con.np.to_u64() + i.to_u64()
+    if at >= k.arity(v) { return NONE }
+    k.argument(v, at)
+}
+
+priv fn by_type_value(mut k: Machine, s: Store, r: Recursor, major: u32) -> u32 fails { Problem } {
+    let inferred = k.type_of(s, major)?
+    let ty = k.whnf(s, inferred)?
+    let fam = s.inductives[r.major.to_u64()]
+    let .Const(name, us) = k.at(k.head(ty)) else { return major }
+    if name != s.decls[fam.decl.to_u64()].name || fam.ctors.is_empty() { return major }
+    let c = k.intern(.Const(fam.ctors[0], us))?
+    let np = std.num.min(r.np.to_u64(), k.arity(ty))
+    for i in 0..np { c = k.join_one(c, k.argument(ty, i))? }
+    let have = k.type_of(s, c)?
+    if k.equal(s, ty, have)? { c } else { major }
+}
+
+// Structure eta on a major premise: the constructor applied to projections.
+priv fn expand_value(mut k: Machine, s: Store, r: Recursor, major: u32) -> u32 fails { Problem } {
+    let fam = s.inductives[r.major.to_u64()]
+    if !fam.eta || k.constructor(s, major) != NONE { return major }
+    if s.legacy && !r.large { return major }
+    let inferred = k.type_of(s, major)?
+    let ty = k.whnf(s, inferred)?
+    let name = s.decls[fam.decl.to_u64()].name
+    let .Const(head, us) = k.at(k.head(ty)) else { return major }
+    if head != name || k.arity(ty) < fam.np.to_u64() || fam.ctors.is_empty() { return major }
+    let c = k.intern(.Const(fam.ctors[0], us))?
+    for i in 0..fam.np.to_u64() { c = k.join_one(c, k.argument(ty, i))? }
+    for i in 0..fam.fields {
+        let p = k.intern(.Proj(name, i, major))?
+        c = k.join_one(c, p)?
+    }
+    c
+}
+
+// Is the family's result sort written as one that is never Prop?
+priv fn never_prop(s: Store, row: u32) -> bool {
+    let t = s.decls[s.inductives[row.to_u64()].decl.to_u64()].ty
+    while s.rows[t.to_u64()].node is .Pi(_, b) { t = b }
+    let .Sort(l) = s.rows[t.to_u64()].node else { return false }
+    s.levels[l.to_u64()] is .Succ(_)
+}
+
+// A quotient or recursor step on arguments at `base`, or NONE.
+priv fn eliminate_value(mut k: Machine, s: Store, h: u32, base: u64, n: u64) -> u32 fails { Problem } {
+    let .Const(name, us) = k.at(h) else { return NONE }
+    let d = k.find(s, name)
+    let kind = k.kind(s, d)
+    if kind == .QuotLift || kind == .QuotInd {
+        let at: u64 = if kind == .QuotLift { 5 } else { 4 }
+        if n <= at { return NONE }
+        let mk = k.whnf(s, k.stack[base + at])?
+        let .Const(made, _) = k.at(k.head(mk)) else { return NONE }
+        if k.kind(s, k.find(s, made)) != .QuotMk || k.arity(mk) != 3 { return NONE }
+        let mark = k.stack.len()
+        k.stack.push(k.argument(mk, 2))
+        for i in at + 1..n { k.stack.push(k.stack[base + i]) }
+        let r = k.apply(s, k.stack[base + 3], mark, n - at)?
+        k.stack.truncate(mark)
+        return r
+    }
+    if kind != .Recursor { return NONE }
+    let decl = s.decls[d.to_u64()]
+    let r = s.recursors.get_view(decl.extra.to_u64()) ?? { return NONE }
+    if r.rules.is_empty() || r.major == NONE { return NONE }
+    let shared = (r.np + r.motives + r.minors).to_u64()
+    let at = shared + r.ni.to_u64()
+    if n <= at { return NONE }
+    let major = k.force(s, k.stack[base + at])?
+    if k.constructor(s, major) == NONE {
+        if r.k { major = by_type_value(mut k, s, r, major)? }
+        // A proof is not reduced. It may still expand below.
+        let proof = false
+        if !never_prop(s, r.major) { let ty = k.type_of(s, major)?; proof = k.is_prop(s, ty)? }
+        if !proof { major = k.whnf(s, major)? }
+        match k.at(major) {
+            .Nat(x) => {
+                if x == 0 { major = k.intern(.Const(s.known.zero, 0))? }
+                else {
+                    let p = predecessor(mut k, s, x)?
+                    let succ = k.intern(.Const(s.known.succ, 0))?
+                    major = k.join_one(succ, p)?
+                }
+            },
+            .Str(x) if s.legacy => {
+                let t = string_value(mut k, s, x)?
+                major = k.whnf(s, t)?
+            },
+            _ => { major = expand_value(mut k, s, r, major)? },
+        }
+    }
+    let .Const(ctor, _) = k.at(k.head(major)) else { return NONE }
+    for rule in r.rules {
+        if rule.ctor != ctor { continue }
+        let have = k.arity(major)
+        let nf = rule.nf.to_u64()
+        if nf > have || k.lists[us.to_u64()].len() != s.lists[decl.params.to_u64()].len() { return NONE }
+        let mark = k.stack.len()
+        for i in 0..shared { k.stack.push(k.stack[base + i]) }
+        for _ in 0..nf { k.stack.push(0) }
+        for i in 0..nf { k.stack[mark + shared + i] = k.argument(major, have - nf + i) }
+        for i in at + 1..n { k.stack.push(k.stack[base + i]) }
+        let f = instance_value(mut k, s, rule.rhs, decl.params, us)?
+        let out = k.apply(s, f, mark, k.stack.len() - mark)?
+        k.stack.truncate(mark)
+        return out
+    }
+    NONE
+}
+
+// One projection or recursor step at the head, or NONE.
+priv fn head_step(mut k: Machine, s: Store, v: u32, cheap: bool) -> u32 fails { Problem } {
+    let h = k.head(v)
+    match k.at(h) {
+        .Const(name, _) => {
+            let d = k.find(s, name)
+            if !(k.kind(s, d) is .Recursor | .QuotLift | .QuotInd) { return NONE }
+            let base = k.stack.len()
+            let (_, n) = k.unpack(v)
+            let r = eliminate_value(mut k, s, h, base, n)?
+            k.stack.truncate(base)
+            r
+        },
+        .Proj(name, i, x) => {
+            let w = if cheap { k.core(s, x, true)? } else { k.whnf(s, x)? }
+            let field = project_value(mut k, s, name, i, w)?
+            if field == NONE || h == v { return field }
+            let base = k.stack.len()
+            let (_, n) = k.unpack(v)
+            let r = k.apply(s, field, base, n)?
+            k.stack.truncate(base)
+            r
+        },
+        _ => NONE,
+    }
+}
+
+// Head normal form without unfolding at the head. In cheap mode a
+// projected structure is not unfolded either.
+pub fn Machine.core(mut k: Machine, s: Store, v: u32, cheap: bool) -> u32 fails { Problem } {
+    let first = k.force(s, v)?
+    if !(k.at(first) is .App(_, _) | .Proj(_, _, _)) { return first }
+    let m = k.memo[first.to_u64()]
+    if m.core != 0 { return m.core }
+    if cheap && m.cheap != 0 { return m.cheap }
+    deeper(mut k)?
+    let cur = first
+    loop {
+        let next = head_step(mut k, s, cur, cheap)?
+        if next == NONE { break }
+        cur = k.force(s, next)?
+        tick(mut k)?
+        if !(k.at(cur) is .App(_, _) | .Proj(_, _, _)) { break }
+        let seen = k.memo[cur.to_u64()]
+        if seen.core != 0 { cur = seen.core; break }
+        if cheap && seen.cheap != 0 { cur = seen.cheap; break }
+    }
+    k.depth -= 1
+    if cheap {
+        k.memo[first.to_u64()].cheap = cur
+        k.memo[cur.to_u64()].cheap = cur
+    } else {
+        k.memo[first.to_u64()].core = cur
+        k.memo[cur.to_u64()].core = cur
+    }
+    cur
+}
+
+// The row of the definition or theorem that unfolds at the head, or NONE.
+pub fn Machine.unfolds(k: Machine, s: Store, v: u32) -> u32 {
+    let .Const(name, us) = k.at(k.head(v)) else { return NONE }
+    let d = k.find(s, name)
+    if !(k.kind(s, d) is .Def | .Theorem) { return NONE }
+    if s.lists[s.decls[d.to_u64()].params.to_u64()].len() != k.lists[us.to_u64()].len() { return NONE }
+    d
+}
+
+pub fn Machine.unfold(mut k: Machine, s: Store, v: u32, d: u32) -> u32 fails { Problem } {
+    let hit = k.memo[v.to_u64()].delta
+    if hit != 0 { return hit }
+    tick(mut k)?
+    let h = k.head(v)
+    let .Const(_, us) = k.at(h) else { return v }
+    let value = k.memo[h.to_u64()].delta
+    if value == 0 {
+        let decl = s.decls[d.to_u64()]
+        value = instance_value(mut k, s, decl.body, decl.params, us)?
+        k.memo[h.to_u64()].delta = value
+    }
+    if h == v { return value }
+    let base = k.stack.len()
+    let (_, n) = k.unpack(v)
+    let r = by_cases(mut k, s, d, value, base, n)?
+    if r == NONE { k.stack.truncate(base + n); r = k.apply(s, value, base, n)? }
+    k.stack.truncate(base)
+    k.memo[v.to_u64()].delta = r
+    r
+}
+
+pub fn Machine.whnf(mut k: Machine, s: Store, v: u32) -> u32 fails { Problem } {
+    let first = k.force(s, v)?
+    if !(k.at(first) is .App(_, _) | .Proj(_, _, _) | .Const(_, _)) { return first }
+    let hit = k.memo[first.to_u64()].full
+    if hit != 0 { return hit }
+    deeper(mut k)?
+    let cur = first
+    loop {
+        cur = k.core(s, cur, false)?
+        let known = k.memo[cur.to_u64()].full
+        if known != 0 { cur = known; break }
+        let r = k.native_step(s, cur)?
+        if r != NONE { cur = r; break }
+        let d = k.unfolds(s, cur)
+        if d == NONE { break }
+        let next = k.unfold(s, cur, d)?
+        cur = k.force(s, next)?
+        tick(mut k)?
+    }
+    k.depth -= 1
+    k.memo[first.to_u64()].full = cur
+    k.memo[cur.to_u64()].full = cur
+    cur
+}
+
+priv fn literal_value(mut k: Machine, s: Store, v: u32) -> u32 fails { Problem } {
+    let w = k.whnf(s, v)?
+    match k.at(w) {
+        .Nat(n) => n,
+        .Const(name, _) if name == s.known.zero => 0,
+        _ => NONE,
+    }
+}
+
+// A native operation on literals, or NONE. See natural.blood.
+pub fn Machine.native_step(mut k: Machine, s: Store, v: u32) -> u32 fails { Problem } {
+    if !(k.at(v) is .App(_, _)) { return NONE }
+    if s.known.nat == NONE || (k.memo[v.to_u64()].flags & PLAIN) != 0 { return NONE }
+    let r = native_value(mut k, s, v)?
+    if r == NONE { k.memo[v.to_u64()].flags = k.memo[v.to_u64()].flags | PLAIN }
+    r
+}
+
+priv fn native_value(mut k: Machine, s: Store, v: u32) -> u32 fails { Problem } {
+    let .Const(name, us) = k.at(k.head(v)) else { return NONE }
+    let n = k.arity(v)
+    if us != 0 || n > 2 { return NONE }
+    let y = k.argument(v, n - 1)
+    if n == 1 {
+        if name == s.known.succ {
+            let m = literal_value(mut k, s, y)?
+            if m == NONE { return NONE }
+            if m < BIG - 1 { return k.intern(.Nat(m + 1))? }
+            let next = k.big(s, m).add(std.bigint.BigInt.one())
+            return k.number(s, next)?
+        }
+        if name == s.known.size && (s.native & BYTES_SIZE) != 0 {
+            let w = k.whnf(s, y)?
+            let .Bytes(b) = k.at(w) else { return NONE }
+            return k.intern(.Nat(byte_view(k, s, b).len().to_u32()))?
+        }
+        return NONE
+    }
+    if s.native == 0 { return NONE }
+    let x = k.argument(v, 0)
+    if name == s.known.get && (s.native & BYTES_GET) != 0 {
+        let w = k.whnf(s, x)?
+        let .Bytes(b) = k.at(w) else { return NONE }
+        let i = literal_value(mut k, s, y)?
+        if i == NONE { return NONE }
+        let row = byte_view(k, s, b)
+        return k.intern(.Nat(if i.to_u64() < row.len() { row[i.to_u64()].to_u32() } else { 0 }))?
+    }
+    if s.names[name.to_u64()].parent != s.known.nat { return NONE }
+    let op = for i in 0..k.ops.len() { if k.ops[i] == name { break i.to_u32() } } else { NONE }
+    let one: u32 = 1
+    if op == NONE || (s.native & (one << op)) == 0 { return NONE }
+    let a = literal_value(mut k, s, x)?
+    if a == NONE { return NONE }
+    let b = literal_value(mut k, s, y)?
+    if b == NONE { return NONE }
+    tick(mut k)?
+    if op == 4 || op == 5 {
+        let holds = if op == 4 { a == b } else if a < BIG && b < BIG { a <= b } else { k.big(s, a) <= k.big(s, b) }
+        return k.intern(.Const(if holds { s.known.yes } else { s.known.no }, 0))?
+    }
+    if a < BIG && b < BIG {
+        let r = small_operation(op, a.to_u64(), b.to_u64())
+        if r is .Some(n) {
+            if n < BIG.to_u64() { return k.intern(.Nat(n.to_u32()))? }
+            return k.number(s, std.bigint.BigInt.from_u64(n))?
+        }
+    }
+    let (p, q) = (k.big(s, a), k.big(s, b))
+    k.steps += effort(op, p, q)
+    tick(mut k)?
+    let r = compute(op, p, q)?
+    if r.bit_len() > MAX_BITS { fail limit("literal size") }
+    k.number(s, r)?
+}

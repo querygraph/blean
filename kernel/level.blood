@@ -1,0 +1,157 @@
+namespace blean.kernel
+
+// Universe levels in canonical form. A level is a maximum of guarded
+// atoms. An atom is a constant or a parameter plus an offset, and counts
+// only when every parameter in its guard is positive. No atom covers
+// another, atoms are sorted, and forms are interned, so two levels are
+// equal for every assignment exactly when their ids are equal.
+//
+// Why the antichain is canonical: to separate an atom from the rest, set
+// the parameters in its guard to 1 (its own parameter to a large number)
+// and all others to 0. Only an atom that covers it can reach its value.
+priv const SYMBOLIC: u32 = 1073741824
+
+@derive(Copy, Eq, Hash)
+pub struct Atom {
+    lo: u64 = 0,
+    hi: u64 = 0,
+    param: u32 = 0,
+    offset: u32 = 0,
+}
+
+pub struct Levels {
+    forms: Vec<Vec<Atom>> = [],
+    ids: Map<Vec<Atom>, u32> = Map.new(),
+}
+
+priv fn guarded(a: Atom, by: Atom) -> bool {
+    (a.lo & by.lo) == by.lo && (a.hi & by.hi) == by.hi
+}
+
+priv fn covers(a: Atom, b: Atom) -> bool {
+    if !guarded(b, a) { return false }
+    // A parameter is at least 1 under its own guard.
+    if b.param == 0 && a.param != 0 { return a.offset + 1 >= b.offset }
+    a.param == b.param && a.offset >= b.offset
+}
+
+priv fn add_atom(mut parts: Vec<Atom>, x: Atom) fails { Problem } {
+    if x.param == 0 && x.offset == 0 { return }
+    for p in parts { if covers(p, x) { return } }
+    parts.retain { p => !covers(x, p) }
+    if parts.len() >= 4096 { fail limit("universe width") }
+    parts.push(x)
+}
+
+priv fn atom_order(a: Atom, b: Atom) -> Ordering {
+    if a.param != b.param { return a.param.cmp(b.param) }
+    if a.offset != b.offset { return a.offset.cmp(b.offset) }
+    if a.lo != b.lo { return a.lo.cmp(b.lo) }
+    a.hi.cmp(b.hi)
+}
+
+pub fn Levels.intern(mut l: Levels, move parts: Vec<Atom>) -> u32 fails { Problem } {
+    if parts.is_empty() { return 0 }
+    if parts.len() == 1 {
+        let a = parts[0]
+        if a.param == 0 && a.lo == 0 && a.hi == 0 { return a.offset }
+    }
+    parts.sort_by { a, b => atom_order(a, b) }
+    if l.ids.lookup(parts) is .Some(id) { return id }
+    if l.forms.len() >= 268435456 { fail limit("symbolic universes") }
+    let id = SYMBOLIC + l.forms.len().to_u32()
+    l.forms.push(parts.clone())
+    l.ids.insert(move parts, id)
+    id
+}
+
+pub fn Levels.parameter(mut l: Levels, index: u32) -> u32 fails { Problem } {
+    if index >= 128 { fail limit("universe parameter") }
+    let bit: u64 = 1
+    let a = if index < 64 { Atom { lo: bit << index.to_u64(), param: index + 1 } }
+            else { Atom { hi: bit << (index - 64).to_u64(), param: index + 1 } }
+    l.intern([a])?
+}
+
+priv fn Levels.atoms(l: Levels, id: u32) -> Vec<Atom> {
+    if id == 0 { return [] }
+    if id < SYMBOLIC { return [Atom { offset: id }] }
+    l.forms[(id - SYMBOLIC).to_u64()].clone()
+}
+
+pub fn Levels.succ(mut l: Levels, id: u32) -> u32 fails { Problem } {
+    if id < SYMBOLIC {
+        if id + 1 >= SYMBOLIC { fail limit("universe successor") }
+        return id + 1
+    }
+    let parts = l.atoms(id)
+    for x in mut parts {
+        if x.offset + 1 >= SYMBOLIC { fail limit("universe successor") }
+        x.offset += 1
+    }
+    // If every atom vanishes the successor is still 1.
+    add_atom(mut parts, Atom { offset: 1 })?
+    l.intern(move parts)?
+}
+
+pub fn Levels.max(mut l: Levels, a: u32, b: u32) -> u32 fails { Problem } {
+    if a == 0 || a == b { return b }
+    if b == 0 { return a }
+    if a < SYMBOLIC && b < SYMBOLIC { return if a < b { b } else { a } }
+    let parts = l.atoms(b)
+    for x in l.atoms(a) { add_atom(mut parts, x)? }
+    l.intern(move parts)?
+}
+
+pub fn Levels.imax(mut l: Levels, a: u32, b: u32) -> u32 fails { Problem } {
+    if a == 0 || a == b || b == 0 { return b }
+    if b < SYMBOLIC { return l.max(a, b)? }
+    let left = l.atoms(a)
+    let right = l.atoms(b)
+    if left.len() * right.len() > 65536 { fail limit("universe product") }
+    let parts = right.clone()
+    // The left side counts where some atom of the right side is positive.
+    for x in left {
+        for y in right {
+            add_atom(mut parts, Atom { lo: x.lo | y.lo, hi: x.hi | y.hi, ..x })?
+        }
+    }
+    l.intern(move parts)?
+}
+
+pub fn Levels.leq(mut l: Levels, a: u32, b: u32) -> bool fails { Problem } {
+    a == b || l.max(a, b)? == b
+}
+
+// Positive for every assignment of the parameters.
+pub fn Levels.positive(l: Levels, id: u32) -> bool {
+    if id < SYMBOLIC { return id > 0 }
+    l.forms[(id - SYMBOLIC).to_u64()].any { x => x.lo == 0 && x.hi == 0 }
+}
+
+test "imax is 0 at 0 and distributes over the right maximum" {
+    let l = Levels {}
+    let a = l.parameter(0)?
+    let b = l.parameter(120)?
+    let c = l.parameter(63)?
+    assert l.imax(a, 0)? == 0
+    assert l.imax(a, b)? != l.imax(b, a)?
+    let ab = l.imax(a, b)?
+    let ac = l.imax(a, c)?
+    let bc = l.max(b, c)?
+    assert l.imax(a, bc)? == l.max(ab, ac)?
+    assert l.imax(a, bc)? == l.max(ac, ab)?
+    let next = l.succ(b)?
+    assert l.imax(a, next)? == l.max(a, next)?
+    assert l.positive(next) && !l.positive(b) && !l.positive(ab)
+}
+
+test "a successor under imax agrees with a case split" {
+    let l = Levels {}
+    let u = l.parameter(0)?
+    let s = l.succ(u)?
+    let drop = l.imax(s, u)?
+    assert drop != s
+    assert l.max(drop, 1)? == s
+    assert l.leq(u, s)? && !l.leq(s, u)?
+}

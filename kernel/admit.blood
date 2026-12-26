@@ -1,0 +1,454 @@
+namespace blean.kernel
+
+// Native arithmetic is a shortcut for the file's own definitions, so it
+// is used only for definitions shown to compute the same function. Those
+// by plain recursion must satisfy their equations on variables, using
+// only helpers admitted before them. The rest, which recurse on fuel or
+// well-foundedness, and the string types must have a known digest.
+
+pub struct Prints {
+    decls: Map<u32, [u8; 32]> = Map.new(),
+    names: Map<u32, [u8; 32]> = Map.new(),
+    // Terms and levels visited. Shared levels are written out in full.
+    work: u64 = 0,
+}
+
+priv const PRINT_WORK: u64 = 20000000
+
+priv struct Scope {
+    params: u32,
+    // The block being digested, whose members refer to it by name.
+    from: u32,
+    to: u32,
+    terms: Map<u32, [u8; 32]> = Map.new(),
+}
+
+priv fn put_u32(mut h: std.crypto.Sha256, x: u32) {
+    h.update([(x & 255).to_u8(), ((x >> 8) & 255).to_u8(), ((x >> 16) & 255).to_u8(), (x >> 24).to_u8()])
+}
+
+priv fn put_text(mut h: std.crypto.Sha256, t: str) {
+    let b: [u8] = t
+    put_u32(mut h, b.len().to_u32())
+    h.update(b)
+}
+
+priv fn name_print(mut p: Prints, s: Store, name: u32) -> [u8; 32] {
+    if name == 0 { return std.crypto.sha256([0u8]) }
+    if p.names.lookup(name) is .Some(hit) { return hit }
+    let c = s.names[name.to_u64()]
+    let parent = name_print(mut p, s, c.parent)
+    let h = std.crypto.Sha256.new()
+    h.update(parent)
+    match c.number {
+        .Some(n) => { put_u32(mut h, 1); put_text(mut h, "$n") },
+        .None => { put_u32(mut h, 2); put_text(mut h, c.text) },
+    }
+    let r = h.finish()
+    p.names.insert(name, r)
+    r
+}
+
+priv fn put_level(mut p: Prints, mut h: std.crypto.Sha256, s: Store, g: Scope, l: u32) fails { Problem } {
+    p.work += 1
+    if p.work > PRINT_WORK { fail limit("digest work") }
+    match s.levels[l.to_u64()] {
+        .Zero => put_u32(mut h, 0),
+        .Param(name) => {
+            let at = for i in 0..s.lists[g.params.to_u64()].len() {
+                if s.lists[g.params.to_u64()][i] == name { break i }
+            } else { fail bad("undeclared universe parameter") }
+            put_u32(mut h, 1)
+            put_u32(mut h, at.to_u32())
+        },
+        .Succ(a) => { put_u32(mut h, 2); put_level(mut p, mut h, s, g, a)? },
+        .Max(a, b) => { put_u32(mut h, 3); put_level(mut p, mut h, s, g, a)?; put_level(mut p, mut h, s, g, b)? },
+        .Imax(a, b) => { put_u32(mut h, 4); put_level(mut p, mut h, s, g, a)?; put_level(mut p, mut h, s, g, b)? },
+    }
+}
+
+priv fn term_print(mut p: Prints, mut g: Scope, s: Store, t: u32) -> [u8; 32] fails { Problem } {
+    if g.terms.lookup(t) is .Some(hit) { return hit }
+    p.work += 1
+    if p.work > PRINT_WORK { fail limit("digest work") }
+    let h = std.crypto.Sha256.new()
+    match s.rows[t.to_u64()].node {
+        .Var(i) => { put_u32(mut h, 1); put_u32(mut h, i) },
+        .App(a, b) => {
+            put_u32(mut h, 2)
+            h.update(term_print(mut p, mut g, s, a)?)
+            h.update(term_print(mut p, mut g, s, b)?)
+        },
+        .Lam(a, b) => {
+            put_u32(mut h, 3)
+            h.update(term_print(mut p, mut g, s, a)?)
+            h.update(term_print(mut p, mut g, s, b)?)
+        },
+        .Pi(a, b) => {
+            put_u32(mut h, 4)
+            h.update(term_print(mut p, mut g, s, a)?)
+            h.update(term_print(mut p, mut g, s, b)?)
+        },
+        .Const(name, us) => {
+            put_u32(mut h, 5)
+            h.update(reference(mut p, g, s, name)?)
+            put_u32(mut h, s.lists[us.to_u64()].len().to_u32())
+            for l in s.lists[us.to_u64()] { put_level(mut p, mut h, s, g, l)? }
+        },
+        .Sort(l) => { put_u32(mut h, 6); put_level(mut p, mut h, s, g, l)? },
+        .Let(a, b, c) => {
+            put_u32(mut h, 7)
+            h.update(term_print(mut p, mut g, s, a)?)
+            h.update(term_print(mut p, mut g, s, b)?)
+            h.update(term_print(mut p, mut g, s, c)?)
+        },
+        .Proj(name, i, e) => {
+            put_u32(mut h, 8)
+            h.update(reference(mut p, g, s, name)?)
+            put_u32(mut h, i)
+            h.update(term_print(mut p, mut g, s, e)?)
+        },
+        .Nat(n) => {
+            put_u32(mut h, 9)
+            put_text(mut h, if n < BIG { "$n" } else { s.nats[(n - BIG).to_u64()].to_str() })
+        },
+        .Str(i) => { put_u32(mut h, 10); put_text(mut h, s.strings[i.to_u64()]) },
+        .Bytes(i) => {
+            put_u32(mut h, 11)
+            put_u32(mut h, s.bytes[i.to_u64()].len().to_u32())
+            h.update(s.bytes[i.to_u64()])
+        },
+        .Local(_) => { fail bad("variable in a stored term") },
+    }
+    let r = h.finish()
+    g.terms.insert(t, r)
+    r
+}
+
+priv fn reference(mut p: Prints, g: Scope, s: Store, name: u32) -> [u8; 32] fails { Problem } {
+    let d = s.decl_of[name.to_u64()]
+    if d == 0 { fail bad("unknown constant") }
+    if d - 1 >= g.from && d - 1 < g.to { return name_print(mut p, s, name) }
+    if d - 1 >= g.from { fail bad("forward reference") }
+    p.print(s, d - 1)?
+}
+
+// A digest of a declaration and all it depends on. A theorem counts by
+// its statement: any two proofs are equal, so no provable value changes.
+pub fn Prints.print(mut p: Prints, s: Store, d: u32) -> [u8; 32] fails { Problem } {
+    if p.decls.lookup(d) is .Some(hit) { return hit }
+    let decl = s.decls[d.to_u64()]
+    if decl.safety != .Safe { fail bad("unsafe dependency") }
+    let row: u32 = match decl.kind {
+        .Inductive => s.inductives[decl.extra.to_u64()].block,
+        .Constructor => s.inductives[s.constructors[decl.extra.to_u64()].induct.to_u64()].block,
+        .Recursor => {
+            let n = s.recursors[decl.extra.to_u64()].all[0]
+            s.inductives[s.decls[(s.decl_of[n.to_u64()] - 1).to_u64()].extra.to_u64()].block
+        },
+        _ => NONE,
+    }
+    let h = std.crypto.Sha256.new()
+    let (from, to) = if row == NONE { (d, d) } else {
+        let b = s.blocks[row.to_u64()]
+        let from = s.inductives[b.types[0].to_u64()].decl
+        (from, from + (b.types.len() + b.ctors.len() + b.recs.len()).to_u32())
+    }
+    for i in from..std.num.max(to, d + 1) {
+        let x = s.decls[i.to_u64()]
+        let g = Scope { params: x.params, from, to }
+        put_u32(mut h, kind_tag(x.kind))
+        h.update(name_print(mut p, s, x.name))
+        put_u32(mut h, s.lists[x.params.to_u64()].len().to_u32())
+        h.update(term_print(mut p, mut g, s, x.ty)?)
+        match x.kind {
+            .Def | .Opaque => h.update(term_print(mut p, mut g, s, x.body)?),
+            .Inductive => {
+                let v = s.inductives[x.extra.to_u64()]
+                for n in [v.np, v.ni, bit(v.k), bit(v.projections), bit(v.eta), bit(v.large), bit(v.impredicative)] {
+                    put_u32(mut h, n)
+                }
+                for c in v.ctors { h.update(name_print(mut p, s, c)) }
+            },
+            .Constructor => {
+                let v = s.constructors[x.extra.to_u64()]
+                put_u32(mut h, v.np)
+                put_u32(mut h, v.nf)
+                put_u32(mut h, v.index)
+            },
+            .Recursor => {
+                let v = s.recursors[x.extra.to_u64()]
+                for r in v.rules {
+                    h.update(name_print(mut p, s, r.ctor))
+                    put_u32(mut h, r.nf)
+                    h.update(term_print(mut p, mut g, s, r.rhs)?)
+                }
+            },
+            _ => {},
+        }
+    }
+    let r = h.finish()
+    if row == NONE { p.decls.insert(d, r) }
+    else {
+        for i in from..to {
+            let g = std.crypto.Sha256.new()
+            g.update(r)
+            put_u32(mut g, i - from)
+            p.decls.insert(i, g.finish())
+        }
+        return p.decls.lookup(d) ?? r
+    }
+    r
+}
+
+priv fn bit(b: bool) -> u32 { if b { 1 } else { 0 } }
+
+priv fn kind_tag(k: Kind) -> u32 {
+    match k {
+        .Axiom => 1, .Def => 2, .Theorem => 3, .Opaque => 4, .Inductive => 5, .Constructor => 6,
+        .Recursor => 7, .Quot => 8, .QuotMk => 9, .QuotLift => 10, .QuotInd => 11,
+    }
+}
+
+pub fn hex_print(d: [u8; 32]) -> str {
+    let out = ""
+    for i in 0..32 {
+        for n in [d[i] >> 4, d[i] & 15] { out.push_byte(if n < 10 { 48 + n } else { 87 + n }) }
+    }
+    out
+}
+
+priv struct Equations { k: Checker, x: u32, y: u32, zero: u32, succ: u32, op: u32 }
+
+priv fn call(mut e: Equations, s: Store, f: u32, a: u32, b: u32) -> u32 fails { Problem } {
+    let g = e.k.app(s, f, a)?
+    e.k.app(s, g, b)?
+}
+
+priv fn holds(mut e: Equations, s: Store, a: u32, b: u32, want: u32) -> bool fails { Problem } {
+    let have = call(mut e, s, e.op, a, b)?
+    e.k.equal(s, have, want)?
+}
+
+priv fn method(mut k: Checker, s: Store, text: str) -> u32 fails { Problem } {
+    let name = s.child(s.known.nat, text)
+    if name == NONE || k.find(s, name) == NONE { fail bad("missing helper") }
+    k.node(s, .Const(name, 0))?
+}
+
+priv fn has_native(s: Store, i: u32) -> bool { ((s.native >> i) & 1) == 1 }
+
+// Does the file's operation satisfy the equations that define it?
+priv fn satisfied(s: Store, op: u32, d: u32) -> bool fails { Problem } {
+    let k = Checker {}
+    k.begin(s, 0, d + 1)
+    k.fuel = 10000000
+    let one: u32 = 1
+    k.native = ~(one << op)
+    if op == 2 && !has_native(s, 0) || op == 3 && !has_native(s, 2) || op == 13 && !has_native(s, 6) { return false }
+    let nat = k.node(s, .Const(s.known.nat, 0))?
+    let zero = k.node(s, .Const(s.known.zero, 0))?
+    let succ = k.node(s, .Const(s.known.succ, 0))?
+    let predicate = op == 4 || op == 5
+    if predicate && s.known.yes == NONE { return false }
+    let result = if predicate { k.node(s, .Const(s.names_of_bool(), 0))? } else { nat }
+    let inner = k.node(s, .Pi(nat, result))?
+    let ty = k.node(s, .Pi(nat, inner))?
+    if s.decls[d.to_u64()].params != 0 || !k.equal(s, s.decls[d.to_u64()].ty, ty)? { return false }
+    let x = k.local(s, nat)?
+    let y = k.local(s, nat)?
+    let f = k.node(s, .Const(s.decls[d.to_u64()].name, 0))?
+    let e = Equations { k: move k, x, y, zero, succ, op: f }
+    let sx = e.k.app(s, succ, x)?
+    let sy = e.k.app(s, succ, y)?
+    let step = call(mut e, s, f, x, y)?
+    match op {
+        0 => {
+            let up = e.k.app(s, succ, step)?
+            holds(mut e, s, x, zero, x)? && holds(mut e, s, x, sy, up)?
+        },
+        1 => {
+            // Predecessor itself is stated on constructors.
+            let pred = method(mut e.k, s, "pred")?
+            let p0 = e.k.app(s, pred, zero)?
+            let ps = e.k.app(s, pred, sx)?
+            let down = e.k.app(s, pred, step)?
+            e.k.equal(s, p0, zero)? && e.k.equal(s, ps, x)? &&
+                holds(mut e, s, x, zero, x)? && holds(mut e, s, x, sy, down)?
+        },
+        2 => {
+            let add = method(mut e.k, s, "add")?
+            let up = call(mut e, s, add, step, x)?
+            holds(mut e, s, x, zero, zero)? && holds(mut e, s, x, sy, up)?
+        },
+        3 => {
+            let mul = method(mut e.k, s, "mul")?
+            let up = call(mut e, s, mul, step, x)?
+            let unit = e.k.app(s, succ, zero)?
+            holds(mut e, s, x, zero, unit)? && holds(mut e, s, x, sy, up)?
+        },
+        4 | 5 => {
+            let yes = e.k.node(s, .Const(s.known.yes, 0))?
+            let no = e.k.node(s, .Const(s.known.no, 0))?
+            holds(mut e, s, zero, zero, yes)? && holds(mut e, s, zero, sy, if op == 4 { no } else { yes })? &&
+                holds(mut e, s, sx, zero, no)? && holds(mut e, s, sx, sy, step)?
+        },
+        12 => {
+            let mul = method(mut e.k, s, "mul")?
+            let two = e.k.node(s, .Nat(2))?
+            let twice = call(mut e, s, mul, two, x)?
+            let up = call(mut e, s, f, twice, y)?
+            has_native(s, 2) && holds(mut e, s, x, zero, x)? && holds(mut e, s, x, sy, up)?
+        },
+        13 => {
+            let div = method(mut e.k, s, "div")?
+            let two = e.k.node(s, .Nat(2))?
+            let up = call(mut e, s, div, step, two)?
+            holds(mut e, s, x, zero, x)? && holds(mut e, s, x, sy, up)?
+        },
+        _ => false,
+    }
+}
+
+pub fn Store.names_of_bool(s: Store) -> u32 { s.names[s.known.yes.to_u64()].parent }
+
+priv fn decl_named(s: Store, name: u32, kind: Kind) -> u32 {
+    if name == NONE { return NONE }
+    let d = s.decl_of[name.to_u64()]
+    if d == 0 { return NONE }
+    let x = s.decls[(d - 1).to_u64()]
+    if x.kind != kind || x.safety != .Safe { return NONE }
+    d - 1
+}
+
+priv fn pinned(mut p: Prints, s: Store, d: u32, what: str) -> bool {
+    if d == NONE { return false }
+    let digest = try { p.print(s, d)? } catch { Problem { .. } => { return false } }
+    let text = hex_print(digest)
+    for pin in PINS { let (name, want) = pin; if name == what && want == text { return true } }
+    false
+}
+
+// Why a literal has no type: the file lacks the type, or has one of that name
+// that is not known to be Lean's. The second says nothing about the proof,
+// unless the type is no structure with a field. That cannot hold different
+// texts, so it is not the type of any Lean version.
+pub fn no_literal_type(s: Store, what: str, name: str) -> Problem {
+    let d = decl_named(s, s.child(0, name), .Inductive)
+    if d != NONE && s.no_meaning(name) {
+        let t = s.inductives.get_view(s.decls[d.to_u64()].extra.to_u64()) ?? { return bad("$what without $name") }
+        if t.ctors.len() != 1 || t.fields == 0 { return bad("$what, but $name holds no data") }
+        return Problem { message: "$what, but $name is not one of a known Lean version", declined: true }
+    }
+    bad("$what without $name")
+}
+
+priv fn Store.no_meaning(s: Store, name: str) -> bool {
+    if name == "String" { s.known.string == NONE } else { s.known.bytes == NONE }
+}
+
+// Runs before any worker starts. The result does not change afterwards.
+pub fn admit(mut s: Store) {
+    let p = Prints {}
+    if s.known.nat != NONE {
+        for op in [0u32, 1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12, 13] {
+            let d = decl_named(s, s.child(s.known.nat, OPERATIONS[op.to_u64()]), .Def)
+            if d == NONE { continue }
+            let fuelled = op >= 6 && op <= 11
+            let ok = if fuelled { pinned(mut p, s, d, OPERATIONS[op.to_u64()]) }
+                     else { try { satisfied(s, op, d)? } catch { Problem { .. } => false } }
+            let one: u32 = 1
+            if ok { s.native = s.native | (one << op) }
+        }
+    }
+    let bytes = s.child(0, "ByteArray")
+    if pinned(mut p, s, decl_named(s, bytes, .Inductive), "ByteArray") &&
+        pinned(mut p, s, decl_named(s, s.path("UInt8", "ofNat"), .Def), "UInt8.ofNat") {
+        s.known.bytes = bytes
+        s.known.uint8 = s.child(0, "UInt8")
+        s.known.uint8_of_nat = s.path("UInt8", "ofNat")
+        s.known.array_mk = s.path("Array", "mk")
+        s.known.nil = s.path("List", "nil")
+        s.known.cons = s.path("List", "cons")
+        if pinned(mut p, s, decl_named(s, s.child(bytes, "size"), .Def), "ByteArray.size") {
+            s.known.size = s.child(bytes, "size")
+            s.native = s.native | BYTES_SIZE
+        }
+        if pinned(mut p, s, decl_named(s, s.child(bytes, "getAsNat!"), .Def), "ByteArray.getAsNat!") {
+            s.known.get = s.child(bytes, "getAsNat!")
+            s.native = s.native | BYTES_GET
+        }
+    }
+    let string = s.child(0, "String")
+    if pinned(mut p, s, decl_named(s, string, .Inductive), "String") {
+        s.known.string = string
+        s.known.of_list = s.child(string, "ofList")
+        s.known.char = s.child(0, "Char")
+        s.known.char_of_nat = s.path("Char", "ofNat")
+        s.known.nil = s.path("List", "nil")
+        s.known.cons = s.path("List", "cons")
+    }
+}
+
+// The digests this file has, for adding a Lean version to PINS.
+pub fn digests(s: Store) -> str {
+    let p = Prints {}
+    let out = ""
+    let nat = s.child(0, "Nat")
+    let bytes = s.child(0, "ByteArray")
+    let rows: Vec<(str, u32)> = []
+    for i in [6u64, 7, 8, 9, 10, 11] { rows.push((OPERATIONS[i].clone(), decl_named(s, s.child(nat, OPERATIONS[i]), .Def))) }
+    rows.push(("ByteArray", decl_named(s, bytes, .Inductive)))
+    rows.push(("UInt8.ofNat", decl_named(s, s.path("UInt8", "ofNat"), .Def)))
+    rows.push(("ByteArray.size", decl_named(s, s.child(bytes, "size"), .Def)))
+    rows.push(("ByteArray.getAsNat!", decl_named(s, s.child(bytes, "getAsNat!"), .Def)))
+    rows.push(("String", decl_named(s, s.child(0, "String"), .Inductive)))
+    for r in rows {
+        let (name, d) = r
+        if d == NONE { continue }
+        let line = try { hex_print(p.print(s, d)?) } catch { Problem { message, .. } => message }
+        out = "$out$name $line\n"
+    }
+    out
+}
+
+// From Init as exported by the official Lean toolchains 4.38.0-rc1, 4.37.0,
+// 4.36.0, 4.35.0 and 4.34.1, in the order they were added. Digests shared by
+// two versions are listed once. `tools/pins.py` makes these lines. Never take
+// one from a file that is to be checked.
+pub const PINS: [(str, str); 34] = [
+    ("div", "ced54cf6ca61d41d70cb6e267826bf9a6e9fb4cc3e5a412f755aa2221dfa29fb"),
+    ("mod", "532c23fcf4e29038b55ccd451fae50f245f1a7b86e36c80d3942cc02679b7df3"),
+    ("gcd", "89530b2948beedab5a794e19fcadba0edba8d94f5408a4b90821c3e26db91f1f"),
+    ("land", "3fda538b51071eeb871867fb85cbfb4c462e4300a4a08e679dfbc131ca947a8f"),
+    ("lor", "a8471933591fb3818a9720bc06a81f5e20e4758b821fad21de06a3c9a788c2b6"),
+    ("xor", "463bae7fe78f74520e2050dff513e068765b0ec55035b7b3b29c93d84abd0f17"),
+    ("ByteArray", "b7c6d8125279982aa2d4096d686e4685c6fabcc8316dc5fd816f1b49bf16f15d"),
+    ("UInt8.ofNat", "6b0bfecc58aadd1aad68fa3eb2891feac17662c523582dcce4bf56d108f699b6"),
+    ("ByteArray.size", "1a810f35191c4c2003c55f2702f59a84a0b24dac8629f2ebf236c225f55e77a7"),
+    ("ByteArray.getAsNat!", "2297e9fc68aeac653daadee120c9d5c8a602d4a4bf1ecf205abb8be9f0adf96f"),
+    ("String", "f066a9b01188477976e7a332709b82f8222dfe5ec2c24a1f14b248554d778b39"),
+    ("div", "dcfe1b4d565c2b43f339288887faaed897fa08677efd96096b485014952b2dc3"),
+    ("mod", "6fc8eebbe75a33e34510cc504ca4defce2b2681a631340cb14914f125af10e4f"),
+    ("gcd", "e11fc32dc1ab8583506f81729d77037d84568d887354dc2e7626cd0ab7b03ef6"),
+    ("land", "1c59c801ecb4027890725d21cced7298a5a79780fbb33d80085ee9760eb57661"),
+    ("lor", "281a9f94879f4d7f65a5271a23bae81686806f02e82a40174cf655b27cf421e9"),
+    ("xor", "2f642d37fc03c12f2ae51096b0c6849dac95253c6160c5ef49efb494da981bf7"),
+    ("ByteArray", "3e5d9fcb4d656fd05118ae52daa6b1ac421a029cd7258b55a241da4ddf3ea624"),
+    ("UInt8.ofNat", "d7575a39072a99a36dded7f18a84d35fd128ad7a00e369159e48c0e6d27f3500"),
+    ("String", "e75c4b8d09ad7d196c6c0e5ea4c2cbf8a20c70dbe0ffc64bf6c088d8b83ff503"),
+    ("gcd", "6ffdef3b501de6ad2447116af5c91c3fe46c29c19dcb23e554fac93f3085bca9"),
+    ("land", "0f532f094468961b92739f754a8503ec6766b1dbeb52095e232150b50b6ac2a9"),
+    ("lor", "a9b432a49194fa19e6e8a14514094ba42d6a4cfa8340935eb0c23784ca4adc1f"),
+    ("xor", "eb39106e61a8fb2f5fa4ba39ceaccb7ea1f03658a663e4f41116dec5af04f20b"),
+    ("String", "b862056918145ea12407f9cfeb8cf9694241b66ea9ecf183a6d658dded5f1049"),
+    ("div", "d1f573a60dce97105428131fd5d2132013e167c4f2129dbbda8805bb18c4d480"),
+    ("mod", "e17949f7896f376458df64f5c40d9d04c8e06c42397fe6a5c19882ba57b44d22"),
+    ("gcd", "ba11b52e5a84287e975e1ae36fa1255c71256276ada8bb44ef87d8768cdd591c"),
+    ("land", "6b62497ef3740ebbfed1f84ab6c4afb2f9bb0994b71d1bc11ff0921c882ef745"),
+    ("lor", "212228407f573c66a5dd3048330a42724110f643da947a118d6884c24d928af7"),
+    ("xor", "abd9af9eee1dedd25a9852f46348bb76856f8ceb6d9853fbb0ce7dbf971ffcfa"),
+    ("UInt8.ofNat", "1d30e83e908a11b962c3c6b9416802730c3e68de8c1a53d9d904fb85bb06d812"),
+    ("ByteArray.size", "a7eb2e84563ff909ee3ac8d321475539bacfa5a686a77ed9fcf8a2874c40f7c1"),
+    ("String", "ee7df34e49a859e910a8cbf953f64c67f3c0e4e7eeb0c444821d07d84ea6d622"),
+]

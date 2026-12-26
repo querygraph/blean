@@ -1,0 +1,460 @@
+namespace blean.kernel
+
+// What the reader builds and every worker shares. Nothing here changes
+// once checking starts. Nodes refer to earlier nodes, names are interned
+// component by component, and declarations keep file order.
+pub struct Problem {
+    message: str,
+    declined: bool = false,
+}
+
+priv fn limit(what: str) -> Problem {
+    Problem { message: "$what limit reached", declined: true }
+}
+
+priv fn bad(what: str) -> Problem {
+    Problem { message: what.clone() }
+}
+
+@derive(Copy, Eq)
+pub enum Node {
+    Var(u32),
+    App(u32, u32),
+    Lam(u32, u32),
+    Pi(u32, u32),
+    // Name and level list. Resolved when checked, against the prefix.
+    Const(u32, u32),
+    Sort(u32),
+    Let(u32, u32, u32),
+    Proj(u32, u32, u32),
+    // Below 2^31 the number itself, otherwise an index into `nats`.
+    Nat(u32),
+    Str(u32),
+    Bytes(u32),
+    // A checker's own variable. Never in the store.
+    Local(u32),
+}
+
+@derive(Copy, Eq, Hash)
+pub enum RawLevel { Zero, Param(u32), Succ(u32), Max(u32, u32), Imax(u32, u32) }
+
+@derive(Eq, Hash)
+pub struct Component {
+    parent: u32,
+    text: str,
+    number: Option<u64>,
+}
+
+@derive(Copy, Eq)
+pub enum Kind {
+    Axiom, Def, Theorem, Opaque,
+    Inductive, Constructor, Recursor,
+    Quot, QuotMk, QuotLift, QuotInd,
+}
+
+@derive(Copy, Eq)
+pub enum Safety { Safe, Partial, Unsafe }
+
+// `extra` indexes inductives, constructors or recursors by kind.
+@derive(Copy)
+pub struct Decl {
+    name: u32,
+    kind: Kind,
+    safety: Safety = .Safe,
+    params: u32,
+    ty: u32,
+    body: u32 = 0,
+    height: u32 = 0,
+    extra: u32 = 0,
+}
+
+pub struct Inductive {
+    decl: u32,
+    block: u32,
+    np: u32,
+    ni: u32,
+    // Fields of the first constructor.
+    fields: u32 = 0,
+    ctors: Vec<u32>,
+    all: Vec<u32>,
+    nested: u64,
+    recursive: bool,
+    impredicative: bool,
+    k: bool,
+    projections: bool,
+    eta: bool,
+    large: bool,
+}
+
+@derive(Copy)
+pub struct Constructor {
+    decl: u32,
+    family: u32,
+    induct: u32,
+    index: u32,
+    np: u32,
+    nf: u32,
+}
+
+@derive(Copy)
+pub struct Rule { ctor: u32, nf: u32, rhs: u32 }
+
+pub struct Recursor {
+    decl: u32,
+    np: u32,
+    ni: u32,
+    motives: u32,
+    minors: u32,
+    k: bool,
+    // Row of the major premise's family.
+    major: u32 = NONE,
+    // Eliminates into every universe.
+    large: bool = false,
+    rules: Vec<Rule>,
+    all: Vec<u32>,
+}
+
+// The rows of one block, by index into the tables above.
+pub struct Block {
+    types: Vec<u32>,
+    ctors: Vec<u32>,
+    recs: Vec<u32>,
+}
+
+@derive(Copy)
+pub enum Task { Declare(u32), Induct(u32) }
+
+// No declaration, name or row. The anonymous name is 0 and is legal.
+priv const NONE: u32 = 4294967295
+priv const BIG: u32 = 2147483648
+
+// Names the kernel gives a meaning, once their declarations qualify.
+@derive(Copy)
+pub struct Known {
+    nat: u32 = NONE, zero: u32 = NONE, succ: u32 = NONE,
+    yes: u32 = NONE, no: u32 = NONE,
+    string: u32 = NONE, of_list: u32 = NONE, char: u32 = NONE, char_of_nat: u32 = NONE,
+    nil: u32 = NONE, cons: u32 = NONE,
+    bytes: u32 = NONE, array_mk: u32 = NONE, uint8: u32 = NONE, uint8_of_nat: u32 = NONE,
+    size: u32 = NONE, get: u32 = NONE,
+    eager: u32 = NONE,
+}
+
+// A term and what is known about it, together because they are read
+// together: half a cache line.
+@derive(Copy)
+pub struct Row {
+    node: Node,
+    // Which variables a term uses. The top bit stands for all from 63 on.
+    mask: u64,
+    // One more than the highest loose variable, and HAS_LEVELS.
+    loose: u32,
+    // How many terms refer to it, stopping at two.
+    uses: u8,
+    // The size of a term that no reduction can start in: constants applied
+    // to such terms, variables and binders. 255 is anything else, or more.
+    plain: u8,
+}
+
+pub struct Store {
+    legacy: bool = false,
+    // Binder names and annotations are not kept, as Lean's own equality
+    // ignores them. With an index, structurally equal terms have one id.
+    rows: Vec<Row> = [],
+    // The index of `rows`. Empty when the file was read the fast way.
+    slots: Vec<u32> = [],
+    levels: Vec<RawLevel> = [.Zero],
+    level_params: Vec<bool> = [false],
+    level_ids: Map<RawLevel, u32> = Map.new(),
+    // Interned lists of raw levels, and of parameter names.
+    lists: Vec<Vec<u32>> = [[]],
+    list_ids: Map<Vec<u32>, u32> = Map.new(),
+    names: Vec<Component> = [],
+    name_ids: Map<Component, u32> = Map.new(),
+    nats: Vec<std.bigint.BigInt> = [],
+    nat_ids: Map<std.bigint.BigInt, u32> = Map.new(),
+    strings: Vec<str> = [],
+    string_ids: Map<str, u32> = Map.new(),
+    bytes: Vec<Vec<u8>> = [],
+    bytes_ids: Map<Vec<u8>, u32> = Map.new(),
+    decls: Vec<Decl> = [],
+    // By name, one plus the declaration index.
+    decl_of: Vec<u32> = [],
+    inductives: Vec<Inductive> = [],
+    constructors: Vec<Constructor> = [],
+    recursors: Vec<Recursor> = [],
+    blocks: Vec<Block> = [],
+    tasks: Vec<Task> = [],
+    known: Known = Known {},
+    // Bit n: the nth operation in natural.blood computes on literals.
+    native: u32 = 0,
+}
+
+priv const HAS_LEVELS: u32 = 2147483648
+priv const HAS_LOCALS: u32 = 1073741824
+priv const LOOSE: u32 = 1073741823
+
+pub fn Store.new(legacy: bool) -> Store {
+    let s = Store { legacy }
+    s.names.push(Component { parent: 0, text: "", number: .None })
+    s.decl_of.push(0)
+    s.list_ids.insert([], 0)
+    s.level_ids.insert(.Zero, 0)
+    s.slots = Vec.filled(65536, 0)
+    s
+}
+
+pub fn Store.name(mut s: Store, move c: Component) -> u32 fails { Problem } {
+    if s.name_ids.lookup(c) is .Some(id) { return id }
+    let id = s.names.len().to_u32()
+    s.names.push(c.clone())
+    s.name_ids.insert(move c, id)
+    s.decl_of.push(0)
+    id
+}
+
+pub fn Store.child(s: Store, parent: u32, text: str) -> u32 {
+    if parent == NONE { return NONE }
+    s.name_ids.lookup(Component { parent, text: text.clone(), number: .None }) ?? NONE
+}
+
+pub fn Store.path(s: Store, a: str, b: str) -> u32 {
+    s.child(s.child(0, a), b)
+}
+
+pub fn Store.label(s: Store, name: u32) -> str {
+    if name == 0 { return "[anonymous]" }
+    // Nested families are checked under names the file does not have.
+    if name.to_u64() >= s.names.len() { return "[auxiliary]" }
+    let c = s.names[name.to_u64()]
+    let last = match c.number { .Some(n) => "$n", .None => c.text.clone() }
+    if c.parent == 0 { last } else { "${s.label(c.parent)}.$last" }
+}
+
+pub fn Store.list(mut s: Store, move items: Vec<u32>) -> u32 {
+    if items.is_empty() { return 0 }
+    if s.list_ids.lookup(items) is .Some(id) { return id }
+    let id = s.lists.len().to_u32()
+    s.lists.push(items.clone())
+    s.list_ids.insert(move items, id)
+    id
+}
+
+pub fn Store.level(mut s: Store, l: RawLevel) -> u32 {
+    if s.level_ids.lookup(l) is .Some(id) { return id }
+    let has = match l {
+        .Zero => false,
+        .Param(_) => true,
+        .Succ(a) => s.level_params[a.to_u64()],
+        .Max(a, b) | .Imax(a, b) => s.level_params[a.to_u64()] || s.level_params[b.to_u64()],
+    }
+    let id = s.levels.len().to_u32()
+    s.levels.push(l)
+    s.level_params.push(has)
+    s.level_ids.insert(l, id)
+    id
+}
+
+priv const MULT: u64 = 11400714819323198485
+
+@inline
+priv fn mix(h: u64, x: u32) -> u64 {
+    let y = (h ^ x.to_u64()).wrapping_mul(MULT)
+    y ^ (y >> 29)
+}
+
+priv fn hash_node(n: Node) -> u64 {
+    match n {
+        .Var(a) => mix(1, a),
+        .App(a, b) => mix(mix(2, a), b),
+        .Lam(a, b) => mix(mix(3, a), b),
+        .Pi(a, b) => mix(mix(4, a), b),
+        .Const(a, b) => mix(mix(5, a), b),
+        .Sort(a) => mix(6, a),
+        .Let(a, b, c) => mix(mix(mix(7, a), b), c),
+        .Proj(a, b, c) => mix(mix(mix(8, a), b), c),
+        .Nat(a) => mix(9, a),
+        .Str(a) => mix(10, a),
+        .Bytes(a) => mix(11, a),
+        .Local(a) => mix(12, a),
+    }
+}
+
+@inline
+priv fn unbound(x: u32) -> u32 {
+    let l = x & LOOSE
+    if l == 0 { 0 } else { l - 1 }
+}
+
+// Free index bound and flags of a node from those of its children. A
+// constant or sort passes its level flag as `x`.
+priv fn flags_of(n: Node, x: u32, y: u32, z: u32) -> u32 {
+    match n {
+        .Var(i) => i + 1,
+        .App(_, _) => ((x | y) & ~LOOSE) | std.num.max(x & LOOSE, y & LOOSE),
+        .Lam(_, _) | .Pi(_, _) => ((x | y) & ~LOOSE) | std.num.max(x & LOOSE, unbound(y)),
+        .Let(_, _, _) =>
+            ((x | y | z) & ~LOOSE) | std.num.max(std.num.max(x & LOOSE, y & LOOSE), unbound(z)),
+        .Proj(_, _, _) | .Const(_, _) | .Sort(_) => x,
+        .Local(_) => HAS_LOCALS,
+        .Nat(_) | .Str(_) | .Bytes(_) => 0,
+    }
+}
+
+// The id of a node already in the store, or NONE.
+pub fn Store.lookup_node(s: Store, n: Node) -> u32 {
+    if s.slots.is_empty() { return NONE }
+    let mask = s.slots.len() - 1
+    let i = (hash_node(n) >> 7) & mask
+    while s.slots[i] != 0 {
+        let id = s.slots[i] - 1
+        if s.rows[id.to_u64()].node == n { return id }
+        i = (i + 1) & mask
+    }
+    NONE
+}
+
+@inline
+priv fn used(mut s: Store, t: u32) { if s.rows[t.to_u64()].uses < 2 { s.rows[t.to_u64()].uses += 1 } }
+
+// A body's mask seen from outside its binder. Index 63 may still be in
+// use while the bound says so.
+@inline
+priv fn under(mask: u64, loose: u32) -> u64 {
+    let top: u64 = 9223372036854775808
+    if (mask & top) != 0 && (loose & LOOSE) > 64 { (mask >> 1) | top } else { mask >> 1 }
+}
+
+// The id of a node, adding it if it is new. In a store without an index
+// every node is new.
+pub fn Store.node(mut s: Store, n: Node) -> u32 fails { Problem } {
+    if s.slots.is_empty() { return s.append(n)? }
+    let mask = s.slots.len() - 1
+    let i = (hash_node(n) >> 7) & mask
+    while s.slots[i] != 0 {
+        let id = s.slots[i] - 1
+        if s.rows[id.to_u64()].node == n { return id }
+        i = (i + 1) & mask
+    }
+    let id = s.append(n)?
+    s.slots[i] = id + 1
+    if s.rows.len() * 2 > s.slots.len() {
+        let size = s.slots.len() * 2
+        let slots: Vec<u32> = Vec.filled(size, 0)
+        for j in 0..s.rows.len() {
+            let at = (hash_node(s.rows[j].node) >> 7) & (size - 1)
+            while slots[at] != 0 { at = (at + 1) & (size - 1) }
+            slots[at] = j.to_u32() + 1
+        }
+        s.slots = move slots
+    }
+    id
+}
+
+// Add a node whose children are already here.
+pub fn Store.append(mut s: Store, n: Node) -> u32 fails { Problem } {
+    match n {
+        .App(a, b) | .Lam(a, b) | .Pi(a, b) => { used(mut s, a); used(mut s, b) },
+        .Let(a, b, c) => { used(mut s, a); used(mut s, b); used(mut s, c) },
+        .Proj(_, _, e) => { used(mut s, e) },
+        _ => {},
+    }
+    s.append_counted(n, 0)?
+}
+
+// Add a node without counting it as a use of its children.
+pub fn Store.append_counted(mut s: Store, n: Node, uses: u8) -> u32 fails { Problem } {
+    if s.rows.len() >= 2147483648 { fail limit("expression") }
+    let flags: u32 = 0
+    let mask: u64 = 0
+    let one: u64 = 1
+    match n {
+        .App(a, b) => {
+            let (i, j) = (a.to_u64(), b.to_u64())
+            flags = flags_of(n, s.rows[i].loose, s.rows[j].loose, 0)
+            mask = s.rows[i].mask | s.rows[j].mask
+        },
+        .Lam(a, b) | .Pi(a, b) => {
+            let (i, j) = (a.to_u64(), b.to_u64())
+            flags = flags_of(n, s.rows[i].loose, s.rows[j].loose, 0)
+            mask = s.rows[i].mask | under(s.rows[j].mask, s.rows[j].loose)
+        },
+        .Let(a, b, c) => {
+            flags = flags_of(n, s.rows[a.to_u64()].loose, s.rows[b.to_u64()].loose, s.rows[c.to_u64()].loose)
+            mask = s.rows[a.to_u64()].mask | s.rows[b.to_u64()].mask | under(s.rows[c.to_u64()].mask, s.rows[c.to_u64()].loose)
+        },
+        .Proj(_, _, e) => {
+            flags = s.rows[e.to_u64()].loose
+            mask = s.rows[e.to_u64()].mask
+        },
+        .Var(v) => {
+            if v >= LOOSE - 1 { fail limit("bound variable") }
+            flags = v + 1
+            mask = one << std.num.min(v, 63).to_u64()
+        },
+        .Sort(l) => { if s.level_params[l.to_u64()] { flags = HAS_LEVELS } },
+        .Const(_, us) => {
+            for l in s.lists[us.to_u64()] { if s.level_params[l.to_u64()] { flags = HAS_LEVELS } }
+        },
+        _ => {},
+    }
+    let plain: u8 = match n {
+        .App(a, b) => {
+            let f = s.rows[a.to_u64()]
+            let x = if f.node is .Const(_, _) | .App(_, _) { f.plain.to_u32() } else { 255 }
+            std.num.min(x + s.rows[b.to_u64()].plain.to_u32(), 255).to_u8()
+        },
+        .Let(_, _, _) | .Proj(_, _, _) => 255,
+        _ => 1,
+    }
+    let id = s.rows.len().to_u32()
+    s.rows.push(Row { node: n, mask, loose: flags, uses, plain })
+    id
+}
+
+// Structural equality of small stored terms.
+pub fn Store.same_term(s: Store, a: u32, b: u32) -> bool {
+    if a == b { return true }
+    match s.rows[a.to_u64()].node {
+        .App(x, y) => s.rows[b.to_u64()].node is .App(u, v) && s.same_term(x, u) && s.same_term(y, v),
+        .Lam(x, y) => s.rows[b.to_u64()].node is .Lam(u, v) && s.same_term(x, u) && s.same_term(y, v),
+        .Pi(x, y) => s.rows[b.to_u64()].node is .Pi(u, v) && s.same_term(x, u) && s.same_term(y, v),
+        .Let(_, _, _) | .Proj(_, _, _) => false,
+        n => n == s.rows[b.to_u64()].node,
+    }
+}
+
+pub fn Store.number(mut s: Store, move n: std.bigint.BigInt) -> u32 {
+    if n.bit_len() < 32 { return n.to_u64_wrapping().to_u32() }
+    if s.nat_ids.lookup(n) is .Some(id) { return id }
+    let id = BIG + s.nats.len().to_u32()
+    s.nats.push(n.clone())
+    s.nat_ids.insert(move n, id)
+    id
+}
+
+pub fn Store.text(mut s: Store, move t: str) -> u32 {
+    if s.string_ids.lookup(t) is .Some(id) { return id }
+    let id = s.strings.len().to_u32()
+    s.strings.push(t.clone())
+    s.string_ids.insert(move t, id)
+    id
+}
+
+pub fn Store.byte_row(mut s: Store, move t: Vec<u8>) -> u32 {
+    if s.bytes_ids.lookup(t) is .Some(id) { return id }
+    let id = s.bytes.len().to_u32()
+    s.bytes.push(t.clone())
+    s.bytes_ids.insert(move t, id)
+    id
+}
+
+pub fn Store.declare(mut s: Store, d: Decl) -> u32 fails { Problem } {
+    if s.decl_of[d.name.to_u64()] != 0 {
+        fail Problem { message: "duplicate declaration ${s.label(d.name)}" }
+    }
+    let id = s.decls.len().to_u32()
+    s.decls.push(d)
+    s.decl_of[d.name.to_u64()] = id + 1
+    id
+}

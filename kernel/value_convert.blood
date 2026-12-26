@@ -1,0 +1,450 @@
+namespace blean.kernel
+
+// Definitional equality on values, in the order of convert.blood. A true
+// answer is about typed values and holds for good, so it outlives the
+// declaration that asked.
+pub fn Machine.equal(mut k: Machine, s: Store, a: u32, b: u32) -> bool fails { Problem } {
+    if a == b { return true }
+    let x = k.force(s, a)?
+    let y = k.force(s, b)?
+    if x == y || known_pair(k, k.same, x, y) || (k.steps > SMALL && k.matching(s, x, y)?) { return true }
+    if known_pair(k, k.unequal, x, y) { return false }
+    deeper(mut k)?
+    let base = k.stack.len()
+    let r = compare_values(mut k, s, x, y)?
+    k.stack.truncate(base)
+    k.depth -= 1
+    if r { note_same(mut k, x, y) } else { note_unequal(mut k, x, y) }
+    r
+}
+
+priv fn quick_values(mut k: Machine, s: Store, a: u32, b: u32) -> Answer fails { Problem } {
+    if a == b || known_pair(k, k.same, a, b) { return .Yes }
+    match k.at(a) {
+        .Lam(_, _) => { if k.at(b) is .Lam(_, _) { return known(closures(mut k, s, a, b)?) } },
+        .Pi(_, _) | .PiOf(_, _) => { if is_pi(k, b) { return known(closures(mut k, s, a, b)?) } },
+        // Levels are canonical and values interned, so these differ.
+        .Sort(_) => { if k.at(b) is .Sort(_) { return .No } },
+        .Nat(_) => { if k.at(b) is .Nat(_) { return .No } },
+        .Str(_) => { if k.at(b) is .Str(_) { return .No } },
+        .Bytes(_) => { if k.at(b) is .Bytes(_) { return .No } },
+        _ => {},
+    }
+    .Unknown
+}
+
+@inline
+priv fn opens(s: Store, t: u32, lam: bool) -> bool {
+    if lam { s.rows[t.to_u64()].node is .Lam(_, _) } else { s.rows[t.to_u64()].node is .Pi(_, _) }
+}
+
+// Two functions or two function types, given the same variables.
+priv fn closures(mut k: Machine, s: Store, a: u32, b: u32) -> bool fails { Problem } {
+    let functions = k.at(a) is .Lam(_, _)
+    let (t, tenv, tof) = closure(k, a)
+    let (u, uenv, uof) = closure(k, b)
+    let base = k.stack.len()
+    let floor = higher(k, a, b)
+    let n: u32 = 0
+    let (x, y) = (t, u)
+    while opens(s, x, functions || tof) && opens(s, y, functions || uof) {
+        let f = Frame { term: t, env: tenv, base, n }
+        let g = Frame { term: u, env: uenv, base, n }
+        let (d, p) = binder(s, x)
+        let (e, q) = binder(s, y)
+        let left = k.eval(s, d, f)?
+        if d != e || s.rows[d.to_u64()].loose != 0 {
+            let right = k.eval(s, e, g)?
+            if !k.equal(s, left, right)? { k.stack.truncate(base); return false }
+        }
+        let v = local_for(mut k, s, left, floor)?
+        k.stack.push(v)
+        floor = k.rank(v)
+        n += 1
+        x = p
+        y = q
+    }
+    let left = result(mut k, s, x, Frame { term: t, env: tenv, base, n }, tof)?
+    let right = result(mut k, s, y, Frame { term: u, env: uenv, base, n }, uof)?
+    k.stack.truncate(base)
+    k.equal(s, left, right)?
+}
+
+priv fn is_value_const(k: Machine, v: u32, name: u32) -> bool { name != NONE && k.at(v) == .Const(name, 0) }
+
+priv fn compare_values(mut k: Machine, s: Store, a: u32, b: u32) -> bool fails { Problem } {
+    match quick_values(mut k, s, a, b)? { .Yes => { return true }, .No => { return false }, _ => {} }
+    // One function on equal arguments is by far the most common case.
+    if k.at(a) is .App(_, _) && k.at(b) is .App(_, _) && guess(mut k, s, a, b)? { return true }
+    if is_value_const(k, b, s.known.yes) && (!k.open_value(a) || k.eager) {
+        if k.whnf(s, a)? == b { return true }
+    }
+    let p = k.type_of(s, a)?
+    if k.is_prop(s, p)? {
+        let q = k.type_of(s, b)?
+        return k.equal(s, p, q)?
+    }
+    let x = k.core(s, a, true)?
+    let y = k.core(s, b, true)?
+    if x != a || y != b {
+        match quick_values(mut k, s, x, y)? { .Yes => { return true }, .No => { return false }, _ => {} }
+    }
+    loop {
+        match offset_values(mut k, s, x, y)? { .Yes => { return true }, .No => { return false }, _ => {} }
+        if !(k.open_value(x) || k.open_value(y)) || k.eager {
+            let v = k.native_step(s, x)?
+            if v != NONE { return k.equal(s, v, y)? }
+            let w = k.native_step(s, y)?
+            if w != NONE { return k.equal(s, x, w)? }
+        }
+        let (u, v, r) = lazy_values(mut k, s, x, y)?
+        x = u
+        y = v
+        match r {
+            .Same => { return true },
+            .Different => { return false },
+            .Stuck => { break },
+            .More => {},
+        }
+    }
+    // Equal constants with equal levels are one value.
+    if k.at(x) is .Proj(m, i, u) {
+        if k.at(y) is .Proj(n, j, v) {
+            if m == n && i == j && projected_values(mut k, s, u, v, m, i)? { return true }
+        }
+    }
+    let p2 = k.core(s, x, false)?
+    let q2 = k.core(s, y, false)?
+    if p2 != x || q2 != y { return k.equal(s, p2, q2)? }
+    if application_values(mut k, s, x, y)? { return true }
+    if eta_values(mut k, s, x, y)? || eta_values(mut k, s, y, x)? { return true }
+    if structure_values(mut k, s, x, y)? || structure_values(mut k, s, y, x)? { return true }
+    if s.legacy {
+        if string_values(mut k, s, x, y)? || string_values(mut k, s, y, x)? { return true }
+    }
+    unit_values(mut k, s, x, y)?
+}
+
+priv fn string_values(mut k: Machine, s: Store, a: u32, b: u32) -> bool fails { Problem } {
+    let .Str(x) = k.at(a) else { return false }
+    if !is_value_const(k, k.head(b), s.known.of_list) { return false }
+    let t = string_value(mut k, s, x)?
+    let w = k.whnf(s, t)?
+    k.equal(s, w, b)?
+}
+
+priv fn step_projected(mut k: Machine, s: Store, v: u32) -> u32 fails { Problem } {
+    if !(k.at(k.head(v)) is .Proj(_, _, _)) { return NONE }
+    let r = k.core(s, v, false)?
+    if r == v { NONE } else { r }
+}
+
+priv fn lazy_values(mut k: Machine, s: Store, a: u32, b: u32) -> (u32, u32, Progress) fails { Problem } {
+    tick(mut k)?
+    let (x, y) = (a, b)
+    let (d, e) = (k.unfolds(s, a), k.unfolds(s, b))
+    if d == NONE && e == NONE { return (a, b, .Stuck) }
+    let left = true
+    let right = true
+    if e == NONE {
+        let r = step_projected(mut k, s, b)?
+        if r != NONE { y = r; left = false }
+        right = false
+    } else if d == NONE {
+        let r = step_projected(mut k, s, a)?
+        if r != NONE { x = r; right = false }
+        left = false
+    } else {
+        let (m, n) = (s.decls[d.to_u64()].height, s.decls[e.to_u64()].height)
+        if m > n { right = false }
+        else if m < n { left = false }
+        else if d == e && m > 0 && m < NONE && k.at(a) is .App(_, _) && k.at(b) is .App(_, _) {
+            if probe(mut k, s, a, b)? { return (a, b, .Same) }
+        }
+    }
+    if left { let u = k.unfold(s, a, d)?; x = k.core(s, u, true)? }
+    if right { let u = k.unfold(s, b, e)?; y = k.core(s, u, true)? }
+    match quick_values(mut k, s, x, y)? {
+        .Yes => (x, y, .Same),
+        .No => (x, y, .Different),
+        .Unknown => (x, y, .More),
+    }
+}
+
+// Try the arguments before anything else, but not for long: unfolding may
+// settle at once what the arguments only settle after a deep search. A
+// guess that runs out leaves no trace, and the usual order takes over.
+priv fn guess(mut k: Machine, s: Store, a: u32, b: u32) -> bool fails { Problem } {
+    if k.head(a) != k.head(b) || k.cut.get(either(a, b)) != NONE { return false }
+    let (fence, depth, eager) = (k.fence, k.depth, k.eager)
+    let (base, terms) = (k.stack.len(), k.terms.len())
+    let mine = k.steps + GUESS
+    if mine >= fence { return probe(mut k, s, a, b)? }
+    k.fence = mine
+    let r = try { probe(mut k, s, a, b)? } catch {
+        Problem { message, declined } => {
+            if k.steps <= mine { k.fence = fence; fail Problem { message, declined } }
+            k.depth = depth
+            k.eager = eager
+            k.stack.truncate(base)
+            k.terms.truncate(terms)
+            k.cut.put(either(a, b), 1)
+            false
+        },
+    }
+    k.fence = fence
+    r
+}
+
+priv const GUESS: u64 = 4096
+
+// Is this one constant on pairwise equal arguments? A failure is noted,
+// so that no pair of terms is tried twice.
+priv fn probe(mut k: Machine, s: Store, a: u32, b: u32) -> bool fails { Problem } {
+    let h = k.head(a)
+    if h != k.head(b) { return false }
+    let .Const(name, _) = k.at(h) else { return false }
+    let n = k.arity(a)
+    if n != k.arity(b) { return false }
+    if k.steps > SMALL && k.key(s, a)? == k.key(s, b)? { return true }
+    if known_pair(k, k.apart, a, b) { return false }
+    if spine_values(mut k, s, name, a, b, n)? { return true }
+    note_apart(mut k, a, b)
+    false
+}
+
+// The arguments are compared last first. Where the constant takes a
+// proof, equal other arguments give both proofs the same type, and that
+// makes them equal.
+priv fn spine_values(mut k: Machine, s: Store, name: u32, a: u32, b: u32, n: u64) -> bool fails { Problem } {
+    let i = n
+    let skip: u64 = 0
+    while i > 0 {
+        i -= 1
+        let (u, v) = (k.argument(a, i), k.argument(b, i))
+        if u == v { continue }
+        if skip == 0 { skip = proof_arguments(mut k, s, name)? }
+        if (i >= 63 || ((skip >> i) & 1) == 0) && !k.equal(s, u, v)? { return false }
+    }
+    true
+}
+
+// Which of a constant's arguments are proofs whatever the others are.
+priv fn proof_arguments(mut k: Machine, s: Store, name: u32) -> u64 fails { Problem } {
+    let one: u64 = 1
+    let d = k.find(s, name)
+    if d == NONE { return one << 63 }
+    let hit = k.proofs[d.to_u64()]
+    if hit != 0 { return hit }
+    let decl = s.decls[d.to_u64()]
+    let us: Vec<u32> = []
+    for i in 0..s.lists[decl.params.to_u64()].len() { us.push(k.levels.parameter(i.to_u32())?) }
+    let list = k.level_list(move us)
+    let ty = instance_value(mut k, s, decl.ty, decl.params, list)?
+    let r = one << 63
+    let i: u64 = 0
+    while i < 63 && k.at(ty) is .Pi(_, _) {
+        let e = k.domain(s, ty)?
+        if k.is_prop(s, e)? { r = r | (one << i) }
+        let x = local_for(mut k, s, e, k.rank(ty))?
+        ty = k.codomain(s, ty, x)?
+        i += 1
+    }
+    k.proofs[d.to_u64()] = r
+    r
+}
+
+priv fn projected_values(mut k: Machine, s: Store, a: u32, b: u32, name: u32, i: u32) -> bool fails { Problem } {
+    let x = k.force(s, a)?
+    let y = k.force(s, b)?
+    if x == y { return true }
+    loop {
+        let (u, v, r) = lazy_values(mut k, s, x, y)?
+        x = u
+        y = v
+        if r == .Same { return true }
+        if r == .More { continue }
+        let p = project_value(mut k, s, name, i, x)?
+        if p != NONE {
+            let q = project_value(mut k, s, name, i, y)?
+            if q != NONE { return k.equal(s, p, q)? }
+        }
+        return k.equal(s, x, y)?
+    }
+}
+
+priv fn successor_value(mut k: Machine, s: Store, v: u32) -> u32 fails { Problem } {
+    match k.at(v) {
+        .Nat(n) => if n == 0 { NONE } else { predecessor(mut k, s, n)? },
+        .App(f, _) => if is_value_const(k, f, s.known.succ) && k.arity(v) == 1 { k.argument(v, 0) } else { NONE },
+        _ => NONE,
+    }
+}
+
+priv fn zero_value(k: Machine, s: Store, v: u32) -> bool {
+    k.at(v) == .Nat(0) || is_value_const(k, v, s.known.zero)
+}
+
+priv fn offset_values(mut k: Machine, s: Store, a: u32, b: u32) -> Answer fails { Problem } {
+    if zero_value(k, s, a) && zero_value(k, s, b) { return .Yes }
+    let p = successor_value(mut k, s, a)?
+    if p == NONE { return .Unknown }
+    let q = successor_value(mut k, s, b)?
+    if q == NONE { return .Unknown }
+    known(k.equal(s, p, q)?)
+}
+
+priv fn application_values(mut k: Machine, s: Store, a: u32, b: u32) -> bool fails { Problem } {
+    let n = k.arity(a)
+    if n == 0 || n != k.arity(b) { return false }
+    let (f, g) = (k.head(a), k.head(b))
+    // One constant was tried on these arguments already.
+    if f == g && k.at(f) is .Const(_, _) { return probe(mut k, s, a, b)? }
+    if !k.equal(s, f, g)? { return false }
+    let base = k.stack.len()
+    let _ = k.unpack(a)
+    let _ = k.unpack(b)
+    for i in 0..n {
+        if !k.equal(s, k.stack[base + i], k.stack[base + n + i])? { k.stack.truncate(base); return false }
+    }
+    k.stack.truncate(base)
+    true
+}
+
+priv fn eta_values(mut k: Machine, s: Store, a: u32, b: u32) -> bool fails { Problem } {
+    if k.at(a) is .Lam(_, _) && !(k.at(b) is .Lam(_, _)) {
+        let inferred = k.type_of(s, b)?
+        let ty = k.whnf(s, inferred)?
+        if !is_pi(k, ty) { return false }
+        let d = k.domain(s, ty)?
+        let e = k.domain(s, a)?
+        if !k.equal(s, e, d)? { return false }
+        let x = local_for(mut k, s, d, higher(k, a, b))?
+        let left = k.codomain(s, a, x)?
+        let right = k.join_one(b, x)?
+        return k.equal(s, left, right)?
+    }
+    if s.legacy { return false }
+    partial_values(mut k, s, a, b)?
+}
+
+// `b` may be a recursor short of its major premise that reduces by K or
+// structure eta once expanded. Compare both sides on the same variables.
+priv fn partial_values(mut k: Machine, s: Store, a: u32, b: u32) -> bool fails { Problem } {
+    let .Const(name, _) = k.at(k.head(b)) else { return false }
+    let d = k.find(s, name)
+    if k.kind(s, d) != .Recursor { return false }
+    let r = s.recursors.get_view(s.decls[d.to_u64()].extra.to_u64()) ?? { return false }
+    let at = (r.np + r.motives + r.minors + r.ni).to_u64()
+    let n = k.arity(b)
+    if n > at || r.major == NONE { return false }
+    if !r.k && !s.inductives[r.major.to_u64()].eta { return false }
+    let inferred = k.type_of(s, b)?
+    let ty = k.whnf(s, inferred)?
+    let floor = higher(k, a, b)
+    let (x, y) = (a, b)
+    let base = k.stack.len()
+    for _ in 0..at + 1 - n {
+        if !is_pi(k, ty) { return false }
+        let e = k.domain(s, ty)?
+        let v = local_for(mut k, s, e, floor)?
+        floor = k.rank(v)
+        k.stack.push(v)
+        x = k.apply(s, x, k.stack.len() - 1, 1)?
+        y = k.join_one(y, v)?
+        let rest = k.codomain(s, ty, v)?
+        ty = k.whnf(s, rest)?
+    }
+    k.stack.truncate(base)
+    let (h, m) = k.unpack(y)
+    let out = eliminate_value(mut k, s, h, base, m)?
+    k.stack.truncate(base)
+    out != NONE && k.equal(s, x, out)?
+}
+
+// `b` is a structure's constructor. Compare its fields with projections.
+priv fn structure_values(mut k: Machine, s: Store, a: u32, b: u32) -> bool fails { Problem } {
+    let row = k.constructor(s, b)
+    if row == NONE { return false }
+    let con = s.constructors[row.to_u64()]
+    if !s.inductives[con.induct.to_u64()].eta { return false }
+    let total = (con.np + con.nf).to_u64()
+    let short = k.arity(b) != total
+    if s.legacy && short { return false }
+    let (x, y) = (a, b)
+    let p = k.type_of(s, x)?
+    let q = k.type_of(s, y)?
+    if !k.equal(s, p, q)? { return false }
+    let floor = higher(k, a, b)
+    let base = k.stack.len()
+    while k.arity(y) < total {
+        q = k.whnf(s, q)?
+        if !is_pi(k, q) { return false }
+        let d = k.domain(s, q)?
+        let v = local_for(mut k, s, d, floor)?
+        floor = k.rank(v)
+        k.stack.push(v)
+        x = k.apply(s, x, k.stack.len() - 1, 1)?
+        y = k.join_one(y, v)?
+        q = k.codomain(s, q, v)?
+    }
+    k.stack.truncate(base)
+    if k.arity(y) != total { return false }
+    for i in 0..con.nf {
+        let u = k.intern(.Proj(con.family, i, x))?
+        if !k.equal(s, u, k.argument(y, (con.np + i).to_u64()))? { return false }
+    }
+    true
+}
+
+priv fn unit_values(mut k: Machine, s: Store, a: u32, b: u32) -> bool fails { Problem } {
+    let inferred = k.type_of(s, a)?
+    let ty = k.whnf(s, inferred)?
+    if !trivial_value(mut k, s, ty)? { return false }
+    let other = k.type_of(s, b)?
+    k.equal(s, ty, other)?
+}
+
+// A structure whose fields are proofs or trivial, or a function into one.
+priv fn trivial_value(mut k: Machine, s: Store, v: u32) -> bool fails { Problem } {
+    let flags = k.memo[v.to_u64()].flags
+    if (flags & UNIT_KNOWN) != 0 { return (flags & UNIT) != 0 }
+    deeper(mut k)?
+    let r = trivial_family(mut k, s, v)?
+    k.depth -= 1
+    k.memo[v.to_u64()].flags = k.memo[v.to_u64()].flags | UNIT_KNOWN | (if r { UNIT } else { 0 })
+    r
+}
+
+priv fn trivial_family(mut k: Machine, s: Store, v: u32) -> bool fails { Problem } {
+    let i = k.whnf(s, v)?
+    if !s.legacy {
+        while is_pi(k, i) {
+            let d = k.domain(s, i)?
+            let x = local_for(mut k, s, d, k.rank(i))?
+            let rest = k.codomain(s, i, x)?
+            i = k.whnf(s, rest)?
+        }
+    }
+    let .Const(name, us) = k.at(k.head(i)) else { return false }
+    let row = k.family(s, name)
+    if row == NONE { return false }
+    let fam = s.inductives.get_view(row.to_u64()) ?? { return false }
+    if !fam.eta || fam.ctors.len() != 1 { return false }
+    if s.legacy { return fam.fields == 0 }
+    let c = k.intern(.Const(fam.ctors[0], us))?
+    let ty = k.type_of(s, c)?
+    let base = k.stack.len()
+    let (_, n) = k.unpack(i)
+    ty = type_applied(mut k, s, ty, base, n)?
+    k.stack.truncate(base)
+    ty = k.whnf(s, ty)?
+    while is_pi(k, ty) {
+        let d = k.domain(s, ty)?
+        if !k.is_prop(s, d)? && !trivial_value(mut k, s, d)? { return false }
+        let x = local_for(mut k, s, d, k.rank(ty))?
+        let rest = k.codomain(s, ty, x)?
+        ty = k.whnf(s, rest)?
+    }
+    true
+}

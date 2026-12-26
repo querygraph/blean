@@ -1,6 +1,6 @@
 namespace blean
 
-priv const USAGE: str = "usage: blean check [-j WORKERS] FILE.lean|FILE.ndjson|FILE.susz\n       blean native [-j WORKERS] FILE.lean\n       blean export FILE.lean"
+priv const USAGE: str = "usage: blean check [-j WORKERS] FILE.lean|FILE.ndjson|FILE.susz\n       blean native [-j WORKERS] FILE.lean|FILE.ndjson\n       blean export FILE.lean"
 
 @derive(Copy)
 priv struct Usage {}
@@ -29,8 +29,8 @@ priv fn parse_args(args: Vec<str>) -> Request fails { Usage } {
         if workers == 0 || workers > 256 { fail Usage {} }
     }
     let file = args[args.len() - 1].clone()
-    let export_file = file.ends_with(".ndjson") || file.ends_with(".susz")
-    if file.starts_with("-") || !(file.ends_with(".lean") || (mode == .Check && export_file)) {
+    let export_file = file.ends_with(".ndjson") || (mode == .Check && file.ends_with(".susz"))
+    if file.starts_with("-") || !(file.ends_with(".lean") || (mode != .Export && export_file)) {
         fail Usage {}
     }
     Request { mode, file, workers }
@@ -45,6 +45,23 @@ priv fn verdict(status: std.sys.Exit, line: str) -> u8 {
     }
 }
 
+// LeanOx ends with a line that counts what it checked. Without it, or if
+// it does not fit the exit code, there is no verdict.
+priv fn retry_verdict(status: std.sys.Exit, text: str) -> u8 {
+    let errors: Option<u64> = .None
+    for line in text.lines() {
+        let words: Vec<str> = []
+        for w in line.split(" ") { words.push(w.clone()) }
+        if words.len() < 4 || words[1] != "declarations," || words[3] != "errors," { continue }
+        errors = try { let _ = std.num.parse_u64(words[0])?; .Some(std.num.parse_u64(words[2])?) } catch { _ => .None }
+    }
+    match (status, errors) {
+        (.Code(0), .Some(0)) => 0,
+        (.Code(1), .Some(n)) if n > 0 => 1,
+        _ => 2,
+    }
+}
+
 priv fn run_child(cmd: std.sys.Command) -> std.sys.Output
     needs { std.sys.Process, std.sys.Stdio } fails { std.sys.IoError } {
     let result = try { std.sys.Process.run(cmd)? } catch {
@@ -55,7 +72,7 @@ priv fn run_child(cmd: std.sys.Command) -> std.sys.Output
     result
 }
 
-// Susz cannot encode every name permitted by the NDJSON format. Retry
+// Gruszka can decline for a representation or resource limit. Retry
 // the original, unchanged export only when a second checker was requested.
 priv fn retry_export(program: str, file: str, workers: u64) -> u8
     needs { std.sys.Process, std.sys.Stdio } fails { std.sys.IoError } {
@@ -67,14 +84,10 @@ priv fn retry_export(program: str, file: str, workers: u64) -> u8
     }
     cmd.args.push(file.clone())
     let result = run_child(cmd)?
-    match result.status {
-        .Code(0) if result.stderr.contains(" declarations, 0 errors, ") => {
-            std.sys.Stdio.write_out("accepted (LeanOx)\n")?
-            0
-        },
-        .Code(1) => { std.sys.Stdio.write_out("rejected: LeanOx\n")?; 1 },
-        _ => { std.sys.Stdio.write_out("declined: LeanOx\n")?; 2 },
-    }
+    let code = retry_verdict(result.status, result.stderr)
+    let word = match code { 0 => "accepted (LeanOx)", 1 => "rejected: LeanOx", _ => "declined: LeanOx" }
+    std.sys.Stdio.write_out("$word\n")?
+    code
 }
 
 priv fn replay(file: str, workers: u64) -> u8
@@ -84,7 +97,7 @@ priv fn replay(file: str, workers: u64) -> u8
     if workers > 0 { cmd.args.push("$workers") }
     let result = run_child(cmd)?
     let line = result.stdout.trim()
-    if result.status is .Code(2) && file.ends_with(".ndjson") && line.starts_with("declined: cannot pack: ") {
+    if result.status is .Code(2) && file.ends_with(".ndjson") && line.starts_with("declined: ") {
         if std.sys.Env.var("BLEAN_LEANOX") is .Some(program) {
             std.sys.Stdio.eprintln("blean: trying LeanOx after Gruszka $line")
             return retry_export(program, file, workers)?
@@ -100,8 +113,30 @@ priv fn replay(file: str, workers: u64) -> u8
 }
 
 priv fn execute(r: Request) -> u8
-    needs { std.sys.Env, std.sys.Fs, std.sys.Stdio, std.sys.Process, std.tasks.Tasks }
-    fails { Problem, std.sys.IoError, std.Malformed } {
+    needs { std.sys.Env, std.sys.Fs, std.sys.Stdio, std.sys.Process, std.sys.Threads, std.tasks.Tasks }
+    fails { Problem, blean.kernel.Problem, std.sys.IoError, std.Malformed } {
+    if r.mode == .Native && r.file.ends_with(".ndjson") {
+        let map = std.sys.Fs.mmap_ro_os(std.path.OsPath.from_str(r.file))?
+        defer { try { std.ReadMap.close(move map)? } catch { std.os.Errno { .. } => () } }
+        if std.sys.Env.var("BLEAN_DIGESTS") is .Some(_) {
+            std.sys.Stdio.write_out(blean.kernel.print_digests(map.view_of())?)?
+            return 2
+        }
+        let workers = if r.workers == 0 { 8 } else { r.workers }
+        if std.sys.Env.var("BLEAN_COMPARE_READERS") is .Some(_) {
+            let answer = blean.kernel.compare_readers(map.view_of(), workers)?
+            std.sys.Stdio.write_out("readers: $answer\n")?
+            return if answer.starts_with("different") { 1 } else { 0 }
+        }
+        let mode = blean.kernel.Mode {
+            reference: std.sys.Env.var("BLEAN_REFERENCE") is .Some(_), notes: std.sys.Env.var("BLEAN_NOTES") is .Some(_),
+        }
+        let notes = ""
+        defer { if mode.notes { std.sys.Stdio.eprintln(notes.trim()) } }
+        let total = blean.kernel.check_export(map.view_of(), workers, mode, mut notes)?
+        std.sys.Stdio.write_out("checked $total declarations (Blood)\n")?
+        return 0
+    }
     if !r.file.ends_with(".lean") { return replay(r.file, r.workers)? }
     let source = std.sys.Fs.read_text(r.file)?
     let m = parse_source(move source)?
@@ -123,7 +158,7 @@ priv fn execute(r: Request) -> u8
 }
 
 pub fn main() -> u8 {
-    provide { std.sys.Host, std.tasks.PoolTasks } {
+    provide { std.sys.Host, std.sys.Threads.Live, std.tasks.PoolTasks } {
         let args = std.os.args()
         if args.len() == 1 && args[0] == "--help" {
             std.sys.Stdio.eprintln(USAGE)
@@ -133,7 +168,7 @@ pub fn main() -> u8 {
             let request = parse_args(args)?
             execute(request)?
         } catch {
-            Problem { message, declined } => {
+            Problem { message, declined } | blean.kernel.Problem { message, declined } => {
                 std.sys.Stdio.eprintln("blean: $message")
                 if declined { 2 } else { 1 }
             },
@@ -158,4 +193,17 @@ test "only full acceptance is success" {
     assert verdict(.Code(0), "checked: part") == 2
     assert verdict(.Code(1), "rejected: mismatch") == 1
     assert verdict(.Signal(9), "accepted") == 2
+}
+
+test "a retry needs a complete and consistent answer" {
+    let good = "7 declarations, 0 errors, 0 axioms, 1 inductives/quotients\nload 0.1s"
+    let bad = "x: type mismatch\n7 declarations, 2 errors, 0 axioms, 0 inductives/quotients"
+    assert retry_verdict(.Code(0), good) == 0
+    assert retry_verdict(.Code(1), bad) == 1
+    assert retry_verdict(.Code(0), bad) == 2
+    assert retry_verdict(.Code(1), good) == 2
+    assert retry_verdict(.Code(1), "") == 2
+    assert retry_verdict(.Code(0), "") == 2
+    assert retry_verdict(.Code(1), "leanox: line 1: invalid token") == 2
+    assert retry_verdict(.Signal(9), good) == 2
 }

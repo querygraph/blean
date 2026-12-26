@@ -1,0 +1,217 @@
+namespace blean
+
+// Wire numbers can be sparse and need not be in numerical order. Only
+// intern a name after resolving its prefix. Preserve component boundaries
+// and distinguish a numeric component from its decimal spelling.
+@derive(Eq, Hash)
+priv struct Component {
+    parent: u32,
+    text: str,
+    number: Option<u64>,
+}
+
+priv struct Reader {
+    renovated: bool = false,
+    graph: Graph = Graph {},
+    naturals: Option<(u32, u32)> = .None,
+    names: Map<u64, u32> = Map.new(),
+    levels: Map<u64, u32> = Map.new(),
+    exprs: Map<u64, u32> = Map.new(),
+    components: Map<Component, u32> = Map.new(),
+}
+
+priv fn unsupported(feature: str) -> Problem {
+    Problem { message: "unsupported export feature: $feature", declined: true }
+}
+
+priv fn resolve(table: Map<u64, u32>, value: std.json.Cursor) -> u32 fails { Problem, std.json.Bad } {
+    let id = value.as_u64()?
+    if table.lookup(id) is .Some(index) { return index }
+    fail Problem { message: "unresolved wire id $id" }
+}
+
+priv fn record(mut table: Map<u64, u32>, id: u64, index: u32) fails { Problem } {
+    if table.lookup(id) is .Some(_) { fail Problem { message: "duplicate wire id $id" } }
+    table.insert(id, index)
+}
+
+priv fn read_name(mut r: Reader, id: u64, tag: str, obj: std.json.Cursor)
+    fails { Problem, std.json.Bad } {
+    let parent = resolve(r.names, obj.field("pre")?)?
+    let piece = if tag == "num" {
+        Component { parent, text: "", number: .Some(obj.field("i")?.as_u64()?) }
+    } else {
+        let text = obj.field("str")?
+        let raw = text.raw()?
+        let parser = std.json.Pull.with_surrogates(raw, .Reject)
+        Component { parent, text: parser.read_str()?, number: .None }
+    }
+    if r.components.lookup(piece) is .Some(hit) {
+        record(mut r.names, id, hit)?
+        return
+    }
+    let index = r.graph.names.len().to_u32()
+    let last = match piece.number { .Some(n) => "$n", .None => piece.text.clone() }
+    r.graph.names.push(move last)
+    r.components.insert(move piece, index)
+    record(mut r.names, id, index)?
+}
+
+priv fn read_level(mut r: Reader, id: u64, tag: str, value: std.json.Cursor)
+    fails { Problem, std.json.Bad } {
+    let node: RawLevel = match tag {
+        "param" => .Param(resolve(r.names, value)?),
+        "succ" => .Succ(resolve(r.levels, value)?),
+        "max" | "imax" => {
+            let a = resolve(r.levels, value.index(0)?)?
+            let b = resolve(r.levels, value.index(1)?)?
+            if (try value.index(2)).is_ok() { fail Problem { message: "extra level operand" } }
+            if tag == "max" { RawLevel.Max(a, b) } else { RawLevel.Imax(a, b) }
+        },
+        _ => { fail unsupported(tag) },
+    }
+    record(mut r.levels, id, r.graph.levels.len().to_u32())?
+    r.graph.levels.push(node)
+}
+
+priv fn read_expr(mut r: Reader, id: u64, tag: str, value: std.json.Cursor)
+    fails { Problem, std.json.Bad } {
+    let node: Term = match tag {
+        "natVal" => {
+            let .Some((zero, succ)) = r.naturals else { fail unsupported("natural number literal without Nat") }
+            let digits = value.as_str()?
+            let n = std.num.parse_u64(digits) ?? 1000000
+            if n > 256 { fail limit("unary literal") }
+            let out = Term.Const(zero)
+            if n > 0 {
+                let step = r.graph.exprs.len().to_u32()
+                r.graph.exprs.push(.Const(succ))
+                for _ in 0..n {
+                    let prev = r.graph.exprs.len().to_u32()
+                    r.graph.exprs.push(out)
+                    out = .App(step, prev)
+                }
+            }
+            out
+        },
+        "sort" => .Sort(resolve(r.levels, value)?),
+        "bvar" => {
+            let index = value.as_u64()?
+            if index >= 4294967295 { fail limit("bound variable") }
+            .Var(index.to_u32())
+        },
+        "app" => .App(resolve(r.exprs, value.field("fn")?)?, resolve(r.exprs, value.field("arg")?)?),
+        "lam" | "forallE" | "letE" => {
+            let _ = resolve(r.names, value.field("name")?)?
+            let ty = resolve(r.exprs, value.field("type")?)?
+            let body = resolve(r.exprs, value.field("body")?)?
+            if tag == "letE" { Term.Let(ty, resolve(r.exprs, value.field("value")?)?, body) }
+            else if tag == "lam" { Term.Lam(ty, body) }
+            else { Term.Pi(ty, body) }
+        },
+        "const" => {
+            let name = resolve(r.names, value.field("name")?)?
+            let us = value.field("us")?
+            let levels: Vec<u32> = []
+            while us.next_elem()? is .Some(u) { levels.push(resolve(r.levels, u)?) }
+            let slot = r.graph.requests.len().to_u32()
+            r.graph.requests.push(Instance { name, levels })
+            Term.Const(slot)
+        },
+        _ => { fail unsupported(tag) },
+    }
+    record(mut r.exprs, id, r.graph.exprs.len().to_u32())?
+    r.graph.exprs.push(node)
+}
+
+priv fn read_decl(mut r: Reader, kind: Kind, obj: std.json.Cursor)
+    fails { Problem, std.json.Bad } {
+    let name = resolve(r.names, obj.field("name")?)?
+    if r.graph.signatures.lookup(name) is .Some(_) {
+        fail Problem { message: "duplicate declaration" }
+    }
+    if (kind == .Axiom || kind == .Opaque) && obj.field("isUnsafe")?.as_bool()? {
+        fail unsupported("unsafe declaration")
+    }
+    if kind == .Def && obj.field("safety")?.as_str()? != "safe" {
+        fail unsupported("unsafe or partial definition")
+    }
+    if obj.get_field("all")? is .Some(group) {
+        if resolve(r.names, group.index(0)?)? != name || (try group.index(1)).is_ok() {
+            fail unsupported("mutual declaration")
+        }
+    }
+    let params: Vec<u32> = []
+    let args: Vec<u32> = []
+    let names = obj.field("levelParams")?
+    while names.next_elem()? is .Some(n) {
+        let param = resolve(r.names, n)?
+        if params.contains(param) { fail Problem { message: "duplicate universe parameter" } }
+        args.push(Levels.parameter(mut r.graph.module.levels, params.len().to_u32())?)
+        params.push(param)
+    }
+    let type_id = resolve(r.exprs, obj.field("type")?)?
+    let body: u32 = if kind == .Axiom { 0 } else { resolve(r.exprs, obj.field("value")?)? }
+    r.graph.signatures.insert(name, Signature { kind, params, type_id, body })
+    let _ = instantiate(mut r.graph, Instance { name, levels: args }, 0)?
+}
+
+// There is one payload and, for a shared node, one wire id per row.
+// Do not silently ignore an unknown declaration or a second payload.
+priv fn read_row(mut r: Reader, row: std.json.Cursor, first: bool)
+    fails { Problem, std.json.Bad, std.Malformed } {
+    let fields = row
+    let tag = ""
+    let table = ""
+    let id: u64 = 0
+    while fields.next_field()? is .Some(f) {
+        let key = std.text.from_utf8_slice(f.key_raw)?
+        if key == "in" || key == "il" || key == "ie" {
+            if table != "" { fail Problem { message: "multiple wire indices" } }
+            table = move key
+            id = f.value.as_u64()?
+        } else {
+            if tag != "" || key == "" { fail Problem { message: "invalid export tag" } }
+            tag = move key
+        }
+    }
+    let payload = row.field(tag)?
+    if first {
+        if table != "" || tag != "meta" { fail unsupported("missing export header") }
+        let version = payload.field("format")?.field("version")?.as_str()?
+        r.renovated = version == "3.2.0"
+        if version != "3.1.0" && version != "3.2.0" { fail unsupported(version) }
+        return
+    }
+    match table {
+        "in" if tag == "num" || tag == "str" => read_name(mut r, id, tag, payload)?,
+        "il" => read_level(mut r, id, tag, payload)?,
+        "ie" => read_expr(mut r, id, tag, payload)?,
+        "" if tag == "inductive" => read_inductive(mut r, payload)?,
+        "" => {
+            let kind: Kind = match tag {
+                "axiom" => .Axiom,
+                "thm" => .Theorem,
+                "def" => .Def,
+                "opaque" => .Opaque,
+                _ => { fail unsupported(tag) },
+            }
+            read_decl(mut r, kind, payload)?
+        },
+        _ => { fail unsupported(tag) },
+    }
+}
+
+priv fn read_export(data: [u8]) -> Module fails { Problem, std.json.Bad, std.Malformed } {
+    let r = Reader {}
+    r.names.insert(0, 0)
+    r.levels.insert(0, 0)
+    let cursor = std.json.Cursor.new(data)
+    let first = true
+    while cursor.next_doc()? is .Some(row) {
+        read_row(mut r, row, first)?
+        first = false
+    }
+    if first { fail Problem { message: "empty export" } }
+    move r.graph.module
+}

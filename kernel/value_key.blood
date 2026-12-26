@@ -1,0 +1,257 @@
+namespace blean.kernel
+
+// A value's key names the term it stands for, with its environment
+// substituted in. Values split one term over environments in many ways,
+// so equal terms can have different ids. They always have equal keys.
+// Keys are worked out only for values that are compared.
+//
+// Keys are interned nodes. Constants and sorts hold canonical levels, and
+// a lambda's inferred type is written as a projection from no structure.
+priv const TYPE_OF: u32 = 4294967294
+
+// Keys guard against doing the same work again and again. A declaration
+// that has taken fewer steps than this is done sooner without them.
+priv const SMALL: u64 = 50000
+
+priv fn key_node(mut k: Machine, n: Node) -> u32 fails { Problem } {
+    let mask = k.key_slots.len() - 1
+    let h = hash_node(n)
+    let tag = tag_of(h)
+    let i = (h >> 7) & mask
+    loop {
+        let slot = k.key_slots[i]
+        if slot == 0 { break }
+        let id = slot & ID
+        if (slot ^ id) == tag && k.keys[id.to_u64()] == n { return id }
+        i = (i + 1) & mask
+    }
+    let id = k.keys.len().to_u32()
+    if id >= ID { fail limit("key arena") }
+    k.keys.push(n)
+    k.key_slots[i] = id | tag
+    if k.keys.len() * 2 > k.key_slots.len() { grow_keys(mut k) }
+    id
+}
+
+@cold
+priv fn grow_keys(mut k: Machine) {
+    let size = k.key_slots.len() * 2
+    let slots: Vec<u32> = Vec.filled(size, 0)
+    for id in 1..k.keys.len() {
+        let h = hash_node(k.keys[id])
+        let i = (h >> 7) & (size - 1)
+        while slots[i] != 0 { i = (i + 1) & (size - 1) }
+        slots[i] = id.to_u32() | tag_of(h)
+    }
+    k.key_slots = move slots
+}
+
+pub fn Machine.key(mut k: Machine, s: Store, v: u32) -> u32 fails { Problem } {
+    let hit = k.memo[v.to_u64()].key
+    if hit != 0 { return hit }
+    deeper(mut k)?
+    let r: u32 = match k.at(v) {
+        .Sort(l) => key_node(mut k, .Sort(l))?,
+        .Local(i) => key_node(mut k, .Local(i))?,
+        .Const(n, us) => key_node(mut k, .Const(n, us))?,
+        .App(f, _) => {
+            let x = k.key(s, f)?
+            for i in 0..k.arity(v) {
+                let y = k.key(s, k.argument(v, i))?
+                x = key_node(mut k, .App(x, y))?
+            }
+            x
+        },
+        .Lam(t, env) | .Pi(t, env) | .Thunk(t, env) => key_term(mut k, s, t, Frame { term: t, env }, 0, v)?,
+        .PiOf(t, env) => {
+            let x = key_term(mut k, s, t, Frame { term: t, env }, 0, v)?
+            key_node(mut k, .Proj(TYPE_OF, 0, x))?
+        },
+        .Proj(n, i, x) => { let y = k.key(s, x)?; key_node(mut k, .Proj(n, i, y))? },
+        .Nat(n) => key_node(mut k, .Nat(n))?,
+        .Str(n) => key_node(mut k, .Str(n))?,
+        .Bytes(n) => key_node(mut k, .Bytes(n))?,
+    }
+    k.depth -= 1
+    k.memo[v.to_u64()].key = r
+    r
+}
+
+// The key of `t` under `d` of its own binders, for value `v` whose frame
+// is `f`. Values never mention a binder, so nothing needs shifting.
+priv fn key_term(mut k: Machine, s: Store, t: u32, f: Frame, d: u32, v: u32) -> u32 fails { Problem } {
+    let loose = s.rows[t.to_u64()].loose
+    let node = s.rows[t.to_u64()].node
+    match node {
+        .Var(i) => {
+            if i < d { return key_node(mut k, .Var(i))? }
+            let x = variable(k, s, f, i - d)?
+            return k.key(s, x)?
+        },
+        .Nat(_) | .Str(_) | .Bytes(_) => { return key_node(mut k, node)? },
+        .Sort(l) => { let u = k.level(s, l, frame_context(k, f))?; return key_node(mut k, .Sort(u))? },
+        .Const(_, _) => { let c = k.eval(s, t, f)?; return k.key(s, c)? },
+        _ => {},
+    }
+    // Without the environment's variables the key is the same everywhere.
+    let own = (loose & LOOSE) <= d
+    let at: u64 = 0
+    if own {
+        at = pair(t, if (loose & HAS_LEVELS) != 0 { frame_context(k, f) } else { 0 })
+        let hit = k.fixed_keys.get(at)
+        if hit != NONE { return hit }
+    } else if s.rows[t.to_u64()].uses > 1 && d < 31 {
+        at = (t.to_u64() << 33) | (v.to_u64() << 5) | (d + 1).to_u64()
+        let hit = k.term_keys.get(at)
+        if hit != NONE { return hit }
+    }
+    deeper(mut k)?
+    let r: u32 = match node {
+        .App(a, b) => {
+            let y = key_part(mut k, s, b, f, d, v)?
+            let x = key_term(mut k, s, a, f, d, v)?
+            key_node(mut k, .App(x, y))?
+        },
+        .Lam(a, b) => {
+            let x = key_term(mut k, s, a, f, d, v)?
+            let y = key_term(mut k, s, b, f, d + 1, v)?
+            key_node(mut k, .Lam(x, y))?
+        },
+        .Pi(a, b) => {
+            let x = key_term(mut k, s, a, f, d, v)?
+            let y = key_term(mut k, s, b, f, d + 1, v)?
+            key_node(mut k, .Pi(x, y))?
+        },
+        .Let(a, b, c) => {
+            let x = key_term(mut k, s, a, f, d, v)?
+            let y = key_term(mut k, s, b, f, d, v)?
+            let z = key_term(mut k, s, c, f, d + 1, v)?
+            key_node(mut k, .Let(x, y, z))?
+        },
+        .Proj(n, i, e) => { let x = key_part(mut k, s, e, f, d, v)?; key_node(mut k, .Proj(n, i, x))? },
+        _ => { fail bad("variable in a stored term") },
+    }
+    k.depth -= 1
+    if own { k.fixed_keys.put(at, r) } else if at != 0 { k.term_keys.put(at, r) }
+    r
+}
+
+// The key of an argument. Outside of binders it is a value of its own,
+// which keeps its key for when a comparison gets that far.
+priv fn key_part(mut k: Machine, s: Store, t: u32, f: Frame, d: u32, v: u32) -> u32 fails { Problem } {
+    if d == 0 && (s.rows[t.to_u64()].loose & LOOSE) != 0 {
+        if s.rows[t.to_u64()].node is .App(_, _) | .Lam(_, _) | .Pi(_, _) | .Proj(_, _, _) {
+            let x = k.delay(s, t, f)?
+            return k.key(s, x)?
+        }
+    }
+    key_term(mut k, s, t, f, d, v)?
+}
+
+// Whether two values are the same term. Most pairs are settled by their
+// shape. Keys are worked out only for what remains, so a "no" from the
+// shape costs nothing to be wrong about: it only means more comparing.
+pub fn Machine.matching(mut k: Machine, s: Store, a: u32, b: u32) -> bool fails { Problem } {
+    matching(mut k, s, a, b, 3)?
+}
+
+priv fn matching(mut k: Machine, s: Store, a: u32, b: u32, d: u32) -> bool fails { Problem } {
+    if a == b { return true }
+    let (p, q) = (k.memo[a.to_u64()].key, k.memo[b.to_u64()].key)
+    if p != 0 && q != 0 { return p == q }
+    let (f, m) = outline(k, s, a)
+    let (g, n) = outline(k, s, b)
+    if f != NONE && g != NONE && (f != g || m != n) { return false }
+    if d > 0 {
+        match k.at(a) {
+            .App(_, _) => {
+                if k.at(b) is .App(_, _) {
+                    let i = k.arity(a)
+                    if i != k.arity(b) { return false }
+                    while i > 0 {
+                        i -= 1
+                        if !matching(mut k, s, k.argument(a, i), k.argument(b, i), d - 1)? { return false }
+                    }
+                    return matching(mut k, s, k.head(a), k.head(b), d - 1)?
+                }
+            },
+            .Lam(t, e) => {
+                match k.at(b) { .Lam(u, g) => { if t == u { return cells(mut k, s, e, g, d)? } }, _ => { return false } }
+            },
+            .Pi(t, e) => {
+                match k.at(b) { .Pi(u, g) => { if t == u { return cells(mut k, s, e, g, d)? } }, _ => { return false } }
+            },
+            .PiOf(t, e) => {
+                match k.at(b) { .PiOf(u, g) => { if t == u { return cells(mut k, s, e, g, d)? } }, _ => { return false } }
+            },
+            .Thunk(t, e) => { if k.at(b) is .Thunk(u, g) { if t == u { return cells(mut k, s, e, g, d)? } } },
+            .Proj(x, i, u) => {
+                if k.at(b) is .Proj(y, j, v) { return x == y && i == j && matching(mut k, s, u, v, d - 1)? }
+            },
+            .Sort(_) | .Local(_) | .Const(_, _) | .Nat(_) | .Str(_) | .Bytes(_) => {
+                // Only a thunk can stand for the same term under another id.
+                if !(k.at(b) is .Thunk(_, _)) { return false }
+            },
+        }
+    }
+    k.steps > SMALL && k.key(s, a)? == k.key(s, b)?
+}
+
+// One term in two environments. Both hold exactly the variables it uses.
+priv fn cells(mut k: Machine, s: Store, e: u32, g: u32, d: u32) -> bool fails { Problem } {
+    let (i, j) = (k.env_at[e.to_u64()].to_u64(), k.env_at[g.to_u64()].to_u64())
+    let n = k.env_at[e.to_u64() + 1].to_u64() - i
+    if k.env_at[g.to_u64() + 1].to_u64() - j != n || k.cells[i] != k.cells[j] { return false }
+    for c in 1..n {
+        let (x, y) = (k.cells[i + c], k.cells[j + c])
+        if x == y { continue }
+        if x == 0 || y == 0 { return false }
+        if !matching(mut k, s, x, y, d - 1)? { return false }
+    }
+    true
+}
+
+// The constant at the head of a value or an unevaluated argument, and how
+// many arguments it has. No constant means the shape says nothing.
+priv fn outline(k: Machine, s: Store, v: u32) -> (u32, u64) {
+    let n: u64 = 0
+    let h = v
+    if k.at(v) is .App(f, _) { h = f; n = k.arity(v) }
+    match k.at(h) {
+        .Const(name, _) => (name, n),
+        .Thunk(t, _) if n == 0 => {
+            let e = t
+            while s.rows[e.to_u64()].node is .App(f, _) { e = f; n += 1 }
+            if s.rows[e.to_u64()].node is .Const(name, _) { (name, n) } else { (NONE, 0) }
+        },
+        _ => (NONE, 0),
+    }
+}
+
+// Results about pairs are kept by id, and by key when both keys exist.
+priv fn known_pair(k: Machine, t: Table, a: u32, b: u32) -> bool {
+    if t.get(either(a, b)) != NONE { return true }
+    let (p, q) = (k.memo[a.to_u64()].key, k.memo[b.to_u64()].key)
+    p != 0 && q != 0 && t.get(either(p, q) | KEYED) != NONE
+}
+
+// Ids stay below 2^28, so this bit is free in a pair.
+priv const KEYED: u64 = 2147483648
+
+priv fn note_apart(mut k: Machine, a: u32, b: u32) {
+    k.apart.put(either(a, b), 1)
+    let (p, q) = (k.memo[a.to_u64()].key, k.memo[b.to_u64()].key)
+    if p != 0 && q != 0 { k.apart.put(either(p, q) | KEYED, 1) }
+}
+
+priv fn note_unequal(mut k: Machine, a: u32, b: u32) {
+    k.unequal.put(either(a, b), 1)
+    let (p, q) = (k.memo[a.to_u64()].key, k.memo[b.to_u64()].key)
+    if p != 0 && q != 0 { k.unequal.put(either(p, q) | KEYED, 1) }
+}
+
+priv fn note_same(mut k: Machine, a: u32, b: u32) {
+    k.same.put(either(a, b), 1)
+    let (p, q) = (k.memo[a.to_u64()].key, k.memo[b.to_u64()].key)
+    if p != 0 && q != 0 { k.same.put(either(p, q) | KEYED, 1) }
+}

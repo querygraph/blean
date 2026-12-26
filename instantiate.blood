@@ -1,0 +1,144 @@
+namespace blean
+
+// The reader resolves sparse wire ids before building expressions.
+// Const points to an instance request until the term has been lowered.
+@derive(Copy)
+priv enum RawLevel {
+    Zero,
+    Param(u32),
+    Succ(u32),
+    Max(u32, u32),
+    Imax(u32, u32),
+}
+
+@derive(Eq, Hash)
+priv struct Instance {
+    name: u32,
+    levels: Vec<u32>,
+}
+
+priv struct Signature {
+    kind: Kind,
+    params: Vec<u32>,
+    type_id: u32,
+    body: u32,
+}
+
+priv struct Subst {
+    owner: u32,
+    params: Vec<u32>,
+    levels: Vec<u32>,
+    expr_cache: Map<u32, u32> = Map.new(),
+    level_cache: Map<u32, u32> = Map.new(),
+}
+
+priv struct Graph {
+    levels: Vec<RawLevel> = [.Zero],
+    exprs: Vec<Term> = [],
+    requests: Vec<Instance> = [],
+    signatures: Map<u32, Signature> = Map.new(),
+    instances: Map<Instance, u32> = Map.new(),
+    module: Module = Module {},
+    names: Vec<str> = [""],
+    steps: u64 = 0,
+}
+
+priv fn spend(mut g: Graph, depth: u64) fails { Problem } {
+    if depth > 384 { fail limit("instance depth") }
+    if g.steps >= 8000000 { fail limit("instance work") }
+    g.steps += 1
+}
+
+priv fn specialize_level(mut g: Graph, id: u32, mut s: Subst, depth: u64) -> u32 fails { Problem } {
+    if id == 0 { return 0 }
+    spend(mut g, depth)?
+    if s.level_cache.lookup(id) is .Some(hit) { return hit }
+    let node = g.levels[id.to_u64()]
+    let result = match node {
+        .Zero => 0,
+        .Param(name) => {
+            let mut_index: u64 = 0
+            while mut_index < s.params.len() && s.params[mut_index] != name { mut_index += 1 }
+            if mut_index == s.params.len() { fail Problem { message: "undeclared level parameter" } }
+            s.levels[mut_index]
+        },
+        .Succ(a) => {
+            let n = specialize_level(mut g, a, mut s, depth + 1)?
+            Levels.succ(mut g.module.levels, n)?
+        },
+        .Max(a, b) | .Imax(a, b) => {
+            let left = specialize_level(mut g, a, mut s, depth + 1)?
+            let right = specialize_level(mut g, b, mut s, depth + 1)?
+            Levels.combine(mut g.module.levels, left, right, node is .Imax(_, _))?
+        },
+    }
+    s.level_cache.insert(id, result)
+    result
+}
+
+priv fn specialize_expr(mut g: Graph, id: u32, mut s: Subst, depth: u64) -> u32 fails { Problem } {
+    spend(mut g, depth)?
+    if s.expr_cache.lookup(id) is .Some(hit) { return hit }
+    let node = g.exprs[id.to_u64()]
+    let lowered: Term = match node {
+        .Sort(l) => .Sort(specialize_level(mut g, l, mut s, depth + 1)?),
+        .Var(i) => .Var(i),
+        .Const(index) => {
+            let req = g.requests[index.to_u64()].clone()
+            if req.name == s.owner { fail Problem { message: "recursive constant reference" } }
+            let args: Vec<u32> = []
+            for level in req.levels {
+                args.push(specialize_level(mut g, level, mut s, depth + 1)?)
+            }
+            let k = Instance { name: req.name, levels: args }
+            .Const(instantiate(mut g, move k, depth + 1)?)
+        },
+        .App(a, b) | .Pi(a, b) | .Lam(a, b) => {
+            let x = specialize_expr(mut g, a, mut s, depth + 1)?
+            let y = specialize_expr(mut g, b, mut s, depth + 1)?
+            if node is .App(_, _) { Term.App(x, y) }
+            else if node is .Pi(_, _) { Term.Pi(x, y) }
+            else { Term.Lam(x, y) }
+        },
+        .Let(a, b, c) => {
+            let x = specialize_expr(mut g, a, mut s, depth + 1)?
+            let y = specialize_expr(mut g, b, mut s, depth + 1)?
+            let z = specialize_expr(mut g, c, mut s, depth + 1)?
+            .Let(x, y, z)
+        },
+    }
+    let result = g.module.terms.len().to_u32()
+    let loose = loose_count(g.module, lowered)
+    g.module.loose.push(loose)
+    g.module.terms.push(lowered)
+    s.expr_cache.insert(id, result)
+    result
+}
+
+// Every generic declaration is checked under independent symbolic
+// parameters. A reference also materializes its exact specialization.
+// Memoizing by both name and levels keeps opaque heads distinct.
+priv fn instantiate(mut g: Graph, move k: Instance, depth: u64) -> u32 fails { Problem } {
+    spend(mut g, depth)?
+    if g.instances.lookup(k) is .Some(id) { return id }
+    let .Some(sig) = g.signatures.lookup(k.name) else {
+        fail Problem { message: "reference to unknown constant" }
+    }
+    if sig.params.len() != k.levels.len() { fail Problem { message: "wrong number of universes" } }
+    let s = Subst { owner: k.name, params: sig.params.clone(), levels: k.levels.clone() }
+    let ty = specialize_expr(mut g, sig.type_id, mut s, depth + 1)?
+    let body: u32 = if sig.kind == .Axiom { 0 } else {
+        specialize_expr(mut g, sig.body, mut s, depth + 1)?
+    }
+    if g.module.loose[ty.to_u64()] != 0 ||
+        (sig.kind != .Axiom && g.module.loose[body.to_u64()] != 0) {
+        fail Problem { message: "unbound variable in declaration" }
+    }
+    let name = g.names[k.name.to_u64()].clone()
+    let id = g.module.decls.len().to_u32()
+    g.module.decls.push(Declaration {
+        name, origin: k.name, kind: sig.kind, type_id: ty, body, end: g.module.terms.len(),
+    })
+    g.instances.insert(move k, id)
+    id
+}
