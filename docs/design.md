@@ -91,13 +91,12 @@ The last column distinguishes current code from future experiments.
 
 ## Remaining work
 
-1. Add a native, validating export reader for the supported fragment.
-   Compare its accepted declarations and failures with the existing
-   Gruszka path before widening coverage. Exercise sparse ids, forward
-   references, malformed levels and invalid name graphs.
-2. Extend conversion to symbolic universes, inductive families,
-   constructors, recursor reconstruction, quotients, projections and
-   primitives. Keep rejection fixtures alongside each addition.
+1. Finish the export kernel (`docs/kernel-design.md`): the two cases it
+   declines, and speed and memory on Mathlib. It reads and checks full
+   exports, so the Gruszka path is now only a comparison.
+2. Move the source checker onto the export kernel, so that inductive
+   families, quotients and primitives are not written twice. Keep
+   rejection fixtures alongside each addition.
 3. Bring in LeanOx's module and frontend work in layers. Start with import
    closure and visibility, then elaboration, unification, tactics and
    typeclass search. Compare emitted environments and proof terms.

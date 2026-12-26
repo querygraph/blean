@@ -46,7 +46,8 @@ priv fn verdict(status: std.sys.Exit, line: str) -> u8 {
 }
 
 // LeanOx ends with a line that counts what it checked. Without it, or if
-// it does not fit the exit code, there is no verdict.
+// it does not fit the exit code, there is no verdict. The one exception is
+// a block with the wrong recursors, which LeanOx rejects while reading.
 priv fn retry_verdict(status: std.sys.Exit, text: str) -> u8 {
     let errors: Option<u64> = .None
     for line in text.lines() {
@@ -55,6 +56,8 @@ priv fn retry_verdict(status: std.sys.Exit, text: str) -> u8 {
         if words.len() < 4 || words[1] != "declarations," || words[3] != "errors," { continue }
         errors = try { let _ = std.num.parse_u64(words[0])?; .Some(std.num.parse_u64(words[2])?) } catch { _ => .None }
     }
+    if status is .Code(1) && errors is .None && text.starts_with("leanox: line ") &&
+        text.contains(": wrong recursor set for ") { return 1 }
     match (status, errors) {
         (.Code(0), .Some(0)) => 0,
         (.Code(1), .Some(n)) if n > 0 => 1,
@@ -206,4 +209,8 @@ test "a retry needs a complete and consistent answer" {
     assert retry_verdict(.Code(0), "") == 2
     assert retry_verdict(.Code(1), "leanox: line 1: invalid token") == 2
     assert retry_verdict(.Signal(9), good) == 2
+    let block = "leanox: line 80: wrong recursor set for \n"
+    assert retry_verdict(.Code(1), block) == 1
+    assert retry_verdict(.Code(0), block) == 2
+    assert retry_verdict(.Code(2), block) == 2
 }
