@@ -70,7 +70,7 @@ pub struct Frame {
 priv fn frame(k: Machine, s: Store, term: u32, env: u32, base: u64, n: u32) -> Frame {
     Frame {
         term, env, base, n,
-        mask: s.rows[term.to_u64()].mask, at: k.env_at[env.to_u64()], loose: s.rows[term.to_u64()].loose,
+        mask: s.rows[term.to_u64()].mask, at: k.envs[env.to_u64()].at, loose: s.rows[term.to_u64()].loose,
     }
 }
 
@@ -98,6 +98,13 @@ priv const PROVEN: u64 = 2048
 priv const BROAD: u64 = 2048
 priv const BROAD_USED: u64 = 16
 
+// An environment: where its cells start and end, and the highest rank among
+// them. `app` is the application whose arguments these are, or 0. Its head
+// stands in place of the context, so the cells alone tell it from the others
+// and it is not in `slots`.
+@derive(Copy)
+pub struct Env { at: u32 = 0, end: u32 = 0, rank: u32 = 0, app: u32 = 0 }
+
 pub struct Machine {
     vals: Vec<Val> = [],
     memo: Vec<Memo> = [],
@@ -106,12 +113,7 @@ pub struct Machine {
     hashed: u64 = 0,
     // An environment is a universe context followed by its values.
     cells: Vec<u32> = [],
-    env_at: Vec<u32> = [],
-    env_rank: Vec<u32> = [],
-    // The application whose arguments these are, or 0. Its head stands in
-    // place of the context, so the cells alone tell it from the others and
-    // it is not in `slots`.
-    env_app: Vec<u32> = [],
+    envs: Vec<Env> = [],
     env_slots: Vec<u32> = Vec.filled(65536, 0),
     tmp: Vec<u32> = [],
     // The variables from index 63 on that a term uses, which its mask does
@@ -217,13 +219,8 @@ pub fn Machine.reset(mut k: Machine, s: Store) {
     if k.slots.len() > KEPT { k.slots = Vec.filled(65536, 0) } else { wipe(mut k.slots) }
     k.cells.clear()
     k.cells.push(0)
-    k.env_at.clear()
-    k.env_at.push(0)
-    k.env_at.push(1)
-    k.env_rank.clear()
-    k.env_rank.push(0)
-    k.env_app.clear()
-    k.env_app.push(0)
+    k.envs.clear()
+    k.envs.push(Env { at: 0, end: 1 })
     if k.env_slots.len() > KEPT { k.env_slots = Vec.filled(65536, 0) } else { wipe(mut k.env_slots) }
     k.constants.clear()
     for _ in 0..FIXED { k.constants.push((0, 0)) }
@@ -334,8 +331,8 @@ pub fn Machine.intern(mut k: Machine, v: Val) -> u32 fails { Problem } {
     if id >= ID { fail limit("value arena") }
     let rank: u32 = match v {
         .Local(i) => k.ranks[i.to_u64()],
-        .App(f, e) => std.num.max(k.rank(f), k.env_rank[e.to_u64()]),
-        .Lam(_, e) | .Pi(_, e) | .PiOf(_, e) | .Thunk(_, e) => k.env_rank[e.to_u64()],
+        .App(f, e) => std.num.max(k.rank(f), k.envs[e.to_u64()].rank),
+        .Lam(_, e) | .Pi(_, e) | .PiOf(_, e) | .Thunk(_, e) => k.envs[e.to_u64()].rank,
         .Proj(_, _, x) => k.rank(x),
         _ => 0,
     }
@@ -381,8 +378,8 @@ priv fn intern_env(mut k: Machine) -> u32 fails { Problem } {
         if slot == 0 { break }
         if (slot & (ID ^ 4294967295)) != tag { i = (i + 1) & mask; continue }
         let id = (slot & ID).to_u64()
-        let at = k.env_at[id].to_u64()
-        if k.env_at[id + 1].to_u64() - at == n {
+        let at = k.envs[id].at.to_u64()
+        if k.envs[id].end.to_u64() - at == n {
             let same = for j in 0..n {
                 if k.cells[at + j] != k.tmp[j] { break false }
             } else { true }
@@ -392,7 +389,8 @@ priv fn intern_env(mut k: Machine) -> u32 fails { Problem } {
     }
     // A new environment costs its size, or long ones would seem free.
     k.steps += n / 8
-    let id = k.env_rank.len().to_u32()
+    let id = k.envs.len().to_u32()
+    let at = k.cells.len().to_u32()
     let rank: u32 = 0
     for j in 0..n {
         let c = k.tmp[j]
@@ -400,11 +398,9 @@ priv fn intern_env(mut k: Machine) -> u32 fails { Problem } {
         if j > 0 { rank = std.num.max(rank, k.rank(c)) }
     }
     if k.cells.len() >= 2147483648 || id >= ID { fail limit("environment arena") }
-    k.env_at.push(k.cells.len().to_u32())
-    k.env_rank.push(rank)
-    k.env_app.push(0)
+    k.envs.push(Env { at, end: k.cells.len().to_u32(), rank })
     k.env_slots[i] = id | tag
-    if k.env_rank.len() * 2 > k.env_slots.len() { grow_envs(mut k) }
+    if k.envs.len() * 2 > k.env_slots.len() { grow_envs(mut k) }
     id
 }
 
@@ -412,8 +408,8 @@ priv fn intern_env(mut k: Machine) -> u32 fails { Problem } {
 priv fn grow_envs(mut k: Machine) {
     let size = k.env_slots.len() * 2
     let slots: Vec<u32> = Vec.filled(size, 0)
-    for id in 1..k.env_rank.len() {
-        let (a, b) = (k.env_at[id].to_u64(), k.env_at[id + 1].to_u64())
+    for id in 1..k.envs.len() {
+        let (a, b) = (k.envs[id].at.to_u64(), k.envs[id].end.to_u64())
         let h = hash_cells(k.cells.view_of()[a..b])
         let i = (h >> 7) & (size - 1)
         while slots[i] != 0 { i = (i + 1) & (size - 1) }
@@ -425,7 +421,7 @@ priv fn grow_envs(mut k: Machine) {
 // Variable `i` of `term` in an environment laid out for it, or zero.
 priv fn env_get(k: Machine, s: Store, term: u32, env: u32, i: u32) -> u32 {
     let mask = s.rows[term.to_u64()].mask
-    let start = k.env_at[env.to_u64()].to_u64() + 1
+    let start = k.envs[env.to_u64()].at.to_u64() + 1
     let one: u64 = 1
     if i < 63 {
         let bit = one << i.to_u64()
@@ -942,21 +938,21 @@ pub fn Machine.join(mut k: Machine, v: u32, base: u64, n: u64) -> u32 fails { Pr
     if k.at(v) is .App(f, e) {
         h = f
         k.tmp.push(h)
-        let at = k.env_at[e.to_u64()].to_u64()
-        for i in at + 1..k.env_at[e.to_u64() + 1].to_u64() { k.tmp.push(k.cells[i]) }
+        let at = k.envs[e.to_u64()].at.to_u64()
+        for i in at + 1..k.envs[e.to_u64()].end.to_u64() { k.tmp.push(k.cells[i]) }
     } else {
         k.tmp.push(h)
     }
     for i in base..base + n { k.tmp.push(k.stack[i]) }
     let args = intern_env(mut k)?
-    let old = k.env_app[args.to_u64()]
+    let old = k.envs[args.to_u64()].app
     if old != 0 { return old }
     let id = k.vals.len().to_u32()
     if id >= ID { fail limit("value arena") }
     k.vals.push(.App(h, args))
-    k.memo.push(Memo { rank: std.num.max(k.rank(h), k.env_rank[args.to_u64()]) })
+    k.memo.push(Memo { rank: std.num.max(k.rank(h), k.envs[args.to_u64()].rank) })
     k.link.push(k.link.len().to_u32())
-    k.env_app[args.to_u64()] = id
+    k.envs[args.to_u64()].app = id
     id
 }
 
@@ -989,8 +985,8 @@ priv fn join_stack(mut k: Machine, h: u32, base: u64, n: u64, back: bool) -> u32
         if slot == 0 { break }
         if (slot & (ID ^ 4294967295)) == tag {
             let id = (slot & ID).to_u64()
-            let at = k.env_at[id].to_u64()
-            if k.env_at[id + 1].to_u64() - at == n + 1 && k.cells[at] == h {
+            let at = k.envs[id].at.to_u64()
+            if k.envs[id].end.to_u64() - at == n + 1 && k.cells[at] == h {
                 let kept = k.cells.view_of()[at + 1..at + 1 + n]
                 let same = for j in 0..n {
                     if kept[j] != placed(given, n, j, back) { break false }
@@ -1004,12 +1000,13 @@ priv fn join_stack(mut k: Machine, h: u32, base: u64, n: u64, back: bool) -> u32
         i = (i + 1) & mask
     }
     if args != 0 {
-        let old = k.env_app[args.to_u64()]
+        let old = k.envs[args.to_u64()].app
         if old != 0 { return old }
     } else {
         // As in `intern_env`.
         k.steps += (n + 1) / 8
-        args = k.env_rank.len().to_u32()
+        args = k.envs.len().to_u32()
+        let start = k.cells.len().to_u32()
         let rank: u32 = 0
         k.cells.push(h)
         for j in 0..n {
@@ -1018,18 +1015,16 @@ priv fn join_stack(mut k: Machine, h: u32, base: u64, n: u64, back: bool) -> u32
             rank = std.num.max(rank, k.rank(c))
         }
         if k.cells.len() >= 2147483648 || args >= ID { fail limit("environment arena") }
-        k.env_at.push(k.cells.len().to_u32())
-        k.env_rank.push(rank)
-        k.env_app.push(0)
+        k.envs.push(Env { at: start, end: k.cells.len().to_u32(), rank })
         k.env_slots[i] = args | tag
-        if k.env_rank.len() * 2 > k.env_slots.len() { grow_envs(mut k) }
+        if k.envs.len() * 2 > k.env_slots.len() { grow_envs(mut k) }
     }
     let id = k.vals.len().to_u32()
     if id >= ID { fail limit("value arena") }
     k.vals.push(.App(h, args))
-    k.memo.push(Memo { rank: std.num.max(k.rank(h), k.env_rank[args.to_u64()]) })
+    k.memo.push(Memo { rank: std.num.max(k.rank(h), k.envs[args.to_u64()].rank) })
     k.link.push(k.link.len().to_u32())
-    k.env_app[args.to_u64()] = id
+    k.envs[args.to_u64()].app = id
     id
 }
 
@@ -1060,14 +1055,14 @@ pub fn Machine.head(k: Machine, v: u32) -> u32 { if k.at(v) is .App(f, _) { f } 
 @inline
 pub fn Machine.arity(k: Machine, v: u32) -> u64 {
     let .App(_, e) = k.at(v) else { return 0 }
-    (k.env_at[e.to_u64() + 1] - k.env_at[e.to_u64()] - 1).to_u64()
+    (k.envs[e.to_u64()].end - k.envs[e.to_u64()].at - 1).to_u64()
 }
 
 // Push the arguments of an application, first argument lowest.
 pub fn Machine.unpack(mut k: Machine, v: u32) -> (u32, u64) {
     let .App(f, e) = k.at(v) else { return (v, 0) }
-    let at = k.env_at[e.to_u64()].to_u64() + 1
-    let n = k.env_at[e.to_u64() + 1].to_u64() - at
+    let at = k.envs[e.to_u64()].at.to_u64() + 1
+    let n = k.envs[e.to_u64()].end.to_u64() - at
     for i in 0..n { k.stack.push(k.cells[at + i]) }
     (f, n)
 }
@@ -1075,7 +1070,7 @@ pub fn Machine.unpack(mut k: Machine, v: u32) -> (u32, u64) {
 @inline
 pub fn Machine.argument(k: Machine, v: u32, i: u64) -> u32 {
     let .App(_, e) = k.at(v) else { return v }
-    k.cells[k.env_at[e.to_u64()].to_u64() + 1 + i]
+    k.cells[k.envs[e.to_u64()].at.to_u64() + 1 + i]
 }
 
 // --- Binders ---------------------------------------------------------

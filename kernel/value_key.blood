@@ -231,9 +231,9 @@ priv fn matching(mut k: Machine, s: Store, a: u32, b: u32, d: u32) -> bool fails
 
 // One term in two environments. Both hold exactly the variables it uses.
 priv fn cells(mut k: Machine, s: Store, e: u32, g: u32, d: u32) -> bool fails { Problem } {
-    let (i, j) = (k.env_at[e.to_u64()].to_u64(), k.env_at[g.to_u64()].to_u64())
-    let n = k.env_at[e.to_u64() + 1].to_u64() - i
-    if k.env_at[g.to_u64() + 1].to_u64() - j != n || k.cells[i] != k.cells[j] { return false }
+    let (i, j) = (k.envs[e.to_u64()].at.to_u64(), k.envs[g.to_u64()].at.to_u64())
+    let n = k.envs[e.to_u64()].end.to_u64() - i
+    if k.envs[g.to_u64()].end.to_u64() - j != n || k.cells[i] != k.cells[j] { return false }
     for c in 1..n {
         let (x, y) = (k.cells[i + c], k.cells[j + c])
         if x == y { continue }
