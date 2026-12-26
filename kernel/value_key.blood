@@ -262,7 +262,11 @@ priv fn outline(k: Machine, s: Store, v: u32) -> (u32, u64) {
 
 // Results about pairs are kept by id, and by key when both keys exist.
 priv fn known_pair(k: Machine, t: Table, a: u32, b: u32) -> bool {
-    if t.get(either(a, b)) != NONE { return true }
+    t.get(either(a, b)) != NONE || known_keys(k, t, a, b)
+}
+
+@inline
+priv fn known_keys(k: Machine, t: Table, a: u32, b: u32) -> bool {
     let (p, q) = (k.memo[a.to_u64()].key, k.memo[b.to_u64()].key)
     p != 0 && q != 0 && t.get(either(p, q) | KEYED) != NONE
 }
@@ -277,13 +281,14 @@ priv fn note_apart(mut k: Machine, a: u32, b: u32) {
 }
 
 priv fn note_unequal(mut k: Machine, a: u32, b: u32) {
-    k.unequal.put(either(a, b), 1)
+    let (x, y) = (k.root(a), k.root(b))
+    k.unequal.put(either(x, y), 1)
     let (p, q) = (k.memo[a.to_u64()].key, k.memo[b.to_u64()].key)
     if p != 0 && q != 0 { k.unequal.put(either(p, q) | KEYED, 1) }
 }
 
 priv fn note_same(mut k: Machine, a: u32, b: u32) {
-    k.same.put(either(a, b), 1)
+    k.merge(a, b)
     let (p, q) = (k.memo[a.to_u64()].key, k.memo[b.to_u64()].key)
     if p != 0 && q != 0 { k.same.put(either(p, q) | KEYED, 1) }
 }

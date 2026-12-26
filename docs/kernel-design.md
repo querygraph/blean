@@ -287,9 +287,15 @@ declarations.
 **Comparison.** Two applications of one constant are compared by their
 arguments first, within the probe's limit. An argument is skipped if the
 constant's type makes it a proof: when the other arguments agree, both proofs
-have the same type. After the probe the order is the reference's. Both equal
-and unequal pairs are remembered. A wrong "unequal" could only cause a
-fallback.
+have the same type. After the probe the order is the reference's. Unequal
+pairs are remembered. A wrong "unequal" could only cause a fallback.
+
+Values known to be equal form sets (union-find), as in Lean's kernel. A
+successful comparison joins two sets, and so does a reduction or an unfolding, so
+that two values with a common reduct are equal at once. This replaced a table of
+equal pairs and took 1.3% of the instructions and 3% of the cycles off Mathlib.
+Failed argument lists are still remembered by id and not by set: they say
+something about those arguments and nothing about the values.
 
 Arithmetic on literals usually comes before unfolding, but a summand can take
 long to evaluate when the two sums are equal term by term. So an operation gets
@@ -370,6 +376,9 @@ the second review these all agreed:
 - 2,700 trials after comparisons could put off arithmetic, a third of them with a
   build that puts it off after one step and a third with keys from the first step.
   The first of these also accepts five large exports and rejects every bad case
+- 4,200 trials after equal values were kept in sets, with the same three builds.
+  All three accept the large exports and Mathlib without the reference kernel, and
+  the two special ones reject every bad case
 - 320 trials on the first 47 to 60 MB of Init, con-leche, Cedar and Mathlib, half of
   them with that build
 
@@ -425,6 +434,10 @@ Measured on Init and Mathlib, and taken out again:
   values too. It changed nothing.
 - A second caller for the main comparison function. The compiler then no longer
   merged it into its caller, and every library cost 11% more instructions.
+- Replacing arguments by the root of their set when an application is built. The
+  root may be the value that is not reduced yet, so reduction went in circles.
+- A recursion limit of 600,000 instead of 400,000. It helps one test of the Arena
+  and slows four, and it leaves less of the stack to spare.
 - Argument probes of 256, 1,024 or 32,768 steps instead of 4,096.
 - Comparing an application's type with the wanted one before building either. The
   type is usually needed again, so Mathlib took 0.4% more instructions.

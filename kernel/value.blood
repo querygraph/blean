@@ -149,6 +149,8 @@ pub struct Machine {
     unequal: Table = Table {},
     limit: u32 = 0,
     eager: bool = false,
+    // By value, one it is equal to, or itself. See `root`.
+    link: Vec<u32> = [],
     // Whether comparing arguments went too deep in this declaration.
     hasty: bool = false,
     // Whether arithmetic that takes long is passed over, and whether any was.
@@ -195,8 +197,10 @@ pub fn Machine.reset(mut k: Machine, s: Store) {
     k.vals.clear()
     k.hashed = 0
     k.memo.clear()
+    k.link.clear()
     k.vals.push(.Sort(0))
     k.memo.push(Memo {})
+    k.link.push(k.link.len().to_u32())
     if k.slots.len() > KEPT { k.slots = Vec.filled(65536, 0) } else { wipe(mut k.slots) }
     k.cells.clear()
     k.cells.push(0)
@@ -324,6 +328,7 @@ pub fn Machine.intern(mut k: Machine, v: Val) -> u32 fails { Problem } {
     }
     k.vals.push(v)
     k.memo.push(Memo { rank })
+    k.link.push(k.link.len().to_u32())
     k.slots[i] = id | tag
     k.hashed += 1
     if k.hashed * 2 > k.slots.len() { grow_values(mut k) }
@@ -932,6 +937,7 @@ pub fn Machine.join(mut k: Machine, v: u32, base: u64, n: u64) -> u32 fails { Pr
     if id >= ID { fail limit("value arena") }
     k.vals.push(.App(h, args))
     k.memo.push(Memo { rank: std.num.max(k.rank(h), k.env_rank[args.to_u64()]) })
+    k.link.push(k.link.len().to_u32())
     k.env_app[args.to_u64()] = id
     id
 }
@@ -984,6 +990,7 @@ priv fn join_fresh(mut k: Machine, h: u32, base: u64, n: u64) -> u32 fails { Pro
     if id >= ID { fail limit("value arena") }
     k.vals.push(.App(h, args))
     k.memo.push(Memo { rank: std.num.max(k.rank(h), k.env_rank[args.to_u64()]) })
+    k.link.push(k.link.len().to_u32())
     k.env_app[args.to_u64()] = id
     id
 }
@@ -1210,4 +1217,25 @@ pub fn Machine.check_decl(mut k: Machine, s: Store, d: u32) fails { Problem } {
     let b = Frame { term: decl.body, env: if s.rows[decl.body.to_u64()].loose == 0 { 0 } else { context } }
     let want = k.eval(s, decl.ty, a)?
     if !k.check(s, decl.body, b, want)? { fail bad("value has the wrong type") }
+}
+
+// Values known to be equal form sets, and each set has one root: what was
+// compared with success, and a value with what it reduces to. The root is
+// no better than the others, so it must never take the place of a value.
+// It may be the one that is not reduced, or mention other variables.
+pub fn Machine.root(mut k: Machine, v: u32) -> u32 {
+    let x = v
+    loop {
+        let y = k.link[x.to_u64()]
+        if y == x { return x }
+        let z = k.link[y.to_u64()]
+        if z == y { return y }
+        k.link[x.to_u64()] = z
+        x = z
+    }
+}
+
+pub fn Machine.merge(mut k: Machine, a: u32, b: u32) {
+    let (x, y) = (k.root(a), k.root(b))
+    if x < y { k.link[y.to_u64()] = x } else { k.link[x.to_u64()] = y }
 }

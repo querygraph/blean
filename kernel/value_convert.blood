@@ -2,13 +2,14 @@ namespace blean.kernel
 
 // Definitional equality on values, in the order of convert.blood. A true
 // answer is about typed values and holds for good, so it outlives the
-// declaration that asked.
+// declaration that asked, and it joins the two sets of equal values.
 pub fn Machine.equal(mut k: Machine, s: Store, a: u32, b: u32) -> bool fails { Problem } {
     if a == b { return true }
     let x = k.force(s, a)?
     let y = k.force(s, b)?
-    if x == y || known_pair(k, k.same, x, y) || (k.steps > SMALL && k.matching(s, x, y)?) { return true }
-    if known_pair(k, k.unequal, x, y) { return false }
+    let (rx, ry) = (k.root(x), k.root(y))
+    if rx == ry || known_keys(k, k.same, x, y) || (k.steps > SMALL && k.matching(s, x, y)?) { return true }
+    if k.unequal.get(either(rx, ry)) != NONE || known_keys(k, k.unequal, x, y) { return false }
     deeper(mut k)?
     let base = k.stack.len()
     let r = compare_values(mut k, s, x, y)?
@@ -19,7 +20,7 @@ pub fn Machine.equal(mut k: Machine, s: Store, a: u32, b: u32) -> bool fails { P
 }
 
 priv fn quick_values(mut k: Machine, s: Store, a: u32, b: u32) -> Answer fails { Problem } {
-    if a == b || known_pair(k, k.same, a, b) { return .Yes }
+    if a == b || k.root(a) == k.root(b) || known_keys(k, k.same, a, b) { return .Yes }
     match k.at(a) {
         .Lam(_, _) => { if k.at(b) is .Lam(_, _) { return known(closures(mut k, s, a, b)?) } },
         .Pi(_, _) | .PiOf(_, _) => { if is_pi(k, b) { return known(closures(mut k, s, a, b)?) } },

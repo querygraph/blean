@@ -235,6 +235,7 @@ pub fn Machine.core(mut k: Machine, s: Store, v: u32, cheap: bool) -> u32 fails 
         if cheap && seen.cheap != 0 { cur = seen.cheap; break }
     }
     k.depth -= 1
+    if first != cur { k.merge(first, cur) }
     if cheap {
         k.memo[first.to_u64()].cheap = cur
         k.memo[cur.to_u64()].cheap = cur
@@ -273,6 +274,7 @@ pub fn Machine.unfold(mut k: Machine, s: Store, v: u32, d: u32) -> u32 fails { P
     if r == NONE { k.stack.truncate(base + n); r = k.apply(s, value, base, n)? }
     k.stack.truncate(base)
     k.memo[v.to_u64()].delta = r
+    k.merge(v, r)
     r
 }
 
@@ -303,6 +305,7 @@ priv fn whnf_new(mut k: Machine, s: Store, v: u32) -> u32 fails { Problem } {
     }
     k.depth -= 1
     k.memo[first.to_u64()].full = cur
+    if first != cur { k.merge(first, cur) }
     k.memo[cur.to_u64()].full = cur
     cur
 }
