@@ -79,6 +79,9 @@ pub struct Recent { term: u32 = 4294967295, context: u32 = 0, value: u32 = 0, us
 
 priv const RECENT_USED: u64 = 5
 priv const RECENT: u64 = 1024
+priv const PROVEN: u64 = 2048
+priv const BROAD: u64 = 512
+priv const BROAD_USED: u64 = 16
 
 pub struct Machine {
     vals: Vec<Val> = [],
@@ -129,6 +132,12 @@ pub struct Machine {
     // Checked applications that others continue, each at a slot of its own.
     prefixes: Vec<Prefix> = [],
     evaluated: Vec<Recent> = [],
+    // The same for applications with more variables, which stand apart.
+    broad: Vec<(u32, u32, u32)> = [],
+    broad_used: Vec<u32> = [],
+    // The same for the types of terms, checked ones apart from the others.
+    proven: Vec<Recent> = [],
+    typed: Vec<Recent> = [],
     // By key. `same` also has pairs by id.
     same: Table = Table {},
     apart: Table = Table {},
@@ -198,6 +207,12 @@ pub fn Machine.reset(mut k: Machine, s: Store) {
     k.wide_ids = Map.new()
     k.evaluated.clear()
     for _ in 0..RECENT { k.evaluated.push(Recent {}) }
+    k.broad.clear()
+    for _ in 0..BROAD { k.broad.push((NONE, 0, 0)) }
+    if k.broad_used.is_empty() { k.broad_used = Vec.filled(BROAD * BROAD_USED, 0) }
+    k.proven.clear()
+    k.typed.clear()
+    for _ in 0..PROVEN { k.proven.push(Recent {}); k.typed.push(Recent {}) }
     k.prefixes.clear()
     for _ in 0..PREFIXES { k.prefixes.push(Prefix {}) }
     k.stack.clear()
@@ -603,15 +618,21 @@ priv fn constant_value(mut k: Machine, s: Store, name: u32, us: u32, f: Frame) -
 priv fn recall(k: Machine, s: Store, place: u64, t: u32, f: Frame) -> u32 {
     if k.evaluated[place].term != t { return 0 }
     let x = k.evaluated[place]
-    if (s.rows[t.to_u64()].loose & HAS_LEVELS) != 0 && x.context != frame_context(k, f) { return 0 }
+    if stood(k, s, x, t, f) { x.value } else { 0 }
+}
+
+// Was this kept for `t` with the variables it has in this frame?
+@inline
+priv fn stood(k: Machine, s: Store, x: Recent, t: u32, f: Frame) -> bool {
+    if (s.rows[t.to_u64()].loose & HAS_LEVELS) != 0 && x.context != frame_context(k, f) { return false }
     let rest = s.rows[t.to_u64()].mask
     let j: u64 = 0
     while rest != 0 {
-        if x.used[j] != frame_get(k, s, f, rest.trailing_zeros().to_u32()) { return 0 }
+        if x.used[j] != frame_get(k, s, f, rest.trailing_zeros().to_u32()) { return false }
         rest = rest & (rest - 1)
         j += 1
     }
-    x.value
+    true
 }
 
 // What to keep about a term that uses few enough variables.
@@ -634,10 +655,50 @@ priv fn few(s: Store, t: u32) -> bool {
     (mask >> 63) == 0 && mask.popcount() <= RECENT_USED
 }
 
+@inline
+priv fn broad(s: Store, t: u32) -> bool {
+    let mask = s.rows[t.to_u64()].mask
+    (mask >> 63) == 0 && mask.popcount() <= BROAD_USED
+}
+
+@inline(never)
+priv fn recall_broad(k: Machine, s: Store, t: u32, f: Frame) -> u32 {
+    let place = t.to_u64() & (BROAD - 1)
+    let (term, context, value) = k.broad[place]
+    if term != t { return 0 }
+    if (s.rows[t.to_u64()].loose & HAS_LEVELS) != 0 && context != frame_context(k, f) { return 0 }
+    let rest = s.rows[t.to_u64()].mask
+    let j = place * BROAD_USED
+    while rest != 0 {
+        if k.broad_used[j] != frame_get(k, s, f, rest.trailing_zeros().to_u32()) { return 0 }
+        rest = rest & (rest - 1)
+        j += 1
+    }
+    value
+}
+
+@inline(never)
+priv fn keep_broad(mut k: Machine, s: Store, t: u32, f: Frame, value: u32) {
+    let place = t.to_u64() & (BROAD - 1)
+    let rest = s.rows[t.to_u64()].mask
+    let j = place * BROAD_USED
+    while rest != 0 {
+        k.broad_used[j] = frame_get(k, s, f, rest.trailing_zeros().to_u32())
+        rest = rest & (rest - 1)
+        j += 1
+    }
+    k.broad[place] = (t, frame_context(k, f), value)
+}
+
 pub fn Machine.delay(mut k: Machine, s: Store, t: u32, f: Frame) -> u32 fails { Problem } {
     match s.rows[t.to_u64()].node {
         .Var(i) => variable(k, s, f, i)?,
-        .App(_, _) if s.rows[t.to_u64()].plain <= PLAIN_SIZE => k.eval(s, t, f)?,
+        .Const(_, _) | .Sort(_) => {
+            let c: u32 = if (s.rows[t.to_u64()].loose & HAS_LEVELS) != 0 { frame_context(k, f) } else { 0 }
+            let (have, v) = k.constants[fixed_slot(t, c)]
+            if have == pair(t, c) && v != 0 { v } else { k.eval(s, t, f)? }
+        },
+        .App(_, _) if s.rows[t.to_u64()].plain <= PLAIN_SIZE => eval_application(mut k, s, t, f)?,
         .App(_, _) | .Let(_, _, _) | .Proj(_, _, _) => {
             let env = k.close(s, t, f)?
             k.intern(.Thunk(t, env))?
@@ -697,48 +758,57 @@ pub fn Machine.eval(mut k: Machine, s: Store, t: u32, f: Frame) -> u32 fails { P
             k.depth -= 1
             r
         },
-        .App(_, _) => {
-            // Without variables the value is the same wherever this stands.
-            let loose = s.rows[t.to_u64()].loose
-            let fixed = (loose & LOOSE) == 0
-            let key: u64 = 0
-            let slot: u64 = 0
-            if fixed {
-                let c: u32 = if loose != 0 { frame_context(k, f) } else { 0 }
-                key = pair(t, c)
-                slot = fixed_slot(t, c)
-                let (have, v) = k.constants[slot]
-                if have == key && v != 0 { return v }
-            }
-            let place = t.to_u64() & (RECENT - 1)
-            let keep = !fixed && s.rows[t.to_u64()].uses > 1 && few(s, t)
-            if keep {
-                let v = recall(k, s, place, t, f)
-                if v != 0 { return v }
-            }
-            deeper(mut k)?
-            let n: u64 = 0
-            let head = t
-            while s.rows[head.to_u64()].node is .App(g, _) { head = g; n += 1 }
-            let base = k.stack.len()
-            for _ in 0..n { k.stack.push(0) }
-            let cur = t
-            let i = n
-            while s.rows[cur.to_u64()].node is .App(g, a) {
-                i -= 1
-                let x = k.delay(s, a, f)?
-                k.stack[base + i] = x
-                cur = g
-            }
-            let h = k.eval(s, head, f)?
-            let r = k.apply(s, h, base, n)?
-            k.stack.truncate(base)
-            k.depth -= 1
-            if fixed { k.constants[slot] = (key, r) }
-            if keep { k.evaluated[place] = recent(k, s, t, f, r) }
-            r
-        },
+        .App(_, _) => eval_application(mut k, s, t, f)?,
     }
+}
+
+@inline(never)
+priv fn eval_application(mut k: Machine, s: Store, t: u32, f: Frame) -> u32 fails { Problem } {
+    // Without variables the value is the same wherever this stands.
+    let loose = s.rows[t.to_u64()].loose
+    let fixed = (loose & LOOSE) == 0
+    let key: u64 = 0
+    let slot: u64 = 0
+    if fixed {
+        let c: u32 = if loose != 0 { frame_context(k, f) } else { 0 }
+        key = pair(t, c)
+        slot = fixed_slot(t, c)
+        let (have, v) = k.constants[slot]
+        if have == key && v != 0 { return v }
+    }
+    let place = t.to_u64() & (RECENT - 1)
+    let keep = !fixed && s.rows[t.to_u64()].uses > 1 && few(s, t)
+    if keep {
+        let v = recall(k, s, place, t, f)
+        if v != 0 { return v }
+    }
+    let wide = !fixed && !keep && s.rows[t.to_u64()].uses > 1 && broad(s, t)
+    if wide {
+        let v = recall_broad(k, s, t, f)
+        if v != 0 { return v }
+    }
+    deeper(mut k)?
+    let n: u64 = 0
+    let head = t
+    while s.rows[head.to_u64()].node is .App(g, _) { head = g; n += 1 }
+    let base = k.stack.len()
+    for _ in 0..n { k.stack.push(0) }
+    let cur = t
+    let i = n
+    while s.rows[cur.to_u64()].node is .App(g, a) {
+        i -= 1
+        let x = k.delay(s, a, f)?
+        k.stack[base + i] = x
+        cur = g
+    }
+    let h = k.eval(s, head, f)?
+    let r = k.apply(s, h, base, n)?
+    k.stack.truncate(base)
+    k.depth -= 1
+    if fixed { k.constants[slot] = (key, r) }
+    if keep { k.evaluated[place] = recent(k, s, t, f, r) }
+    if wide { keep_broad(mut k, s, t, f, r) }
+    r
 }
 
 // Apply to `n` values on the stack, first argument lowest. Nested lambdas

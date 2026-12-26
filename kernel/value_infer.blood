@@ -107,7 +107,13 @@ pub fn Machine.infer(mut k: Machine, s: Store, t: u32, f: Frame, check: bool) ->
     // A term used once is found through the term that uses it.
     let key: u64 = 0
     let keep = s.rows[t.to_u64()].uses > 1
-    if keep {
+    // With few variables no environment is made to look.
+    let small = keep && !(node is .Lam(_, _)) && few(s, t)
+    let place = t.to_u64() & (PROVEN - 1)
+    if small {
+        if k.proven[place].term == t && stood(k, s, k.proven[place], t, f) { return k.proven[place].value }
+        if !check && k.typed[place].term == t && stood(k, s, k.typed[place], t, f) { return k.typed[place].value }
+    } else if keep {
         let env = k.close(s, t, f)?
         key = pair(t, env)
         let hit = k.checked.get(key)
@@ -130,7 +136,10 @@ pub fn Machine.infer(mut k: Machine, s: Store, t: u32, f: Frame, check: bool) ->
     }
     k.stack.truncate(base)
     k.depth -= 1
-    if keep { if check { k.checked.put(key, r) } else { k.types.put(key, r) } }
+    if small {
+        let x = recent(k, s, t, f, r)
+        if check { k.proven[place] = x } else { k.typed[place] = x }
+    } else if keep { if check { k.checked.put(key, r) } else { k.types.put(key, r) } }
     r
 }
 

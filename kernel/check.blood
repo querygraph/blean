@@ -162,7 +162,7 @@ priv fn canonical_eq(mut k: Checker, s: Store, eq: u32) fails { Problem } {
     }
 }
 
-priv const RUN: u64 = 32
+priv const RUN: u64 = 128
 // A file with this much failed work is probably wrong. What is left goes
 // straight to the reference kernel, which stops at the first error.
 priv const PATIENCE: u64 = 20000000
