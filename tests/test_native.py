@@ -146,6 +146,19 @@ class NativeTests(unittest.TestCase):
             r = subprocess.run(["./blean", "native", source], capture_output=True, text=True)
             self.assertEqual(r.returncode, status, word + r.stderr)
 
+    def test_long_lines_and_the_end_of_the_file(self):
+        # The reader takes 4,096 bytes beyond a chunk, then more as needed.
+        head = '{"in":2,"str":{"pre":0,"str":"'
+        before = len(text(CONTROL[:-1]))
+        for end in (CHUNK, CHUNK + 4094, CHUNK + 4095, CHUNK + 4096, CHUNK + 4097, CHUNK + 80000, 3 * CHUNK + 7):
+            line = head + "x" * (end - before - len(head) - 3) + '"}}'
+            self.assertEqual(before + len(line), end)
+            data = text(CONTROL[:-1] + [line, CONTROL[-1]])
+            for d in (data, data[:-1]):
+                with self.subTest(end=end, newline=d is data):
+                    self.assertEqual(self.readers(d), "readers: same")
+                    self.assertEqual(self.native(d).returncode, 0)
+
     def arena(self, name):
         return lzma.open(Path(__file__).parent / "arena" / f"{name}.ndjson.xz").read()
 

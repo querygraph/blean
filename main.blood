@@ -119,15 +119,13 @@ priv fn execute(r: Request) -> u8
     needs { std.sys.Env, std.sys.Fs, std.sys.Stdio, std.sys.Process, std.sys.Threads, std.tasks.Tasks }
     fails { Problem, blean.kernel.Problem, std.sys.IoError, std.Malformed } {
     if r.mode == .Native && r.file.ends_with(".ndjson") {
-        let map = std.sys.Fs.mmap_ro_os(std.path.OsPath.from_str(r.file))?
-        defer { try { std.ReadMap.close(move map)? } catch { std.os.Errno { .. } => () } }
         if std.sys.Env.var("BLEAN_DIGESTS") is .Some(_) {
-            std.sys.Stdio.write_out(blean.kernel.print_digests(map.view_of())?)?
+            std.sys.Stdio.write_out(blean.kernel.print_digests(r.file)?)?
             return 2
         }
         let workers = if r.workers == 0 { 8 } else { r.workers }
         if std.sys.Env.var("BLEAN_COMPARE_READERS") is .Some(_) {
-            let answer = blean.kernel.compare_readers(map.view_of(), workers)?
+            let answer = blean.kernel.compare_readers(r.file, workers)?
             std.sys.Stdio.write_out("readers: $answer\n")?
             return if answer.starts_with("different") { 1 } else { 0 }
         }
@@ -136,7 +134,7 @@ priv fn execute(r: Request) -> u8
         }
         let notes = ""
         defer { if mode.notes { std.sys.Stdio.eprintln(notes.trim()) } }
-        let total = blean.kernel.check_export(map.view_of(), workers, mode, mut notes)?
+        let total = blean.kernel.check_export(r.file, workers, mode, mut notes)?
         std.sys.Stdio.write_out("checked $total declarations (Blood)\n")?
         return 0
     }

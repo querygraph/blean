@@ -241,8 +241,15 @@ priv fn admitted(move s: Store) -> Store needs { std.sys.Threads } fails { std.s
     }
 }
 
-pub fn print_digests(b: [u8]) -> str needs { std.sys.Threads } fails { Problem, std.sys.IoError } {
-    match std.sys.Thread.spawn(load(b)?, std.sys.Thread.Options { stack_bytes: .Some(STACK) }, { move x => describe(move x) }) {
+// Read the file the strict way. It is mapped only meanwhile.
+pub fn load_file(file: str) -> Store needs { std.sys.Fs } fails { Problem, std.sys.IoError } {
+    let map = std.sys.Fs.mmap_ro_os(std.path.OsPath.from_str(file))?
+    defer { try { std.ReadMap.close(move map)? } catch { std.os.Errno { .. } => () } }
+    load(map.view_of())?
+}
+
+pub fn print_digests(file: str) -> str needs { std.sys.Fs, std.sys.Threads } fails { Problem, std.sys.IoError } {
+    match std.sys.Thread.spawn(load_file(file)?, std.sys.Thread.Options { stack_bytes: .Some(STACK) }, { move x => describe(move x) }) {
         .Ok(t) => t.join(),
         .Err(e) => { fail e.error },
     }
@@ -291,15 +298,15 @@ priv fn since(t: u64) -> u64 { (std.perf.now_ns() - t) / 1000000 }
 
 // The number of declarations, once every task has succeeded. `notes` says
 // how each phase went, also when this fails.
-pub fn check_export(b: [u8], workers: u64, mode: Mode, mut notes: str) -> u64
-    needs { std.sys.Threads, std.tasks.Tasks } fails { Problem, std.sys.IoError } {
+pub fn check_export(file: str, workers: u64, mode: Mode, mut notes: str) -> u64
+    needs { std.sys.Fs, std.sys.Threads, std.tasks.Tasks } fails { Problem, std.sys.IoError } {
     let left: Vec<u64> = []
     let regular = false
     let t = std.perf.now_ns()
     if !mode.reference {
-        let store = match load_fast(b, workers) {
+        let store = match load_fast(file, workers) {
             .Some(s) => { regular = true; move s },
-            .None => load(b)?,
+            .None => load_file(file)?,
         }
         let how = if regular { "in parallel" } else { "the strict way" }
         notes.push("read $how: ${since(t)} ms\n")
@@ -312,12 +319,12 @@ pub fn check_export(b: [u8], workers: u64, mode: Mode, mut notes: str) -> u64
         left.sort()
         t = std.perf.now_ns()
     }
-    let store = load(b)?
+    let store = load_file(file)?
     let total = store.decls.len()
     // What the first pass accepted counts only for this very graph.
     let whole = mode.reference
     if regular {
-        let same = match load_fast(b, workers) {
+        let same = match load_fast(file, workers) {
             .Some(s) => graph_difference(s, store).is_empty(),
             .None => false,
         }

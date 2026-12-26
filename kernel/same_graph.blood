@@ -96,9 +96,10 @@ pub fn graph_difference(a: Store, b: Store) -> str {
 }
 
 // For tests: which reader takes a file, and whether both agree on it.
-pub fn compare_readers(b: [u8], workers: u64) -> str needs { std.tasks.Tasks } fails { Problem } {
-    let fast = load_fast(b, workers)
-    let strict = load(b)?
+pub fn compare_readers(file: str, workers: u64) -> str
+    needs { std.sys.Fs, std.tasks.Tasks } fails { Problem, std.sys.IoError } {
+    let fast = load_fast(file, workers)
+    let strict = load_file(file)?
     match fast {
         .Some(s) => {
             let d = graph_difference(s, strict)

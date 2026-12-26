@@ -222,6 +222,11 @@ From `ASTRA-REVIEW2.md`:
 Mathlib has 113,031,998 terms, 3.4 GiB at 32 bytes each. The rest of the
 6.0 GB is names, declarations, parsing buffers and the workers' tables.
 
+The export is read in chunks of 2 MiB into a buffer per parser and never held
+whole. Mapping it instead made its pages count as BLean's memory, 12.5 GB on
+Mathlib instead of 5.8 GB, and took twice as long to read Std. Only the strict
+reader still maps the file.
+
 ## 11. The fast kernel
 
 **Values.** A closure pairs a stored term with an environment of just the

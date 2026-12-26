@@ -3,7 +3,8 @@ namespace blean.kernel
 // Reads what lean4export writes, and only that: its exact spacing and key
 // order, ids counting up from the first, no term, name or level twice.
 // Chunks are parsed side by side and joined in file order, so ids need no
-// translation. A file that differs in any way is left to `load`.
+// translation. A file that differs in any way is left to `load`. The file is
+// read in pieces and never held whole.
 priv const CHUNK: u64 = 2097152
 
 pub struct Rows {
@@ -26,8 +27,10 @@ pub struct Rows {
     list_ids: Map<Vec<u32>, u32> = Map.new(),
     nats: Vec<std.bigint.BigInt> = [],
     strings: Vec<str> = [],
-    // Lines of other kinds, with how many rows came before each.
+    // Lines of other kinds, with how many rows came before each. They are
+    // copied to `text`, since what was read is gone when they are needed.
     others: Vec<Other> = [],
+    text: Vec<u8> = [],
 }
 
 @derive(Copy)
@@ -191,7 +194,9 @@ priv fn parse_line(mut r: Rows, b: [u8], from: u64, to: u64) fails { Irregular, 
         // Terms and names in any other form would get their ids from the
         // thread that joins the chunks, which does not own those ids.
         if !passed_on(b, p) { fail Irregular {} }
-        r.others.push(Other { from, to, nodes: r.nodes.len(), names: r.names.len(), levels: r.levels })
+        let start = r.text.len()
+        for c in b[from..to] { r.text.push(c) }
+        r.others.push(Other { from: start, to: r.text.len(), nodes: r.nodes.len(), names: r.names.len(), levels: r.levels })
         if starts(b, p, "{\"il\":") {
             p += 6
             let n = digits(b, mut p)?
@@ -298,12 +303,29 @@ priv fn count_uses(mut r: Rows) {
     r.outside.truncate(n)
 }
 
-// Parse the lines that start inside chunk `index`.
-priv fn parse_chunk(b: [u8], index: u64) -> Rows {
+// Read chunk `index` with the byte before it, and on to the end of the last
+// line that starts in it. Returns where the chunk itself ends in `into`.
+priv fn read_chunk(fd: std.os.Fd, size: u64, index: u64, mut into: std.bytes.Bytes) -> u64
+    needs { std.sys.Fs } fails { std.sys.IoError } {
+    into.clear()
+    let from = if index == 0 { 0u64 } else { index * CHUNK - 1 }
+    let to = std.num.min((index + 1) * CHUNK, size)
+    let more: u64 = 65536
+    let _ = std.sys.Fs.read_at(fd, from, to - from + 4096, mut into)?
+    let end = std.num.min(to - from, into.len())
+    while end > 0 && from + into.len() < size && std.bytes.find_byte(into.view_of(), end - 1, into.len(), 10) == into.len() {
+        if std.sys.Fs.read_at(fd, from + into.len(), more, mut into)? == 0 { break }
+        more *= 2
+    }
+    end
+}
+
+// Parse the lines that start inside chunk `index`. It is at the start of `b`
+// after the last byte of the chunk before, and ends at `end`.
+priv fn parse_chunk(b: [u8], index: u64, end: u64) -> Rows {
     let r = Rows { index }
-    let at = index * CHUNK
-    let end = std.num.min(at + CHUNK, b.len())
-    if at > 0 { at = std.bytes.find_byte(b, at - 1, b.len(), 10) + 1 }
+    let at: u64 = 0
+    if index > 0 { at = std.bytes.find_byte(b, 0, b.len(), 10) + 1 }
     r.nodes.reserve(CHUNK / 32)
     try {
         while at < end {
@@ -390,7 +412,7 @@ priv struct Sent { rows: u64 = 0, names: u64 = 1, levels: u64 = 0, lists: u64 = 
 // Add everything but a chunk's rows and names, which go to their threads. False if
 // the file is not regular after all.
 priv fn join_rows(mut l: Loader, mut sent: Sent, batches: std.sync.Channel<Batch>, more: std.sync.Channel<Vec<Component>>,
-    b: [u8], move r: Rows) -> bool
+    move r: Rows) -> bool
     needs { std.tasks.Tasks } fails { Problem } {
     let names = sent.names
     let levels = l.store.levels.len()
@@ -404,10 +426,10 @@ priv fn join_rows(mut l: Loader, mut sent: Sent, batches: std.sync.Channel<Batch
     // Levels first, since terms look at them. Then terms, then the rest.
     let level: u64 = levels
     for o in r.others {
-        if !starts(b, o.from, "{\"il\":") { continue }
+        if !starts(r.text, o.from, "{\"il\":") { continue }
         l.names.plain = names + o.names
         l.levels.plain = level
-        let line = b[o.from..o.to]
+        let line = r.text.view_of()[o.from..o.to]
         let p: u64 = 0
         expect(line, mut p, 123)?
         let _ = quoted(line, mut p)?
@@ -431,7 +453,7 @@ priv fn join_rows(mut l: Loader, mut sent: Sent, batches: std.sync.Channel<Batch
     let level_params = l.store.level_params.view_of()[sent.levels..l.store.level_params.len()].to_vec()
     let new_lists: Vec<Vec<u32>> = []
     for i in sent.lists..l.store.lists.len() { new_lists.push(l.store.lists[i].clone()) }
-    let Rows { nodes: terms, uses, outside, others, names: fresh, .. } = move r
+    let Rows { nodes: terms, uses, outside, others, text: b, names: fresh, .. } = move r
     if !fresh.is_empty() { let _ = more.send(move fresh) }
     sent.rows += terms.len()
     sent.levels = l.store.level_params.len()
@@ -446,16 +468,25 @@ priv fn join_rows(mut l: Loader, mut sent: Sent, batches: std.sync.Channel<Batch
         l.names.plain = names + o.names
         l.levels.plain = levels + o.levels
         l.exprs.plain = nodes + o.nodes
-        record(mut l, b[o.from..o.to])?
+        record(mut l, b.view_of()[o.from..o.to])?
     }
     true
 }
 
 // The file's store without an index, or none if `load` has to read it.
-pub fn load_fast(b: [u8], workers: u64) -> Option<Store> needs { std.tasks.Tasks } {
+pub fn load_fast(file: str, workers: u64) -> Option<Store> needs { std.sys.Fs, std.tasks.Tasks } {
+    // What goes wrong here is for the strict reader to say.
+    let fd = try { std.sys.Fs.open(file, .Read)? } catch { std.sys.IoError { .. } => { return .None } }
+    let size = try { std.sys.Fs.size(fd)? } catch { std.sys.IoError { .. } => 0 }
+    let r = if size == 0 { Option<Store>.None } else { load_open(fd, size, workers) }
+    try { std.sys.Fs.close(move fd)? } catch { std.sys.IoError { .. } => () }
+    r
+}
+
+priv fn load_open(fd: std.os.Fd, size: u64, workers: u64) -> Option<Store> needs { std.sys.Fs, std.tasks.Tasks } {
     let l = Loader { store: Store.new(false), apart: true }
     l.store.slots = []
-    let chunks = (b.len() + CHUNK - 1) / CHUNK
+    let chunks = (size + CHUNK - 1) / CHUNK
     let next = std.sync.Atomic.new(0u64)
     let done = std.sync.Channel.new<Rows>(workers * 2)
     let batches = std.sync.Channel.new<Batch>(workers * 2)
@@ -473,11 +504,16 @@ pub fn load_fast(b: [u8], workers: u64) -> Option<Store> needs { std.tasks.Tasks
         let parsers: Vec<std.tasks.Task<(), std.tasks.NoError>> = Vec.new_linear()
         for _ in 0..jobs {
             parsers.push_linear(fork {
+                let buffer = std.bytes.Bytes.with_capacity(CHUNK + 65536)
                 loop {
                     let _ = try { turns.recv()? } catch { std.sync.ChannelClosed {} => { break } }
                     let i = next.fetch_add(1, .Relaxed)
                     if i >= chunks { break }
-                    let _ = done.send(parse_chunk(b, i))
+                    let r = try {
+                        let end = read_chunk(fd, size, i, mut buffer)?
+                        parse_chunk(buffer.view_of(), i, end)
+                    } catch { std.sys.IoError { .. } => Rows { index: i, regular: false } }
+                    let _ = done.send(move r)
                 }
             })
         }
@@ -492,7 +528,7 @@ pub fn load_fast(b: [u8], workers: u64) -> Option<Store> needs { std.tasks.Tasks
             }
             if !good { break }
             let .Some(r) = waiting.remove(want) else { good = false; break }
-            let ok = try { join_rows(mut l, mut sent, batches, more, b, move r)? } catch { Problem { .. } => false }
+            let ok = try { join_rows(mut l, mut sent, batches, more, move r)? } catch { Problem { .. } => false }
             if !ok { good = false; next.store(chunks, .Relaxed); done.close(); break }
             let _ = turns.send(true)
         }
