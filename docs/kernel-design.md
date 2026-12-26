@@ -400,13 +400,19 @@ the differences listed in section 8, and none of them proves anything false. Abo
 hashes, one entry in each table, keys from the first step, or a new session for
 every declaration give the same verdicts.
 
-Its author also plants mistakes to see whether the tests notice. Of 14 planted
-here, one at a time, our own cases caught three and both sets together missed
-nine. `tools/reuse.py` now writes 284 exports, most of them wrong in one variable,
-universe level or binder and next to a right one. LeanOx agrees on all of them,
-and they run with `make test`. Only three of the mistakes are still not caught.
-Two swap unchecked types in for checked ones, but every part is checked before
-that could matter. For the third no wrong proof was found.
+Its author also plants mistakes to see whether the tests notice, and so do we, one
+at a time. Of 14 in the fast kernel's tables our own cases caught three, and both
+sets together missed nine. `tools/reuse.py` now writes 292 exports, most of them
+wrong in one variable, universe level, binder or argument and next to a right one.
+Stock Lean 4.38 and LeanOx agree on all of them, and they run with `make test`.
+Another 30 mistakes were planted in conversion, reduction, keys and inductive
+types. Three that could accept a wrong proof went unnoticed and have cases now: the
+extra arguments of a match in the wrong order, one key for a term under one binder
+and under two, and a family applied to other parameters than its own.
+
+Eight mistakes are still not caught. Most leave out a comparison of types that
+other checks imply, such as whether two proofs prove the same proposition. We
+believe they are harmless because of that, but this is an argument, not a test.
 
 Against the build before those fixes, 75 of 1,000 layout trials fail. The
 corruption trials alone, over 140,000 of them, never found that fault, because

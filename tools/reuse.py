@@ -94,11 +94,30 @@ class Export:
         return "".join(json.dumps(r, separators=(",", ":")) + "\n" for r in self.rows).encode()
 
 
-def equal(e, have, want):
+def long(e, proof):
+    """The same proof, after 65,536 steps of other work in one declaration.
+    The fast kernel compares whole terms only when a proof takes that long."""
+    ty = e.type
+    fun = e.pi([e.var(0)], e.var(1))
+    e.define("two", e.pi([ty, fun], e.pi([e.var(1)], e.var(2))),
+             e.lam([ty, fun, e.var(1)], e.app(e.var(1), e.app(e.var(1), e.var(0)))))
+    types = [e.A]
+    for _ in range(4):
+        types.append(e.pi([types[-1]], types[-1]))
+    f = e.app(e.const("two"), types[3])
+    for i in (2, 1, 0):
+        f = e.app(f, e.app(e.const("two"), types[i]))
+    f = e.app(f, e.lam([e.A], e.var(0)), e.a)
+    e.axiom("Q", e.pi([e.A], e.sort(0)))
+    e.axiom("q", e.app(e.const("Q"), f))
+    return e.app(e.lam([e.app(e.const("Q"), e.a)], proof), e.const("q"))
+
+
+def equal(e, have, want, ty=None, after=lambda e, proof: proof):
     """End with a proof of what holds for `have`, given as one for `want`."""
-    e.axiom("P", e.pi([e.A], e.sort(0)))
+    e.axiom("P", e.pi([e.A if ty is None else ty], e.sort(0)))
     e.axiom("h", e.app(e.const("P"), have))
-    e.define("t", e.app(e.const("P"), want), e.const("h"))
+    e.define("t", e.app(e.const("P"), want), after(e, e.const("h")))
 
 
 def twice(e, n, params=()):
@@ -177,6 +196,58 @@ def partial(same, bound):
     return e
 
 
+def binders(same):
+    """One term under one binder and under two, where it means something else."""
+    e = Export()
+    ty = e.pi([e.A], e.A)
+    e.axiom("g", e.pi([e.A, e.A], e.A))
+    e.axiom("k", e.pi([ty], e.A))
+    e.axiom("f", e.pi([e.A] * 3, e.A))
+
+    def function(i, j):
+        shared = e.app(e.const("f"), e.var(0), e.var(1), e.var(2))
+        inner = e.app(e.const("f"), e.var(0), e.var(i), e.var(j))
+        body = e.app(e.const("g"), e.app(e.const("k"), e.lam([e.A], inner)), shared)
+        return e.app(e.lam([e.A] * 3, body), e.a2, e.a)
+    equal(e, function(1, 2), function(1, 2) if same else function(2, 3), ty, long)
+    return e
+
+
+def two(e):
+    """A type T with the constructors T.x and T.y."""
+    e.axiom("f", e.pi([e.A, e.A], e.A))
+    e.axiom("f2", e.pi([e.A, e.A], e.A))
+    T, v, plain = e.const("T"), e.var, {"isUnsafe": False, "numParams": 0}
+    t, r, makers = e.name("T"), e.name("T.rec"), [e.name("T.x"), e.name("T.y")]
+    u, x, y = e.name("u"), e.const("T.x"), e.const("T.y")
+    given = [e.pi([T], e.sort("u")), e.app(v(0), x), e.app(v(1), y)]
+    rules = [{"ctor": c, "nfields": 0, "rhs": e.lam(given, v(1 - i))} for i, c in enumerate(makers)]
+    rec = {"all": [t], "k": False, "levelParams": [u], "name": r, "numIndices": 0, "numMinors": 2, "numMotives": 1,
+           "rules": rules, "type": e.pi([*given, T], e.app(v(3), v(0))), **plain}
+    ctors = [{"cidx": i, "induct": t, "levelParams": [], "name": c, "numFields": 0, "type": T, **plain}
+             for i, c in enumerate(makers)]
+    e.rows.append({"inductive": {"ctors": ctors, "recs": [rec], "types": [{
+        "all": [t], "ctors": makers, "hasEta": False, "hasLargeElim": True, "hasProjections": False,
+        "isImpredicative": False, "isK": False, "isRec": False, "levelParams": [], "name": t, "numIndices": 0,
+        "numNested": 0, "type": e.type, **plain}]}})
+
+
+def match(same, kind, wrong="order"):
+    """A definition by cases with two more arguments than it takes."""
+    e = Export()
+    two(e)
+    T, fun = e.const("T"), e.pi([e.A, e.A], e.A)
+    rec = e.app(e.const("T.rec", 1), e.lam([T], fun))
+    e.define("c", e.pi([T, fun, fun], fun), e.lam([T, fun, fun], e.app(rec, e.var(1), e.var(0), e.var(2))))
+    f, f2 = e.const("f"), e.const("f2")
+    e.define("m", e.pi([T], fun), e.lam([T], e.app(e.const("c"), e.var(0), f, f2)))
+    x = e.const("T.x")
+    have = e.app(e.const("c"), x, f, f2, e.a, e.a2) if kind == 0 else e.app(e.const("m"), x, e.a, e.a2)
+    other = e.app(f, e.a2, e.a) if wrong == "order" else e.app(f2, e.a, e.a2)
+    equal(e, have, e.app(f, e.a, e.a2) if same else other)
+    return e
+
+
 def cases():
     """Name, whether it is right, and the export."""
     for n in range(1, 21):
@@ -189,7 +260,11 @@ def cases():
             yield f"universe_{n}{end}", same, universe(n, same)
         yield "domain" + end, same, domain(same)
         yield "prefix" + end, same, prefix(same)
+        yield "binders" + end, same, binders(same)
         for x in (False, True):
+            yield f"match_{int(x)}{end}", same, match(same, x)
+            if not same:
+                yield f"match_{int(x)}_case{end}", same, match(same, x, "case")
             yield f"dropped_{int(x)}{end}", same, dropped(same, x)
             yield f"partial_{int(x)}{end}", same, partial(same, x)
 

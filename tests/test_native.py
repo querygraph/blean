@@ -167,6 +167,33 @@ class NativeTests(unittest.TestCase):
             with self.subTest(old=old):
                 self.check(data, status, "t: value has the wrong type" if old else "checked")
 
+    def test_a_family_with_other_parameters_that_reduces_away(self):
+        # T (p : Type) : Type, whose field has the type (fun _ => A) (T p). Lean
+        # rejects T (T p) there, though the field's type is A all the same.
+        for right in (True, False):
+            e = reuse.Export()
+            T, v, ty = e.const("T"), e.var, e.type
+
+            def field(p):
+                return e.app(e.lam([ty], e.A), e.app(T, p if right else e.app(T, p)))
+            motive = e.pi([e.app(T, v(0))], e.sort("u"))
+            minor = e.pi([field(v(1))], e.app(v(1), e.app(e.const("T.mk"), v(2), v(0))))
+            rec = e.pi([ty, motive, minor, e.app(T, v(2))], e.app(v(2), v(0)))
+            rhs = e.lam([ty, motive, minor, field(v(2))], e.app(v(1), v(0)))
+            t, mk, r = e.name("T"), e.name("T.mk"), e.name("T.rec")
+            same = {"isUnsafe": False, "numParams": 1}
+            e.rows.append({"inductive": {
+                "ctors": [{"cidx": 0, "induct": t, "levelParams": [], "name": mk, "numFields": 1,
+                           "type": e.pi([ty, field(v(0))], e.app(T, v(1))), **same}],
+                "recs": [{"all": [t], "k": False, "levelParams": [e.name("u")], "name": r, "numIndices": 0,
+                          "numMinors": 1, "numMotives": 1, "rules": [{"ctor": mk, "nfields": 1, "rhs": rhs}],
+                          "type": rec, **same}],
+                "types": [{"all": [t], "ctors": [mk], "hasEta": False, "hasLargeElim": True, "hasProjections": True,
+                           "isImpredicative": False, "isK": False, "isRec": True, "levelParams": [], "name": t,
+                           "numIndices": 0, "numNested": 0, "type": e.pi([ty], ty), **same}]}})
+            with self.subTest(right=right):
+                self.check(e.data(), 0 if right else 1, "checked" if right else "block's parameters")
+
     def test_order_of_declarations(self):
         # Lean's own replay would first add what a declaration needs.
         early = ['{"in":2,"str":{"pre":0,"str":"B"}}', '{"const":{"name":1,"us":[]},"ie":2}', definition(2, 0, 2)]
