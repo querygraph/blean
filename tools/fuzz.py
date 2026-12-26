@@ -212,8 +212,8 @@ def main():
     # Layout trials expect acceptance, so the originals must be accepted.
     good, skipped = [], 0
     for f in files:
-        with open(f) as g:
-            if a.match not in g.readline():
+        with open(f, "rb") as g:
+            if a.match.encode() not in g.readline():
                 continue
         if run([a.binary, "native", "-j", "2", f], a.timeout)[0] == 0:
             good.append(f)

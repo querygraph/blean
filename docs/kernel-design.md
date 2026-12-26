@@ -489,6 +489,33 @@ Measured on Init and Mathlib, and taken out again:
 - Unfolding down to where a definition's own parameters end, and sharing that
   between applications with more arguments.
 
+- Skipping arguments that a definition never reads, and settling applications of
+  an inductive type by their arguments alone. No fewer cycles, and up to 1% more
+  instructions.
+- Tables of fixed size inside the machine, whose bounds the compiler can see, and
+  looking up an environment once per application. At most 0.4%.
+
+Session length trades time for instructions. With eight workers on Mathlib:
+
+| Values kept | Instructions | Cycles | Seconds |
+| ---: | ---: | ---: | ---: |
+| 30,000 | 481 G | 188 G | 9.8 |
+| 100,000 | 461 G | 199 G | 10.2 |
+| 300,000 | 452 G | 217 G | 11.2 |
+| 1,000,000 | 444 G | 228 G | 11.8 |
+
+The longer ones also had larger tables of recent results. We keep the fastest,
+although the Arena ranks by instructions.
+
+Bounds checks take 16% of the instructions and 5% of the cycles on Std. This was
+measured by taking them out of the compiler's output. They are spread over the
+whole kernel, and a proof checker should keep them.
+
+Reading Mathlib takes 1.6 of the 9.5 seconds. The parsers wait half of that for
+the one thread that builds the rows. Only 1% of the rows can be finished within
+their own chunk, because terms refer to earlier ones all over the file, so that
+work cannot simply move to the parsers.
+
 On Mathlib two thirds of the steps are comparisons, but only 7% of those
 repeat an earlier one of the same worker. Declarations that take over 20 ms
 are 5% of the time, so the cost lies in ordinary small ones. Of the
