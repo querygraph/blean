@@ -291,6 +291,14 @@ have the same type. After the probe the order is the reference's. Both equal
 and unequal pairs are remembered. A wrong "unequal" could only cause a
 fallback.
 
+Arithmetic on literals usually comes before unfolding, but a summand can take
+long to evaluate when the two sums are equal term by term. So an operation gets
+2,000 steps in a comparison. If that is too few, the worker first tries to decide
+the pair by unfolding, passing over such operations, for at most 50,000 steps. It
+trusts only a "yes" from that attempt and records no "no". The Arena's
+`unfold-before-literal` went from 5.7 seconds to 4 ms, and the libraries cost the
+same as before.
+
 **Unfolding by cases** (`value_cases.blood`). A match unfolds to a `casesOn`,
 that to a recursor, and its rule to one case applied to a constructor's fields.
 When the value looked at is a constructor, the worker binds the fields and goes
@@ -359,6 +367,9 @@ the second review these all agreed:
 - 5,400 trials after arguments were checked by value, half of them with a build
   that uses keys from the first step. The normal build starts at 50,000, which
   no small export reaches
+- 2,700 trials after comparisons could put off arithmetic, a third of them with a
+  build that puts it off after one step and a third with keys from the first step.
+  The first of these also accepts five large exports and rejects every bad case
 - 320 trials on the first 47 to 60 MB of Init, con-leche, Cedar and Mathlib, half of
   them with that build
 
@@ -412,6 +423,8 @@ Measured on Init and Mathlib, and taken out again:
   reading it. Loading takes 5% fewer instructions but 13% more cycles.
 - Checking large applications, and those headed by a local variable, by their
   values too. It changed nothing.
+- A second caller for the main comparison function. The compiler then no longer
+  merged it into its caller, and every library cost 11% more instructions.
 - Argument probes of 256, 1,024 or 32,768 steps instead of 4,096.
 - Comparing an application's type with the wanted one before building either. The
   type is usually needed again, so Mathlib took 0.4% more instructions.

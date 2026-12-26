@@ -14,7 +14,7 @@ pub fn Machine.equal(mut k: Machine, s: Store, a: u32, b: u32) -> bool fails { P
     let r = compare_values(mut k, s, x, y)?
     k.stack.truncate(base)
     k.depth -= 1
-    if r { note_same(mut k, x, y) } else { note_unequal(mut k, x, y) }
+    if r { note_same(mut k, x, y) } else if !k.skipped { note_unequal(mut k, x, y) }
     r
 }
 
@@ -92,9 +92,16 @@ priv fn compare_values(mut k: Machine, s: Store, a: u32, b: u32) -> bool fails {
     loop {
         match offset_values(mut k, s, x, y)? { .Yes => { return true }, .No => { return false }, _ => {} }
         if !(k.open_value(x) || k.open_value(y)) || k.eager {
-            let v = k.native_step(s, x)?
+            let v = short_native(mut k, s, x)?
+            let w = if v == NONE { short_native(mut k, s, y)? } else { NONE }
+            if v == LONG || w == LONG {
+                if k.lazy { k.skipped = true; v = NONE; w = NONE } else {
+                    if unfold_first(mut k, s, x, y)? { return true }
+                    v = k.native_step(s, x)?
+                    w = if v == NONE { k.native_step(s, y)? } else { NONE }
+                }
+            }
             if v != NONE { return k.equal(s, v, y)? }
-            let w = k.native_step(s, y)?
             if w != NONE { return k.equal(s, x, w)? }
         }
         let (u, v, r) = lazy_values(mut k, s, x, y)?
@@ -123,6 +130,66 @@ priv fn compare_values(mut k: Machine, s: Store, a: u32, b: u32) -> bool fails {
         if string_values(mut k, s, x, y)? || string_values(mut k, s, y, x)? { return true }
     }
     unit_values(mut k, s, x, y)?
+}
+
+// The result of a native operation that took too long to finish here.
+priv const LONG: u32 = 4294967294
+priv const SHORT: u64 = 2000
+priv const TRY_FIRST: u64 = 50000
+
+// `native_step`, but not for long.
+@inline
+priv fn short_native(mut k: Machine, s: Store, v: u32) -> u32 fails { Problem } {
+    if !(k.at(v) is .App(_, _)) || (k.memo[v.to_u64()].flags & PLAIN) != 0 { return NONE }
+    let .Const(name, _) = k.at(k.head(v)) else { return k.native_step(s, v)? }
+    if s.names[name.to_u64()].parent != s.known.nat { return k.native_step(s, v)? }
+    limited_native(mut k, s, v)?
+}
+
+@inline(never)
+priv fn limited_native(mut k: Machine, s: Store, v: u32) -> u32 fails { Problem } {
+    let (fence, depth, eager) = (k.fence, k.depth, k.eager)
+    let (base, terms) = (k.stack.len(), k.terms.len())
+    let mine = k.steps + SHORT
+    if mine >= fence { return k.native_step(s, v)? }
+    k.fence = mine
+    let r = try { k.native_step(s, v)? } catch {
+        Problem { message, declined } => {
+            if !declined || k.steps <= mine { k.fence = fence; fail Problem { message, declined } }
+            k.depth = depth
+            k.eager = eager
+            k.stack.truncate(base)
+            k.terms.truncate(terms)
+            LONG
+        },
+    }
+    k.fence = fence
+    r
+}
+
+// Two sums can be equal term by term although a summand takes long to
+// evaluate, so unfolding comes first then, for a while.
+@inline(never)
+priv fn unfold_first(mut k: Machine, s: Store, a: u32, b: u32) -> bool fails { Problem } {
+    k.lazy = true
+    k.skipped = true
+    let (fence, depth, eager) = (k.fence, k.depth, k.eager)
+    let (base, terms) = (k.stack.len(), k.terms.len())
+    k.fence = std.num.min(fence, k.steps + TRY_FIRST)
+    // Failing says as little as a "no": the usual order comes next.
+    let r = try { k.equal(s, a, b)? } catch {
+        Problem { .. } => {
+            k.depth = depth
+            k.eager = eager
+            k.stack.truncate(base)
+            k.terms.truncate(terms)
+            false
+        },
+    }
+    k.fence = fence
+    k.lazy = false
+    k.skipped = false
+    r
 }
 
 priv fn string_values(mut k: Machine, s: Store, a: u32, b: u32) -> bool fails { Problem } {
@@ -156,7 +223,10 @@ priv fn lazy_values(mut k: Machine, s: Store, a: u32, b: u32) -> (u32, u32, Prog
         left = false
     } else {
         let (m, n) = (s.decls[d.to_u64()].height, s.decls[e.to_u64()].height)
-        if m > n { right = false }
+        let (p, q) = if k.lazy { (operates(k, s, d), operates(k, s, e)) } else { (false, false) }
+        // Unfolding an operation evaluates its last argument.
+        if p != q { if p { left = false } else { right = false } }
+        else if m > n { right = false }
         else if m < n { left = false }
         else if d == e && m > 0 && m < NONE && k.at(a) is .App(_, _) && k.at(b) is .App(_, _) {
             if long_probe(mut k, s, a, b)? { return (a, b, .Same) }
@@ -169,6 +239,13 @@ priv fn lazy_values(mut k: Machine, s: Store, a: u32, b: u32) -> (u32, u32, Prog
         .No => (x, y, .Different),
         .Unknown => (x, y, .More),
     }
+}
+
+@inline(never)
+priv fn operates(k: Machine, s: Store, d: u32) -> bool {
+    let name = s.decls[d.to_u64()].name
+    for o in k.ops { if o == name { return true } }
+    false
 }
 
 // Compare the arguments to the end before unfolding both sides. If that goes
@@ -232,7 +309,7 @@ priv fn probe(mut k: Machine, s: Store, a: u32, b: u32) -> bool fails { Problem 
     if k.steps > SMALL && k.key(s, a)? == k.key(s, b)? { return true }
     if known_pair(k, k.apart, a, b) { return false }
     if spine_values(mut k, s, name, a, b, n)? { return true }
-    note_apart(mut k, a, b)
+    if !k.skipped { note_apart(mut k, a, b) }
     false
 }
 
