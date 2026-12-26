@@ -7,3 +7,6 @@ Apache License, Version 2.0
 
 The reference kernel in kernel/ follows Lean's C++ kernel rule by rule.
 tests/train/init-start.ndjson.xz is the start of an export of Lean's Init.
+
+The exports in tests/arena are from the Lean Kernel Arena
+https://github.com/leanprover/lean-kernel-arena (Apache License, Version 2.0).

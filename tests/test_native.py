@@ -4,6 +4,7 @@ Needs no network and no other checker. Every case runs with the default and
 the reference kernel, at one and eight workers.
 """
 import json
+import lzma
 import os
 from pathlib import Path
 import subprocess
@@ -144,6 +145,18 @@ class NativeTests(unittest.TestCase):
             source.write_text(f"prelude\ndef {word} : Type := Prop\n")
             r = subprocess.run(["./blean", "native", source], capture_output=True, text=True)
             self.assertEqual(r.returncode, status, word + r.stderr)
+
+    def arena(self, name):
+        return lzma.open(Path(__file__).parent / "arena" / f"{name}.ndjson.xz").read()
+
+    def test_a_power_too_large_to_compute_is_not_zero(self):
+        self.check(self.arena("nat-pow-huge"), 1, "natPowTwoHuge: value has the wrong type")
+
+    def test_arguments_that_are_dropped_in_the_end(self):
+        # Only the fast kernel can do this one.
+        for jobs in ("1", "8"):
+            r = self.native(self.arena("discarded-argument-chain"), jobs)
+            self.assertEqual(r.returncode, 0, r.stdout + r.stderr)
 
     def test_notes_are_there_when_a_check_fails(self):
         r = self.native(text(WRONG), BLEAN_NOTES="1")

@@ -147,6 +147,8 @@ pub struct Machine {
     unequal: Table = Table {},
     limit: u32 = 0,
     eager: bool = false,
+    // Whether comparing arguments went too deep in this declaration.
+    hasty: bool = false,
     ops: Vec<u32> = [],
     depth: u32 = 0,
     steps: u64 = 0,
@@ -1068,6 +1070,7 @@ pub fn Machine.check_decl(mut k: Machine, s: Store, d: u32) fails { Problem } {
     k.fence = MACHINE_FUEL
     k.depth = 0
     k.eager = false
+    k.hasty = false
     let us: Vec<u32> = []
     // This stops at the most parameters a level can have, so it comes first.
     for i in 0..s.lists[decl.params.to_u64()].len() { us.push(k.levels.parameter(i.to_u32())?) }

@@ -159,7 +159,7 @@ priv fn lazy_values(mut k: Machine, s: Store, a: u32, b: u32) -> (u32, u32, Prog
         if m > n { right = false }
         else if m < n { left = false }
         else if d == e && m > 0 && m < NONE && k.at(a) is .App(_, _) && k.at(b) is .App(_, _) {
-            if probe(mut k, s, a, b)? { return (a, b, .Same) }
+            if long_probe(mut k, s, a, b)? { return (a, b, .Same) }
         }
     }
     if left { let u = k.unfold(s, a, d)?; x = k.core(s, u, true)? }
@@ -171,6 +171,27 @@ priv fn lazy_values(mut k: Machine, s: Store, a: u32, b: u32) -> (u32, u32, Prog
     }
 }
 
+// Compare the arguments to the end before unfolding both sides. If that goes
+// too deep once, unfolding comes first for the rest of the declaration: a
+// function may drop the very arguments that are so long to compare.
+priv fn long_probe(mut k: Machine, s: Store, a: u32, b: u32) -> bool fails { Problem } {
+    if k.hasty { return guess(mut k, s, a, b)? }
+    let (depth, eager) = (k.depth, k.eager)
+    let (base, terms) = (k.stack.len(), k.terms.len())
+    try { probe(mut k, s, a, b)? } catch {
+        Problem { message, declined } => {
+            if !declined || k.steps > k.fence { fail Problem { message, declined } }
+            k.hasty = true
+            k.depth = depth
+            k.eager = eager
+            k.stack.truncate(base)
+            k.terms.truncate(terms)
+            k.cut.put(either(a, b), 1)
+            false
+        },
+    }
+}
+
 // Try the arguments before anything else, but not for long: unfolding may
 // settle at once what the arguments only settle after a deep search. A
 // guess that runs out leaves no trace, and the usual order takes over.
@@ -179,7 +200,7 @@ priv fn guess(mut k: Machine, s: Store, a: u32, b: u32) -> bool fails { Problem 
     if k.head(a) != k.head(b) || k.cut.get(either(a, b)) != NONE { return false }
     let (fence, depth, eager) = (k.fence, k.depth, k.eager)
     let (base, terms) = (k.stack.len(), k.terms.len())
-    let mine = k.steps + std.num.clamp(k.steps / 8, GUESS, LONG_GUESS)
+    let mine = k.steps + (if k.hasty { GUESS } else { std.num.clamp(k.steps / 8, GUESS, LONG_GUESS) })
     if mine >= fence { return probe(mut k, s, a, b)? }
     k.fence = mine
     let r = try { probe(mut k, s, a, b)? } catch {

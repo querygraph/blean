@@ -91,6 +91,7 @@ priv fn compare(mut k: Checker, s: Store, a: u32, b: u32) -> bool fails { Proble
     loop {
         match offsets(mut k, s, x, y)? { .Yes => { return true }, .No => { return false }, _ => {} }
         if ((k.flags(s, x) | k.flags(s, y)) & HAS_LOCALS) == 0 || k.eager {
+            if k.outgrows(s, x, y)? || k.outgrows(s, y, x)? { return false }
             let v = k.native_step(s, x)?
             if v != NONE { return k.equal(s, v, y)? }
             let w = k.native_step(s, y)?

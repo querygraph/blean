@@ -10,10 +10,11 @@ kernel, as fast as the best Rust kernels. There is no `GOALS.md` in the
 repository or its history, so the target is "Remaining work" in `design.md`.
 
 `blean native FILE.ndjson` uses this kernel. On the 492 small Arena cases it
-gets 490 right and declines 2, with no wrong verdict. It accepts every large
+gets all 492 right at one and at eight workers. It accepts every large
 export tried, from Lean 4.34.0-rc2 to 4.38.0-rc1. On x86 Linux commit
 `a1410fd` ran the Arena's full set with its own tool: 499 scored cases right, the
-same two declined, none wrong. With eight workers on a shared virtual machine
+other two, `nat-pow-huge` and `discarded-argument-chain`, declined, none wrong. Both
+are decided since, which the full set has yet to confirm there. With eight workers on a shared virtual machine
 Mathlib took 47.9 s and 12.4 GB, `cslib` 16.2 s and `navier-stokes-euler` 13.9 s.
 Seconds on an Apple M-series Mac with eight
 workers, including reading the file:
@@ -214,7 +215,8 @@ From `ASTRA-REVIEW2.md`:
 | Notes for every phase, also on failure | Done, `BLEAN_NOTES=1` |
 | Test that delays the first chunk | Not done. The bound follows from how turns are given out. |
 | Levels with more than 128 parameters in the reference | Not done, declined |
-| 2 GiB stacks, `discarded-argument-chain` | Open |
+| `discarded-argument-chain` | Fixed. Once comparing arguments goes too deep, unfolding comes first for the rest of the declaration. |
+| 2 GiB stacks | Open |
 
 ## 10. Size on Mathlib
 

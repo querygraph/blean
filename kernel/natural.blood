@@ -163,6 +163,36 @@ pub fn Checker.native_step(mut k: Checker, s: Store, t: u32) -> u32 fails { Prob
     k.number(s, r)?
 }
 
+// Is `t` a power or shift too large to compute, and `u` a literal that is
+// not? Then they differ: the first is at least 2^MAX_BITS.
+pub fn Checker.outgrows(mut k: Checker, s: Store, t: u32, u: u32) -> bool fails { Problem } {
+    let n = match k.at(s, u) {
+        .Nat(n) => n,
+        .Const(name, _) if name != NONE && name == s.known.zero => 0,
+        _ => { return false },
+    }
+    let .App(f, y) = k.at(s, t) else { return false }
+    let .App(g, x) = k.at(s, f) else { return false }
+    let .Const(name, us) = k.at(s, g) else { return false }
+    let op = operation(s, name)
+    let one: u32 = 1
+    if us != 0 || (op != 3 && op != 12) || (s.native & k.native & (one << op)) == 0 { return false }
+    let a = literal(mut k, s, x)?
+    if a == NONE { return false }
+    let b = literal(mut k, s, y)?
+    if b == NONE || k.big(s, n).bit_len() > MAX_BITS { return false }
+    exceeds(op, k.big(s, a), k.big(s, b))
+}
+
+// Whether a power (3) or left shift (12) is certainly 2^MAX_BITS or more.
+priv fn exceeds(op: u32, a: std.bigint.BigInt, b: std.bigint.BigInt) -> bool {
+    let bits = a.bit_len()
+    if bits == 0 || (op == 3 && bits == 1) { return false }
+    let .Some(e) = small(b) else { return true }
+    if e >= MAX_BITS { return true }
+    (if op == 3 { (bits - 1) * e } else { bits - 1 + e }) >= MAX_BITS
+}
+
 // Results that fit in 64 bits, for operands below 2^31.
 priv fn small_operation(op: u32, p: u64, q: u64) -> Option<u64> {
     match op {
@@ -191,4 +221,8 @@ test "literal operations agree with Lean at the edges" {
     assert compute(12, n(0), huge)? == n(0)
     assert compute(3, n(1), huge)? == n(1)
     assert power(n(2), huge) is .None
+    assert exceeds(3, n(2), huge) && exceeds(3, n(3), n(MAX_BITS)) && exceeds(12, n(1), huge)
+    assert !exceeds(3, n(1), huge) && !exceeds(3, n(0), huge) && !exceeds(12, n(0), huge)
+    assert !exceeds(3, n(2), n(MAX_BITS - 1)) && exceeds(3, n(2), n(MAX_BITS))
+    assert !exceeds(12, n(3), n(MAX_BITS - 2)) && exceeds(12, n(3), n(MAX_BITS - 1))
 }
