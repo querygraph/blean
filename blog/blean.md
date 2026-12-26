@@ -8,7 +8,7 @@ BLean checks Lean proofs, and it is written in [Blood](https://blood-lang.org/).
 
 Its first commit is from 1:11 pm on Christmas Day. At 2:53 the next morning it was [merged](https://github.com/leanprover/lean-kernel-arena/pull/601) into the [Lean Kernel Arena](https://arena.lean-lang.org/), where programs that check Lean proofs are compared in public. The Arena gives them all the same files. Some hold correct proofs, up to the whole of Mathlib. Others hold something false, dressed up as a proof.
 
-**BLean is the very first Blood submission to the Arena.** Blood was so new there that our pull request also had to add it to the list of languages, next to Rust, Lean, OCaml and the rest.
+**BLean is the very first Blood submission to the Arena.** Blood was so new there that our pull request also had to add it to the list of languages, next to Rust, Lean, OCaml and the rest, and upload the Blood logo for the board to show.
 
 Of the 502 tests that count, BLean got **502 right**. Eleven of the 35 checkers on the board can say that today.
 
