@@ -318,6 +318,20 @@ class NativeTests(unittest.TestCase):
                     self.assertEqual(r.returncode, 0 if ok else 1, r.stdout + r.stderr)
                     self.assertIn("has the wrong type" if not ok else "" if extra else " 0 left", r.stderr)
 
+    def test_segmented_first_error(self):
+        # The earliest mistake is in the last namespace. Enough later
+        # mistakes in the first one can send the rest straight to retry.
+        names = ['{"in":%d,"str":{"pre":0,"str":"G%d"}}' % (j + 1, j) for j in range(8)]
+        rows = [META, *names, *ROWS[1:], '{"il":2,"succ":1}', '{"ie":2,"sort":2}']
+        for i in range(8193):
+            rows.append('{"in":%d,"str":{"pre":%d,"str":"x%d"}}' % (i + 9, 1 + i % 8, i))
+            bad = i == 7 or (8 <= i <= 320 and i % 8 == 0)
+            rows.append(definition(i + 9, 2 if bad else 0, 1))
+        for jobs in ("1", "4"):
+            result = self.native(text(rows), jobs)
+            self.assertEqual(result.returncode, 1, result.stderr)
+            self.assertIn("G7.x7: value has the wrong type", result.stderr)
+
     def test_notes_are_there_when_a_check_fails(self):
         r = self.native(text(WRONG), BLEAN_NOTES="1")
         for phase in ("read in parallel", "fast kernel: 1 tasks, 1 left", "reference kernel: 1 tasks"):

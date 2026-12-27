@@ -1,0 +1,46 @@
+namespace blean.kernel
+
+// A declaration can be the ancestor of another, or have name zero.
+// The names have a different order from the tasks. One has no task.
+test "name segments keep file order and cover every task once" {
+    let s = Store.new(true)
+    let a = s.name(Component { parent: 0, text: "a", number: .None })?
+    let b = s.name(Component { parent: 0, text: "b", number: .None })?
+    let x = s.name(Component { parent: b, text: "x", number: .None })?
+    let u = s.name(Component { parent: a, text: "u", number: .None })?
+    let _ = s.name(Component { parent: a, text: "unused", number: .None })?
+    let y = s.name(Component { parent: b, text: "y", number: .None })?
+    let v = s.name(Component { parent: a, text: "v", number: .None })?
+    let ty = s.append(.Sort(0))?
+    for name in [0u32, x, v, b, u, y, a] {
+        let d = s.declare(Decl { name, kind: .Axiom, params: 0, ty })?
+        s.tasks.push(.Declare(d))
+    }
+    let (order, ends) = by_names(s, 3)
+    assert order == [2, 4, 6, 1, 3, 5, 0]
+    assert ends == [3, 6, 7]
+    assert segments(s, 4, false) == 0
+    s.tasks = Vec.filled(8192, .Declare(0))
+    assert segments(s, 4, false) == 8
+    assert segments(s, 1, false) == 0 && segments(s, 4, true) == 0
+}
+
+// Leave the first segment to a slow worker. A second worker drains the
+// rest, including an empty segment, and takes the end of the first.
+test "a helper can finish a segment before its owner returns" {
+    let cursors: Vec<std.sync.Atomic<u64>> = []
+    for start in [0u64, 7, 7] { cursors.push(std.sync.Atomic.new(start)) }
+    let w = Work {
+        store: Store.new(true), mode: Mode {}, next: std.sync.Atomic.new(0u64),
+        failed: std.sync.Atomic.new(18446744073709551615u64),
+        wasted: std.sync.Atomic.new(0u64), first: std.sync.Latch.new(1),
+        ends: [7, 7, 9], cursors: move cursors,
+    }
+    let (a,b) = (3u64,3u64)
+    let (x,y) = (false,false)
+    assert take_run(w, mut a, mut x) == (0,4)
+    assert take_run(w, mut b, mut y) == (7,9)
+    assert take_run(w, mut b, mut y) == (4,7)
+    assert take_run(w, mut a, mut x) == (0,0)
+    assert take_run(w, mut b, mut y) == (0,0)
+}
