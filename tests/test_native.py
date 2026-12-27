@@ -266,6 +266,38 @@ class NativeTests(unittest.TestCase):
         wrong["thm"]["value"] = json.loads(rows[same - 1])["thm"]["value"]
         self.check(text([*rows, json.dumps(wrong, separators=(",", ":"))]), 1, "fine: value has the wrong type")
 
+    def test_a_guess_that_ends_inside_a_function_type(self):
+        # def ignore : Type -> Type := fun _ => Prop
+        # axiom witness : ignore A, where A is a long chain of function types in a `let`
+        # def outer : Type := forall _ : Type, let _ : ignore Prop := witness; Prop
+        # Comparing A with Prop is given up amid the chain. The sorts seen there
+        # must not count for `outer`, which lives in Type 1.
+        rows = [META, *(f'{{"in":{i},"str":{{"pre":0,"str":"{x}"}}}}' for i, x in ((1, "ignore"), (2, "witness"), (3, "outer"))),
+                '{"il":1,"succ":0}', '{"il":2,"succ":1}']
+        ids = iter(range(20000))
+
+        def term(kind, value):
+            i = next(ids)
+            rows.append(json.dumps({"ie": i, kind: value}, separators=(",", ":"), sort_keys=True))
+            return i
+
+        def pi(a, b):
+            return term("forallE", {"binderInfo": "default", "body": b, "name": 0, "type": a})
+
+        prop, one, two = (term("sort", i) for i in range(3))
+        rows.append(definition(1, pi(one, one), term("lam", {"binderInfo": "default", "body": prop, "name": 0, "type": one})))
+        ignore, chain = term("const", {"name": 1, "us": []}), prop
+        for _ in range(4900):
+            chain = pi(pi(prop, prop), chain)
+        chain = term("letE", {"body": chain, "name": 0, "nondep": True, "type": one, "value": prop})
+        rows.append(json.dumps({"axiom": {"isUnsafe": False, "levelParams": [], "name": 2,
+                                          "type": term("app", {"arg": chain, "fn": ignore})}}, separators=(",", ":")))
+        let = term("letE", {"body": prop, "name": 0, "nondep": True, "type": term("app", {"arg": prop, "fn": ignore}),
+                            "value": term("const", {"name": 2, "us": []})})
+        outer = pi(one, let)
+        self.check(text([*rows, definition(3, one, outer)]), 1, "outer: value has the wrong type")
+        self.check(text([*rows, definition(3, two, outer)]), 0, "checked 3 declarations")
+
     def arena(self, name):
         return lzma.open(Path(__file__).parent / "arena" / f"{name}.ndjson.xz").read()
 
@@ -282,10 +314,9 @@ class NativeTests(unittest.TestCase):
         for name, ok, e in reuse.cases():
             for extra in ({}, {"BLEAN_REFERENCE": "1"}):
                 with self.subTest(name, **extra):
-                    r = self.native(e.data(), "1", **extra)
+                    r = self.native(e.data(), "1", BLEAN_NOTES="1", **extra)
                     self.assertEqual(r.returncode, 0 if ok else 1, r.stdout + r.stderr)
-                    if not ok:
-                        self.assertIn("has the wrong type", r.stderr)
+                    self.assertIn("has the wrong type" if not ok else "" if extra else " 0 left", r.stderr)
 
     def test_notes_are_there_when_a_check_fails(self):
         r = self.native(text(WRONG), BLEAN_NOTES="1")

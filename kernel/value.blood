@@ -46,6 +46,16 @@ pub struct Memo {
     flags: u32 = 0,
 }
 
+// All there is about a value, on one cache line: what it is, what was found
+// out about it, one it is equal to, or itself (see `root`), and how many
+// arguments it has. Its key counts only in session `age`.
+@derive(Copy)
+pub struct Rec {
+    val: Val = .Sort(0), memo: Memo = Memo {}, link: u32 = 0, given: u32 = 0, age: u32 = 0,
+    // Fills the line.
+    spare: u32 = 0,
+}
+
 priv const PROP_KNOWN: u32 = 2
 priv const PROP: u32 = 4
 priv const UNIT_KNOWN: u32 = 8
@@ -70,7 +80,7 @@ pub struct Frame {
 priv fn frame(k: Machine, s: Store, term: u32, env: u32, base: u64, n: u32) -> Frame {
     Frame {
         term, env, base, n,
-        mask: s.rows[term.to_u64()].mask, at: k.envs[env.to_u64()].at, loose: s.rows[term.to_u64()].loose,
+        mask: s.rows[term.to_u64()].mask, at: env + HEADER, loose: s.rows[term.to_u64()].loose,
     }
 }
 
@@ -98,31 +108,48 @@ priv const PROVEN: u64 = 2048
 priv const BROAD: u64 = 2048
 priv const BROAD_USED: u64 = 16
 
-// An environment: where its cells start and end, and the highest rank among
-// them. `app` is the application whose arguments these are, or 0. Its head
-// stands in place of the context, so the cells alone tell it from the others
-// and it is not in `slots`.
-@derive(Copy)
-pub struct Env { at: u32 = 0, end: u32 = 0, rank: u32 = 0, app: u32 = 0 }
+// An environment is known by its place in `cells`. There stand the number of
+// its cells, the highest rank of its values, and the application whose
+// arguments they are, or 0. Then come the cells: the universe context or, for
+// arguments, the head they are applied to, and the values.
+priv const HEADER: u32 = 3
+
+@inline
+priv fn start_of(e: u32) -> u64 { (e + HEADER).to_u64() }
+
+@inline
+priv fn size_of(k: Machine, e: u32) -> u64 { k.cells[e.to_u64()].to_u64() }
+
+@inline
+priv fn rank_of(k: Machine, e: u32) -> u32 { k.cells[e.to_u64() + 1] }
+
+@inline
+priv fn app_of(k: Machine, e: u32) -> u32 { k.cells[e.to_u64() + 2] }
 
 pub struct Machine {
-    vals: Vec<Val> = [],
-    memo: Vec<Memo> = [],
+    recs: Vec<Rec> = [],
     slots: Vec<u32> = Vec.filled(65536, 0),
     // Values in `slots`.
     hashed: u64 = 0,
-    // An environment is a universe context followed by its values.
+    // The environments, one after another. See `HEADER`.
     cells: Vec<u32> = [],
-    envs: Vec<Env> = [],
     env_slots: Vec<u32> = Vec.filled(65536, 0),
+    // Environments in `env_slots`.
+    hashed_envs: u64 = 0,
     tmp: Vec<u32> = [],
     // The variables from index 63 on that a term uses, which its mask does
-    // not tell apart: a list of indices for each term that has any.
+    // not tell apart: a list of indices for each term that has any. The lists
+    // are in `wide_cells`, one after another, each after its length. A list
+    // is known by the place of that. The one at 0 is empty.
     wide: Table = Table {},
-    wide_lists: Vec<Vec<u32>> = [[]],
-    wide_ids: Map<Vec<u32>, u32> = Map.new(),
+    wide_cells: Vec<u32> = [0],
+    wide_slots: Vec<u32> = Vec.filled(1024, 0),
+    // Lists in `wide_slots`.
+    wide_lists: u64 = 0,
+    // The values of the binders on the way, and argument terms waiting to be
+    // delayed. Whoever catches a failure must cut both back to where they were,
+    // or a caller finds what the failed work left. Nothing else here is a stack.
     stack: Vec<u32> = [],
-    // Argument terms waiting to be delayed.
     terms: Vec<u32> = [],
     // Types and ranks of the locals, and the local of each rank and type.
     locals: Vec<u32> = [],
@@ -164,8 +191,6 @@ pub struct Machine {
     unequal: Table = Table {},
     limit: u32 = 0,
     eager: bool = false,
-    // By value, one it is equal to, or itself. See `root`.
-    link: Vec<u32> = [],
     // Whether comparing arguments went too deep in this declaration.
     hasty: bool = false,
     // Whether arithmetic that takes long is passed over, and whether any was.
@@ -182,6 +207,22 @@ pub struct Machine {
     fixed_keys: Table = Table {},
     term_keys: Table = Table {},
     ready: bool = false,
+    // Sessions so far.
+    session: u32 = 0,
+    // Where open values and environments start. See `OPEN`.
+    open: u64 = 1,
+    open_cells: u64 = 4,
+    // The next closed value and the place of the next closed environment, how
+    // many of those there are, and whether there is no more room.
+    closed: u32 = 1,
+    closed_cells: u32 = 4,
+    closed_envs: u32 = 1,
+    crowded: bool = true,
+    closed_slots: Vec<u32> = [0],
+    closed_env_slots: Vec<u32> = [0],
+    // How much `nats` and `bytes` hold, and how much `wide` does, in words.
+    kept: u64 = 0,
+    kept_wide: u64 = 0,
     // By declaration, whether it takes cases. See value_cases.blood.
     shapes: Vec<u32> = [],
     cases: Vec<Cases> = [],
@@ -193,8 +234,27 @@ pub struct Machine {
 priv const PLAIN_SIZE: u16 = 1000
 priv const MACHINE_FUEL: u64 = 100000000
 priv const MACHINE_DEPTH: u32 = 400000
-// Values kept from one declaration to the next, at most.
+// Open values kept from one declaration to the next, at most.
 priv const SESSION: u64 = 30000
+
+// A value that mentions no variable is closed. It means the same in every
+// declaration, and large files use the same ones all over. So closed values
+// have the ids below `OPEN`, a power of two, and all others the ids from
+// there on, and environments are parted likewise at `OPEN_CELLS`. A session
+// ends by wiping what is open, and keeps the closed part with all that was
+// found out about it. What is kept must not refer to anything wiped. When
+// the closed part is full, further closed values go to the open part, and
+// the session ends by wiping everything.
+//
+// The first session goes without a closed part, as if that were full, so
+// that a small file does not pay for one. Its ids start at the bottom.
+priv const OPEN: u32 = 262144
+priv const OPEN_CELLS: u32 = 2097152
+// The most that a session leaves of numbers and byte arrays, and of lists of
+// variables, in words of 32 bits. Each is stored twice and in blocks of its own,
+// which counts as `APIECE` words more.
+priv const KEPT_WORDS: u64 = 1048576
+priv const APIECE: u64 = 32
 // A table that one large declaration grew past this starts small again, so
 // that the next ones find their entries in cache.
 priv const KEPT: u64 = 65536
@@ -208,25 +268,98 @@ priv fn tag_of(h: u64) -> u32 { (h >> 60).to_u32() << 28 }
 
 priv fn wipe(mut v: Vec<u32>) { for i in 0..v.len() { v[i] = 0 } }
 
+// Start over with nothing known but the levels of the store. A machine
+// serves one store.
 pub fn Machine.reset(mut k: Machine, s: Store) {
-    k.vals.clear()
-    k.hashed = 0
-    k.memo.clear()
-    k.link.clear()
-    k.vals.push(.Sort(0))
-    k.memo.push(Memo {})
-    k.link.push(k.link.len().to_u32())
-    if k.slots.len() > KEPT { k.slots = Vec.filled(65536, 0) } else { wipe(mut k.slots) }
-    k.cells.clear()
-    k.cells.push(0)
-    k.envs.clear()
-    k.envs.push(Env { at: 0, end: 1 })
-    if k.env_slots.len() > KEPT { k.env_slots = Vec.filled(65536, 0) } else { wipe(mut k.env_slots) }
+    if k.recs.is_empty() {
+        // Value 0 stands for none, and environment 0 is empty.
+        k.recs = [Rec {}]
+        k.cells = [1, 0, 0, 0]
+    } else if k.open == 1 {
+        // The first session is over. From here on there is a closed part.
+        // With room for as much again, the first open value does not copy it.
+        k.open = OPEN.to_u64()
+        k.open_cells = OPEN_CELLS.to_u64()
+        k.recs = Vec.with_capacity(2 * k.open)
+        for _ in 0..k.open { k.recs.push(Rec {}) }
+        k.cells = Vec.filled(2 * k.open_cells, 0)
+        k.cells.truncate(k.open_cells)
+        k.cells[0] = 1
+        k.closed_slots = Vec.filled(2 * k.open, 0)
+        k.closed_env_slots = Vec.filled(2 * k.open, 0)
+        k.crowded = false
+    } else {
+        wipe(mut k.closed_slots)
+        wipe(mut k.closed_env_slots)
+        k.closed = 1
+        k.closed_cells = 4
+        k.closed_envs = 1
+        k.crowded = false
+    }
     k.constants.clear()
     for _ in 0..FIXED { k.constants.push((0, 0)) }
-    k.wide.clear()
-    k.wide_lists = [[]]
-    k.wide_ids = Map.new()
+    if k.kept_wide > KEPT_WORDS {
+        k.wide.clear()
+        k.wide_cells = [0]
+        k.wide_slots = Vec.filled(1024, 0)
+        k.wide_lists = 0
+        k.kept_wide = 0
+    }
+    k.kept = 0
+    k.nats.clear()
+    k.nat_ids = Map.new()
+    k.bytes.clear()
+    k.bytes_ids = Map.new()
+    k.types.clear()
+    k.checked.clear()
+    if k.ops.is_empty() || worn(k) {
+        k.levels = Levels {}
+        k.lists = [[]]
+        k.list_ids = Map.new()
+        k.list_ids.insert([], 0)
+        k.contexts = [(0, 0)]
+        k.context_ids.clear()
+        k.level_memo.clear()
+        k.list_memo.clear()
+    }
+    if k.ops.is_empty() {
+        k.proofs = Vec.filled(s.decls.len(), 0)
+        for o in OPERATIONS { k.ops.push(s.child(s.known.nat, o)) }
+    }
+    forget_open(mut k)
+    k.ready = true
+}
+
+// Are there too many levels, lists of them or universe contexts to go on?
+// An environment starts with its context, and counts as open if that is not
+// below `OPEN`. A closed value must never lead to such a one, so this comes
+// well before.
+priv fn worn(k: Machine) -> bool {
+    k.lists.len() > 65536 || k.levels.forms.len() > 65536 || k.contexts.len() > OPEN.to_u64() / 2
+}
+
+// End a session.
+priv fn renew(mut k: Machine, s: Store) {
+    // A closed function may need its list in `wide`, so that stays with it.
+    if k.crowded || worn(k) || k.kept > KEPT_WORDS || k.kept_wide > KEPT_WORDS {
+        k.reset(s)
+        return
+    }
+    k.types.clear()
+    k.checked.clear()
+    forget_open(mut k)
+}
+
+// Forget the open values, and all that is known by term, by key or by pair.
+priv fn forget_open(mut k: Machine) {
+    // Levels stay, but few of them can make many pairs.
+    if k.levels.known.vals.len() > KEPT { k.levels.known.clear() }
+    k.recs.truncate(k.open)
+    k.hashed = 0
+    if k.slots.len() > KEPT { k.slots = Vec.filled(65536, 0) } else { wipe(mut k.slots) }
+    k.hashed_envs = 0
+    k.cells.truncate(k.open_cells)
+    if k.env_slots.len() > KEPT { k.env_slots = Vec.filled(65536, 0) } else { wipe(mut k.env_slots) }
     k.evaluated.clear()
     for _ in 0..RECENT { k.evaluated.push(Recent {}) }
     k.broad.clear()
@@ -242,37 +375,18 @@ pub fn Machine.reset(mut k: Machine, s: Store) {
     k.locals.clear()
     k.ranks.clear()
     k.named.clear()
-    k.nats.clear()
-    k.nat_ids = Map.new()
-    k.bytes.clear()
-    k.bytes_ids = Map.new()
+    // Keys name variables by number, and the numbers start again.
+    k.session += 1
     k.keys.clear()
     k.keys.push(.Var(0))
     if k.key_slots.len() > KEPT { k.key_slots = Vec.filled(65536, 0) } else { wipe(mut k.key_slots) }
     k.fixed_keys.clear()
     k.term_keys.clear()
-    k.types.clear()
-    k.checked.clear()
     k.same.clear()
     k.apart.clear()
     k.unequal.clear()
     k.cut.clear()
     k.depth = 0
-    if k.ops.is_empty() || k.lists.len() > 65536 || k.levels.forms.len() > 65536 {
-        k.levels = Levels {}
-        k.lists = [[]]
-        k.list_ids = Map.new()
-        k.list_ids.insert([], 0)
-        k.contexts = [(0, 0)]
-        k.context_ids.clear()
-        k.level_memo.clear()
-        k.list_memo.clear()
-    }
-    k.ready = true
-    if k.ops.is_empty() {
-        k.proofs = Vec.filled(s.decls.len(), 0)
-        for o in OPERATIONS { k.ops.push(s.child(s.known.nat, o)) }
-    }
 }
 
 @inline
@@ -307,41 +421,87 @@ priv fn hash_val(v: Val) -> u64 {
 }
 
 @inline
-pub fn Machine.at(k: Machine, v: u32) -> Val { k.vals[v.to_u64()] }
+pub fn Machine.at(k: Machine, v: u32) -> Val { k.recs[v.to_u64()].val }
 
 @inline
-pub fn Machine.open_value(k: Machine, v: u32) -> bool { k.memo[v.to_u64()].rank != 0 }
+pub fn Machine.open_value(k: Machine, v: u32) -> bool { k.recs[v.to_u64()].memo.rank != 0 }
 
 @inline
-pub fn Machine.rank(k: Machine, v: u32) -> u32 { k.memo[v.to_u64()].rank }
+pub fn Machine.rank(k: Machine, v: u32) -> u32 { k.recs[v.to_u64()].memo.rank }
 
-pub fn Machine.intern(mut k: Machine, v: Val) -> u32 fails { Problem } {
-    let mask = k.slots.len() - 1
-    let h = hash_val(v)
-    let tag = tag_of(h)
+// Where `v` is in `slots` and its id, or where it belongs and 0.
+@inline(always)
+priv fn seek(k: Machine, slots: Vec<u32>, h: u64, v: Val) -> (u64, u32) {
+    let mask = slots.len() - 1
     let i = (h >> 7) & mask
     loop {
-        let slot = k.slots[i]
-        if slot == 0 { break }
+        let slot = slots[i]
+        if slot == 0 { return (i, 0) }
         let id = slot & ID
-        if (slot ^ id) == tag && k.vals[id.to_u64()] == v { return id }
+        if (slot ^ id) == tag_of(h) && k.recs[id.to_u64()].val == v { return (i, id) }
         i = (i + 1) & mask
     }
-    let id = k.vals.len().to_u32()
-    if id >= ID { fail limit("value arena") }
-    let rank: u32 = match v {
-        .Local(i) => k.ranks[i.to_u64()],
-        .App(f, e) => std.num.max(k.rank(f), k.envs[e.to_u64()].rank),
-        .Lam(_, e) | .Pi(_, e) | .PiOf(_, e) | .Thunk(_, e) => k.envs[e.to_u64()].rank,
-        .Proj(_, _, x) => k.rank(x),
-        _ => 0,
+}
+
+pub fn Machine.intern(mut k: Machine, v: Val) -> u32 fails { Problem } {
+    let h = hash_val(v)
+    let (closed, rank) = match v {
+        .Local(i) => (false, k.ranks[i.to_u64()]),
+        // An application is found by its arguments, and is not in `slots`.
+        .App(f, e) => {
+            if size_of(k, e) < 2 || k.cells[start_of(e)] != f { fail bad("arguments of another function") }
+            let old = app_of(k, e)
+            return if old != 0 { old } else { new_application(mut k, f, e)? }
+        },
+        .Lam(_, e) | .Pi(_, e) | .PiOf(_, e) | .Thunk(_, e) => (e < OPEN_CELLS, rank_of(k, e)),
+        .Proj(_, _, x) => (x < OPEN, k.rank(x)),
+        _ => (true, 0u32),
     }
-    k.vals.push(v)
-    k.memo.push(Memo { rank })
-    k.link.push(k.link.len().to_u32())
-    k.slots[i] = id | tag
+    if closed {
+        let (i, known) = seek(k, k.closed_slots, h, v)
+        if known != 0 { return known }
+        if !k.crowded {
+            let id = closed_value(mut k, v)
+            k.closed_slots[i] = id | tag_of(h)
+            return id
+        }
+    }
+    let (i, known) = seek(k, k.slots, h, v)
+    if known != 0 { return known }
+    let id = k.recs.len().to_u32()
+    if id >= ID { fail limit("value arena") }
+    k.recs.push(Rec { val: v, memo: Memo { rank }, link: id })
+    k.slots[i] = id | tag_of(h)
     k.hashed += 1
     if k.hashed * 2 > k.slots.len() { grow_values(mut k) }
+    id
+}
+
+// Store a new closed value. There is room for one unless `crowded`.
+@inline
+priv fn closed_value(mut k: Machine, v: Val) -> u32 {
+    let id = k.closed
+    k.recs[id.to_u64()] = Rec { val: v, link: id }
+    k.closed = id + 1
+    if k.closed == OPEN { k.crowded = true }
+    id
+}
+
+// Store the application of `h` to arguments `args`, which is new.
+@inline
+priv fn new_application(mut k: Machine, h: u32, args: u32) -> u32 fails { Problem } {
+    let id: u32 = 0
+    let given = k.cells[args.to_u64()] - 1
+    if args < OPEN_CELLS && !k.crowded {
+        id = closed_value(mut k, .App(h, args))
+        k.recs[id.to_u64()].given = given
+    } else {
+        id = k.recs.len().to_u32()
+        if id >= ID { fail limit("value arena") }
+        let rank = std.num.max(k.rank(h), rank_of(k, args))
+        k.recs.push(Rec { val: .App(h, args), memo: Memo { rank }, link: id, given })
+    }
+    k.cells[args.to_u64() + 2] = id
     id
 }
 
@@ -349,9 +509,9 @@ pub fn Machine.intern(mut k: Machine, v: Val) -> u32 fails { Problem } {
 priv fn grow_values(mut k: Machine) {
     let size = k.slots.len() * 2
     let slots: Vec<u32> = Vec.filled(size, 0)
-    for id in 1..k.vals.len() {
-        if k.vals[id] is .App(_, _) { continue }
-        let h = hash_val(k.vals[id])
+    for id in k.open..k.recs.len() {
+        if k.recs[id].val is .App(_, _) { continue }
+        let h = hash_val(k.recs[id].val)
         let i = (h >> 7) & (size - 1)
         while slots[i] != 0 { i = (i + 1) & (size - 1) }
         slots[i] = id.to_u32() | tag_of(h)
@@ -365,63 +525,121 @@ priv fn hash_cells(cells: [u32]) -> u64 {
     h
 }
 
-// Intern the environment in `tmp`.
+// Intern the environment in `tmp`. It is closed if its values are.
 priv fn intern_env(mut k: Machine) -> u32 fails { Problem } {
     let n = k.tmp.len()
     if n == 1 && k.tmp[0] == 0 { return 0 }
-    let mask = k.env_slots.len() - 1
-    let h = hash_cells(k.tmp)
-    let tag = tag_of(h)
-    let i = (h >> 7) & mask
-    loop {
-        let slot = k.env_slots[i]
-        if slot == 0 { break }
-        if (slot & (ID ^ 4294967295)) != tag { i = (i + 1) & mask; continue }
-        let id = (slot & ID).to_u64()
-        let at = k.envs[id].at.to_u64()
-        if k.envs[id].end.to_u64() - at == n {
-            let same = for j in 0..n {
-                if k.cells[at + j] != k.tmp[j] { break false }
-            } else { true }
-            if same { return id.to_u32() }
-        }
-        i = (i + 1) & mask
-    }
+    let h: u64 = n
+    let all: u32 = 0
+    for c in k.tmp { h = mix(h, c); all = all | c }
     // A new environment costs its size, or long ones would seem free.
-    k.steps += n / 8
-    let id = k.envs.len().to_u32()
-    let at = k.cells.len().to_u32()
-    let rank: u32 = 0
-    for j in 0..n {
-        let c = k.tmp[j]
-        k.cells.push(c)
-        if j > 0 { rank = std.num.max(rank, k.rank(c)) }
+    if all < OPEN {
+        let (i, known) = seek_env(k, k.closed_env_slots, h, n)
+        if known != 0 { return known }
+        if roomy(mut k, n) {
+            k.steps += n / 8
+            let id = closed_env(mut k, n)
+            let at = start_of(id)
+            for j in 0..n { k.cells[at + j] = k.tmp[j] }
+            k.closed_env_slots[i] = id | tag_of(h)
+            return id
+        }
     }
-    if k.cells.len() >= 2147483648 || id >= ID { fail limit("environment arena") }
-    k.envs.push(Env { at, end: k.cells.len().to_u32(), rank })
-    k.env_slots[i] = id | tag
-    if k.envs.len() * 2 > k.env_slots.len() { grow_envs(mut k) }
+    let (i, known) = seek_env(k, k.env_slots, h, n)
+    if known != 0 { return known }
+    k.steps += n / 8
+    let id = k.cells.len().to_u32()
+    let rank: u32 = 0
+    for j in 1..n { rank = std.num.max(rank, k.rank(k.tmp[j])) }
+    k.cells.push(n.to_u32())
+    k.cells.push(rank)
+    k.cells.push(0)
+    for j in 0..n { k.cells.push(k.tmp[j]) }
+    open_env(mut k, i, id | tag_of(h))?
     id
 }
 
+// Where the environment in `tmp` is in `slots` and its id, or where it
+// belongs and 0.
+@inline(always)
+priv fn seek_env(k: Machine, slots: Vec<u32>, h: u64, n: u64) -> (u64, u32) {
+    let mask = slots.len() - 1
+    let i = (h >> 7) & mask
+    loop {
+        let slot = slots[i]
+        if slot == 0 { return (i, 0) }
+        let id = slot & ID
+        if (slot ^ id) == tag_of(h) && is_env(k, id, n) { return (i, id) }
+        i = (i + 1) & mask
+    }
+}
+
+// Does environment `id` hold what is in `tmp`?
+@inline
+priv fn is_env(k: Machine, id: u32, n: u64) -> bool {
+    if size_of(k, id) != n { return false }
+    let at = start_of(id)
+    for j in 0..n { if k.cells[at + j] != k.tmp[j] { return false } }
+    true
+}
+
+// Is there room for a closed environment of `n` cells?
+@inline
+priv fn roomy(mut k: Machine, n: u64) -> bool {
+    if k.closed_envs == OPEN || k.closed_cells.to_u64() + HEADER.to_u64() + n > OPEN_CELLS.to_u64() { k.crowded = true }
+    !k.crowded
+}
+
+// Take room for a closed environment of `n` cells.
+@inline
+priv fn closed_env(mut k: Machine, n: u64) -> u32 {
+    let id = k.closed_cells
+    let at = id.to_u64()
+    k.cells[at] = n.to_u32()
+    k.cells[at + 1] = 0
+    k.cells[at + 2] = 0
+    k.closed_cells = id + HEADER + n.to_u32()
+    k.closed_envs += 1
+    id
+}
+
+// The open environment just added goes to slot `i`.
+@inline
+priv fn open_env(mut k: Machine, i: u64, slot: u32) fails { Problem } {
+    if k.cells.len() >= ID.to_u64() {
+        // Only the new row crossed the limit. A caller may catch the failure.
+        k.cells.truncate((slot & ID).to_u64())
+        fail limit("environment arena")
+    }
+    k.env_slots[i] = slot
+    k.hashed_envs += 1
+    if k.hashed_envs * 2 > k.env_slots.len() {
+        k.env_slots = slots_for(k.cells, k.open_cells, HEADER.to_u64(), 2 * k.env_slots.len())
+    }
+}
+
+// A table of `size` slots for the lists in `cells` from `first` on. Each comes
+// after a header, of which the first cell is its length.
 @cold
-priv fn grow_envs(mut k: Machine) {
-    let size = k.env_slots.len() * 2
+priv fn slots_for(cells: Vec<u32>, first: u64, header: u64, size: u64) -> Vec<u32> {
     let slots: Vec<u32> = Vec.filled(size, 0)
-    for id in 1..k.envs.len() {
-        let (a, b) = (k.envs[id].at.to_u64(), k.envs[id].end.to_u64())
-        let h = hash_cells(k.cells.view_of()[a..b])
+    let id = first
+    while id < cells.len() {
+        let start = id + header
+        let end = start + cells[id].to_u64()
+        let h = hash_cells(cells.view_of()[start..end])
         let i = (h >> 7) & (size - 1)
         while slots[i] != 0 { i = (i + 1) & (size - 1) }
         slots[i] = id.to_u32() | tag_of(h)
+        id = end
     }
-    k.env_slots = move slots
+    slots
 }
 
 // Variable `i` of `term` in an environment laid out for it, or zero.
 priv fn env_get(k: Machine, s: Store, term: u32, env: u32, i: u32) -> u32 {
     let mask = s.rows[term.to_u64()].mask
-    let start = k.envs[env.to_u64()].at.to_u64() + 1
+    let start = start_of(env) + 1
     let one: u64 = 1
     if i < 63 {
         let bit = one << i.to_u64()
@@ -432,13 +650,15 @@ priv fn env_get(k: Machine, s: Store, term: u32, env: u32, i: u32) -> u32 {
     if (mask & top) == 0 { return 0 }
     let w = k.wide.get(term.to_u64())
     if w == NONE { return 0 }
-    let j = position(k.wide_lists[w.to_u64()], i)
-    if j == k.wide_lists[w.to_u64()].len() || k.wide_lists[w.to_u64()][j] != i { return 0 }
+    let at = w.to_u64() + 1
+    let end = wide_end(k, w)
+    let j = position(k.wide_cells.view_of()[at..end], i)
+    if at + j == end || k.wide_cells[at + j] != i { return 0 }
     k.cells[start + (mask & (top - 1)).popcount() + j]
 }
 
 // Variable `i` of a frame, or zero.
-@inline
+@inline(always)
 priv fn frame_get(k: Machine, s: Store, f: Frame, i: u32) -> u32 {
     if i < f.n { return k.stack[f.base + (f.n - 1 - i).to_u64()] }
     let j = i - f.n
@@ -475,7 +695,12 @@ priv fn wide_of(mut k: Machine, s: Store, t: u32) -> u32 fails { Problem } {
     if hit != NONE { return hit }
     deeper(mut k)?
     let r: u32 = match s.rows[t.to_u64()].node {
-        .Var(i) => wide_list(mut k, [i])?,
+        .Var(i) => {
+            let at = k.wide_cells.len()
+            k.wide_cells.push(0)
+            k.wide_cells.push(i)
+            wide_list(mut k, at)?
+        },
         .App(a, b) => { let x = wide_of(mut k, s, a)?; let y = wide_of(mut k, s, b)?; wide_union(mut k, x, y)? },
         .Lam(a, b) | .Pi(a, b) => {
             let x = wide_of(mut k, s, a)?
@@ -495,43 +720,86 @@ priv fn wide_of(mut k: Machine, s: Store, t: u32) -> u32 fails { Problem } {
         _ => { fail bad("variable in a closed term") },
     }
     k.depth -= 1
+    k.kept_wide += 8
     k.wide.put(t.to_u64(), r)
     r
 }
 
-priv fn wide_list(mut k: Machine, move xs: Vec<u32>) -> u32 fails { Problem } {
-    k.steps += xs.len() / 8
-    if k.wide_ids.lookup(xs) is .Some(id) { return id }
-    let id = k.wide_lists.len().to_u32()
-    k.wide_ids.insert(xs.clone(), id)
-    k.wide_lists.push(move xs)
-    id
+// Where a list in `wide_cells` ends.
+@inline
+priv fn wide_end(k: Machine, w: u32) -> u64 { w.to_u64() + 1 + k.wide_cells[w.to_u64()].to_u64() }
+
+// The list that is all of `wide_cells` from `at` on, where room was left for
+// its length. If there was the same list before, that is the answer and the
+// new one goes.
+priv fn wide_list(mut k: Machine, at: u64) -> u32 fails { Problem } {
+    let n = k.wide_cells.len() - at - 1
+    k.wide_cells[at] = n.to_u32()
+    k.steps += n / 8
+    let known: u32 = 0
+    if n != 0 {
+        let h = hash_cells(k.wide_cells.view_of()[at + 1..at + 1 + n])
+        let mask = k.wide_slots.len() - 1
+        let i = (h >> 7) & mask
+        while k.wide_slots[i] != 0 {
+            let id = k.wide_slots[i] & ID
+            if (k.wide_slots[i] ^ id) == tag_of(h) && same_cells(k.wide_cells, id.to_u64(), at) { known = id; break }
+            i = (i + 1) & mask
+        }
+        if known == 0 {
+            if at >= ID.to_u64() {
+                k.wide_cells.truncate(at)
+                fail limit("lists of variables")
+            }
+            k.wide_slots[i] = at.to_u32() | tag_of(h)
+            k.wide_lists += 1
+            k.kept_wide += n + 4
+            if k.wide_lists * 2 > k.wide_slots.len() {
+                k.wide_slots = slots_for(k.wide_cells, 1, 1, 2 * k.wide_slots.len())
+            }
+            return at.to_u32()
+        }
+    }
+    k.wide_cells.truncate(at)
+    known
+}
+
+// Is the list at `a` the same as the one at `b`?
+priv fn same_cells(cells: Vec<u32>, a: u64, b: u64) -> bool {
+    for j in 0..cells[b].to_u64() + 1 { if cells[a + j] != cells[b + j] { return false } }
+    true
 }
 
 // The same variables seen from outside a binder.
 priv fn wide_under(mut k: Machine, a: u32) -> u32 fails { Problem } {
-    let out: Vec<u32> = []
-    for i in k.wide_lists[a.to_u64()] { if i > 63 { out.push(i - 1) } }
-    if out.is_empty() { return 0 }
-    wide_list(mut k, move out)?
+    let at = k.wide_cells.len()
+    k.wide_cells.push(0)
+    for j in a.to_u64() + 1..wide_end(k, a) {
+        let i = k.wide_cells[j]
+        if i > 63 { k.wide_cells.push(i - 1) }
+    }
+    wide_list(mut k, at)?
 }
 
 priv fn wide_union(mut k: Machine, a: u32, b: u32) -> u32 fails { Problem } {
     if a == b || b == 0 { return a }
     if a == 0 { return b }
-    let out: Vec<u32> = []
-    let (i, j) = (0u64, 0u64)
-    let (n, m) = (k.wide_lists[a.to_u64()].len(), k.wide_lists[b.to_u64()].len())
+    let at = k.wide_cells.len()
+    k.wide_cells.push(0)
+    let (i, j) = (a.to_u64() + 1, b.to_u64() + 1)
+    let (n, m) = (wide_end(k, a), wide_end(k, b))
     while i < n || j < m {
-        let x = if i < n { k.wide_lists[a.to_u64()][i] } else { NONE }
-        let y = if j < m { k.wide_lists[b.to_u64()][j] } else { NONE }
-        out.push(std.num.min(x, y))
+        let x = if i < n { k.wide_cells[i] } else { NONE }
+        let y = if j < m { k.wide_cells[j] } else { NONE }
+        k.wide_cells.push(std.num.min(x, y))
         if x <= y { i += 1 }
         if y <= x { j += 1 }
     }
-    if out.len() == n { return a }
-    if out.len() == m { return b }
-    wide_list(mut k, move out)?
+    let size = k.wide_cells.len() - at
+    let whole = if size == n - a.to_u64() { a } else if size == m - b.to_u64() { b } else { 0 }
+    if whole == 0 { return wide_list(mut k, at)? }
+    k.wide_cells.truncate(at)
+    whole
 }
 
 // The environment of `child`, a subterm seen from frame `f`.
@@ -553,9 +821,9 @@ pub fn Machine.close(mut k: Machine, s: Store, child: u32, f: Frame) -> u32 fail
         k.tmp.push(v)
     }
     if (mask >> 63) != 0 {
-        let w = wide_of(mut k, s, child)?.to_u64()
-        for j in 0..k.wide_lists[w].len() {
-            let v = frame_get(k, s, f, k.wide_lists[w][j])
+        let w = wide_of(mut k, s, child)?
+        for j in w.to_u64() + 1..wide_end(k, w) {
+            let v = frame_get(k, s, f, k.wide_cells[j])
             if v == 0 { fail bad("unbound variable") }
             k.tmp.push(v)
         }
@@ -637,9 +905,6 @@ priv fn constant_value(mut k: Machine, s: Store, name: u32, us: u32, f: Frame) -
 
 // --- Evaluation ------------------------------------------------------
 
-// A subterm as an argument. What may reduce, or is large, waits in a
-// thunk, which every equal instance shares. The rest is built now: most
-// arguments are looked at sooner or later.
 // The value kept at `place` if it is for this term with these variables,
 // else 0.
 @inline
@@ -733,6 +998,9 @@ priv fn buildable(k: Machine, s: Store, t: u32, f: Frame) -> bool {
     v != 0 && k.at(v) is .Local(_) | .App(_, _) | .Const(_, _)
 }
 
+// A subterm as an argument. What may reduce, or is large, waits in a
+// thunk, which every equal instance shares. The rest is built now: most
+// arguments are looked at sooner or later.
 pub fn Machine.delay(mut k: Machine, s: Store, t: u32, f: Frame) -> u32 fails { Problem } {
     match s.rows[t.to_u64()].node {
         .Var(i) => variable(k, s, f, i)?,
@@ -921,11 +1189,11 @@ pub fn Machine.force(mut k: Machine, s: Store, v: u32) -> u32 fails { Problem } 
 }
 
 priv fn forced(mut k: Machine, s: Store, v: u32) -> u32 fails { Problem } {
-    let hit = k.memo[v.to_u64()].core
+    let hit = k.recs[v.to_u64()].memo.core
     if hit != 0 { return hit }
     let .Thunk(t, env) = k.at(v) else { return v }
     let r = k.eval(s, t, frame(k, s, t, env, 0, 0))?
-    k.memo[v.to_u64()].core = r
+    k.recs[v.to_u64()].memo.core = r
     r
 }
 
@@ -938,22 +1206,16 @@ pub fn Machine.join(mut k: Machine, v: u32, base: u64, n: u64) -> u32 fails { Pr
     if k.at(v) is .App(f, e) {
         h = f
         k.tmp.push(h)
-        let at = k.envs[e.to_u64()].at.to_u64()
-        for i in at + 1..k.envs[e.to_u64()].end.to_u64() { k.tmp.push(k.cells[i]) }
+        let at = start_of(e)
+        for i in at + 1..at + size_of(k, e) { k.tmp.push(k.cells[i]) }
     } else {
         k.tmp.push(h)
     }
     for i in base..base + n { k.tmp.push(k.stack[i]) }
     let args = intern_env(mut k)?
-    let old = k.envs[args.to_u64()].app
+    let old = app_of(k, args)
     if old != 0 { return old }
-    let id = k.vals.len().to_u32()
-    if id >= ID { fail limit("value arena") }
-    k.vals.push(.App(h, args))
-    k.memo.push(Memo { rank: std.num.max(k.rank(h), k.envs[args.to_u64()].rank) })
-    k.link.push(k.link.len().to_u32())
-    k.envs[args.to_u64()].app = id
-    id
+    new_application(mut k, h, args)?
 }
 
 // `join` for a head that is no application. The arguments are looked up where
@@ -974,58 +1236,72 @@ priv fn placed(xs: [u32], n: u64, j: u64, back: bool) -> u32 { if back { xs[n - 
 @inline(always)
 priv fn join_stack(mut k: Machine, h: u32, base: u64, n: u64, back: bool) -> u32 fails { Problem } {
     let z = mix(n + 1, h)
+    let all = h
     let given = k.stack.view_of()[base..base + n]
-    for j in 0..n { z = mix(z, placed(given, n, j, back)) }
-    let mask = k.env_slots.len() - 1
-    let tag = tag_of(z)
-    let i = (z >> 7) & mask
+    for j in 0..n { let c = placed(given, n, j, back); z = mix(z, c); all = all | c }
     let args: u32 = 0
-    loop {
-        let slot = k.env_slots[i]
-        if slot == 0 { break }
-        if (slot & (ID ^ 4294967295)) == tag {
-            let id = (slot & ID).to_u64()
-            let at = k.envs[id].at.to_u64()
-            if k.envs[id].end.to_u64() - at == n + 1 && k.cells[at] == h {
-                let kept = k.cells.view_of()[at + 1..at + 1 + n]
-                let same = for j in 0..n {
-                    if kept[j] != placed(given, n, j, back) { break false }
-                } else { true }
-                if same {
-                    args = id.to_u32()
-                    break
-                }
-            }
+    if all < OPEN {
+        let (i, known) = seek_call(k, k.closed_env_slots, z, h, base, n, back)
+        args = known
+        if known == 0 && roomy(mut k, n + 1) {
+            // As in `intern_env`.
+            k.steps += (n + 1) / 8
+            args = closed_env(mut k, n + 1)
+            let at = start_of(args)
+            k.cells[at] = h
+            for j in 0..n { k.cells[at + 1 + j] = placed(given, n, j, back) }
+            k.closed_env_slots[i] = args | tag_of(z)
         }
+    }
+    if args == 0 {
+        let (i, known) = seek_call(k, k.env_slots, z, h, base, n, back)
+        args = known
+        if known == 0 {
+            k.steps += (n + 1) / 8
+            args = k.cells.len().to_u32()
+            let rank: u32 = 0
+            k.cells.push(n.to_u32() + 1)
+            k.cells.push(0)
+            k.cells.push(0)
+            k.cells.push(h)
+            for j in 0..n {
+                let c = placed(given, n, j, back)
+                k.cells.push(c)
+                rank = std.num.max(rank, k.rank(c))
+            }
+            k.cells[args.to_u64() + 1] = rank
+            open_env(mut k, i, args | tag_of(z))?
+        }
+    }
+    let old = app_of(k, args)
+    if old != 0 { return old }
+    new_application(mut k, h, args)?
+}
+
+// Where the arguments of a call are in `slots` and their id, or where they
+// belong and 0.
+@inline(always)
+priv fn seek_call(k: Machine, slots: Vec<u32>, z: u64, h: u32, base: u64, n: u64, back: bool) -> (u64, u32) {
+    let mask = slots.len() - 1
+    let i = (z >> 7) & mask
+    loop {
+        let slot = slots[i]
+        if slot == 0 { return (i, 0) }
+        let id = slot & ID
+        if (slot ^ id) == tag_of(z) && is_call(k, id, h, base, n, back) { return (i, id) }
         i = (i + 1) & mask
     }
-    if args != 0 {
-        let old = k.envs[args.to_u64()].app
-        if old != 0 { return old }
-    } else {
-        // As in `intern_env`.
-        k.steps += (n + 1) / 8
-        args = k.envs.len().to_u32()
-        let start = k.cells.len().to_u32()
-        let rank: u32 = 0
-        k.cells.push(h)
-        for j in 0..n {
-            let c = k.stack[if back { base + n - 1 - j } else { base + j }]
-            k.cells.push(c)
-            rank = std.num.max(rank, k.rank(c))
-        }
-        if k.cells.len() >= 2147483648 || args >= ID { fail limit("environment arena") }
-        k.envs.push(Env { at: start, end: k.cells.len().to_u32(), rank })
-        k.env_slots[i] = args | tag
-        if k.envs.len() * 2 > k.env_slots.len() { grow_envs(mut k) }
-    }
-    let id = k.vals.len().to_u32()
-    if id >= ID { fail limit("value arena") }
-    k.vals.push(.App(h, args))
-    k.memo.push(Memo { rank: std.num.max(k.rank(h), k.envs[args.to_u64()].rank) })
-    k.link.push(k.link.len().to_u32())
-    k.envs[args.to_u64()].app = id
-    id
+}
+
+// Does environment `id` hold `h` and the `n` arguments at `base`?
+@inline(always)
+priv fn is_call(k: Machine, id: u32, h: u32, base: u64, n: u64, back: bool) -> bool {
+    let at = start_of(id)
+    if size_of(k, id) != n + 1 || k.cells[at] != h { return false }
+    let kept = k.cells.view_of()[at + 1..at + 1 + n]
+    let given = k.stack.view_of()[base..base + n]
+    for j in 0..n { if kept[j] != placed(given, n, j, back) { return false } }
+    true
 }
 
 // Turn `n` values on the stack around.
@@ -1053,16 +1329,13 @@ pub fn Machine.join_one(mut k: Machine, v: u32, a: u32) -> u32 fails { Problem }
 pub fn Machine.head(k: Machine, v: u32) -> u32 { if k.at(v) is .App(f, _) { f } else { v } }
 
 @inline
-pub fn Machine.arity(k: Machine, v: u32) -> u64 {
-    let .App(_, e) = k.at(v) else { return 0 }
-    (k.envs[e.to_u64()].end - k.envs[e.to_u64()].at - 1).to_u64()
-}
+pub fn Machine.arity(k: Machine, v: u32) -> u64 { k.recs[v.to_u64()].given.to_u64() }
 
 // Push the arguments of an application, first argument lowest.
 pub fn Machine.unpack(mut k: Machine, v: u32) -> (u32, u64) {
     let .App(f, e) = k.at(v) else { return (v, 0) }
-    let at = k.envs[e.to_u64()].at.to_u64() + 1
-    let n = k.envs[e.to_u64()].end.to_u64() - at
+    let at = start_of(e) + 1
+    let n = k.arity(v)
     for i in 0..n { k.stack.push(k.cells[at + i]) }
     (f, n)
 }
@@ -1070,7 +1343,7 @@ pub fn Machine.unpack(mut k: Machine, v: u32) -> (u32, u64) {
 @inline
 pub fn Machine.argument(k: Machine, v: u32, i: u64) -> u32 {
     let .App(_, e) = k.at(v) else { return v }
-    k.cells[k.envs[e.to_u64()].at.to_u64() + 1 + i]
+    k.cells[start_of(e) + 1 + i]
 }
 
 // --- Binders ---------------------------------------------------------
@@ -1154,7 +1427,7 @@ priv fn type_applied(mut k: Machine, s: Store, ty: u32, base: u64, n: u64) -> u3
         let (t, env, of) = closure(k, cur)
         if of {
             // A result that mentions none of the binders is known already.
-            let m = k.memo[cur.to_u64()]
+            let m = k.recs[cur.to_u64()].memo
             if m.delta != 0 && m.cheap.to_u64() <= n - done { cur = m.delta; done += m.cheap.to_u64(); continue }
         }
         let b = t
@@ -1207,6 +1480,7 @@ pub fn Machine.number(mut k: Machine, s: Store, n: std.bigint.BigInt) -> u32 fai
     if s.nat_ids.lookup(n) is .Some(id) { return k.intern(.Nat(id))? }
     if k.nat_ids.lookup(n) is .Some(id) { return k.intern(.Nat(id))? }
     let id = BIG + (s.nats.len() + k.nats.len()).to_u32()
+    k.kept += n.bit_len() / 16 + APIECE
     k.nats.push(n.clone())
     k.nat_ids.insert(n.clone(), id)
     k.intern(.Nat(id))?
@@ -1232,7 +1506,7 @@ priv fn instance_value(mut k: Machine, s: Store, t: u32, params: u32, us: u32) -
 
 // Check one definition, theorem, opaque or axiom.
 pub fn Machine.check_decl(mut k: Machine, s: Store, d: u32) fails { Problem } {
-    if !k.ready || k.vals.len() > SESSION || d < k.limit { k.reset(s) }
+    if !k.ready || d < k.limit { k.reset(s) } else if k.recs.len() - k.open > SESSION { renew(mut k, s) }
     let decl = s.decls[d.to_u64()]
     k.limit = d
     k.steps = 0
@@ -1265,16 +1539,16 @@ pub fn Machine.check_decl(mut k: Machine, s: Store, d: u32) fails { Problem } {
 pub fn Machine.root(mut k: Machine, v: u32) -> u32 {
     let x = v
     loop {
-        let y = k.link[x.to_u64()]
+        let y = k.recs[x.to_u64()].link
         if y == x { return x }
-        let z = k.link[y.to_u64()]
+        let z = k.recs[y.to_u64()].link
         if z == y { return y }
-        k.link[x.to_u64()] = z
+        k.recs[x.to_u64()].link = z
         x = z
     }
 }
 
 pub fn Machine.merge(mut k: Machine, a: u32, b: u32) {
     let (x, y) = (k.root(a), k.root(b))
-    if x < y { k.link[y.to_u64()] = x } else { k.link[x.to_u64()] = y }
+    if x < y { k.recs[y.to_u64()].link = x } else { k.recs[x.to_u64()].link = y }
 }

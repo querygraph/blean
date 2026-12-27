@@ -1,0 +1,344 @@
+namespace blean.kernel
+
+// What a session of the fast kernel leaves to the next, and what it wipes.
+
+test "a session leaves closed values and wipes the others" {
+    let s = Store.new(true)
+    let k = Machine { fence: MACHINE_FUEL }
+    k.reset(s)
+    assert k.crowded
+    k.reset(s)
+    assert !k.crowded
+    let sort = k.intern(.Sort(3))?
+    let f = k.intern(.Str(7))?
+    let whole = k.join_one(f, sort)?
+    k.tmp = [0, sort]
+    let env = intern_env(mut k)?
+    let x = local_for(mut k, s, sort, 0)?
+    let open = k.join_one(f, x)?
+    assert whole < OPEN && env < OPEN_CELLS && x >= OPEN && open >= OPEN
+    assert k.rank(whole) == 0 && k.rank(open) == k.rank(x) && k.rank(x) == 1
+    k.merge(whole, sort)
+    renew(mut k, s)
+    assert k.recs.len() == OPEN.to_u64() && k.cells.len() == OPEN_CELLS.to_u64()
+    assert k.intern(.Sort(3))? == sort && k.join_one(f, sort)? == whole && k.root(whole) == sort
+    k.tmp = [0, sort]
+    assert intern_env(mut k)? == env
+    k.crowded = true
+    renew(mut k, s)
+    assert !k.crowded && k.closed == 1 && k.intern(.Sort(4))? == 1
+}
+
+test "a session ends in time when there are many universe contexts" {
+    let s = Store.new(true)
+    let k = Machine { fence: MACHINE_FUEL }
+    k.reset(s)
+    k.reset(s)
+    let value = k.intern(.Sort(1))?
+    let i: u32 = 1
+    while !worn(k) { let _ = k.context(1, i)?; i += 1 }
+    // An environment in the last context so far is still a closed one.
+    k.tmp = [k.contexts.len().to_u32() - 1, value]
+    assert intern_env(mut k)? < OPEN_CELLS
+    renew(mut k, s)
+    assert k.contexts.len() == 1 && k.closed == 1
+}
+
+test "a session leaves no large table of pairs of levels" {
+    let s = Store.new(true)
+    let k = Machine { fence: MACHINE_FUEL }
+    k.reset(s)
+    // All these pairs give the same level, so there are few levels.
+    let u = k.levels.parameter(0)?
+    let b = k.levels.max(u, 40000)?
+    for i in 1u32..40000 { assert k.levels.imax(i, b)? == b }
+    assert !worn(k) && k.levels.known.vals.len() > KEPT
+    renew(mut k, s)
+    assert k.levels.known.vals.len() < KEPT && k.levels.imax(7, b)? == b && k.levels.parameter(0)? == u
+}
+
+test "a closed function keeps the list of its variables" {
+    // The body is the variable of index 63 outside its binder.
+    let s = Store.new(true)
+    let body = s.append(.Var(64))?
+    let function = s.append(.Lam(s.append(.Sort(0))?, body))?
+    let k = Machine { fence: MACHINE_FUEL }
+    k.reset(s)
+    k.reset(s)
+    let (a, b) = (k.intern(.Sort(0))?, k.intern(.Sort(1))?)
+    for _ in 0..64 { k.stack.push(a) }
+    let f = k.eval(s, function, frame(k, s, function, 0, 0, 64))?
+    k.stack = [b]
+    assert f < OPEN && k.apply(s, f, 0, 1)? == a
+    renew(mut k, s)
+    k.stack = [b]
+    assert f < k.closed && k.apply(s, f, 0, 1)? == a
+    // More lists than a session may leave. They go, and the function too.
+    let long = body
+    for i in 65..2120 { long = s.append(.App(long, s.append(.Var(i.to_u32()))?))?; let _ = wide_of(mut k, s, long)? }
+    assert k.kept_wide > KEPT_WORDS && !k.crowded && !worn(k)
+    renew(mut k, s)
+    assert k.kept_wide == 0 && k.closed == 1
+}
+
+test "an application is itself when interned again" {
+    let s = Store.new(true)
+    let k = Machine { fence: MACHINE_FUEL }
+    k.reset(s)
+    k.reset(s)
+    let call = k.join_one(k.intern(.Const(7, 0))?, k.intern(.Sort(0))?)?
+    assert k.intern(k.at(call))? == call && k.arity(call) == 1
+}
+
+test "when the closed values are full, new ones are open" {
+    let s = Store.new(true)
+    let k = Machine { fence: MACHINE_FUEL }
+    k.reset(s)
+    k.reset(s)
+    let h = k.intern(.Const(1, 0))?
+    let a = k.intern(.Nat(1))?
+    k.tmp = [h, a]
+    let e = intern_env(mut k)?
+    while k.closed < OPEN {
+        let next = k.closed
+        assert k.intern(.Nat(next))? == next
+    }
+    assert k.crowded && k.intern(.Nat(1))? == a
+    let app = k.join_one(h, a)?
+    assert app >= OPEN && app_of(k, e) == app
+    assert k.join_one(h, a)? == app
+    renew(mut k, s)
+    assert k.closed == 1 && k.closed_cells == 4 && !k.crowded
+    let new_h = k.intern(.Const(2, 0))?
+    let new_a = k.intern(.Nat(2))?
+    assert k.join_one(new_h, new_a)? < OPEN
+}
+
+test "when the cells of closed environments are full, new ones are open" {
+    let s = Store.new(true)
+    let k = Machine { fence: MACHINE_FUEL }
+    k.reset(s)
+    k.reset(s)
+    let v = k.intern(.Sort(0))?
+    let n = (OPEN_CELLS - 4 - HEADER).to_u64()
+    k.tmp = Vec.filled(n, v)
+    k.tmp[0] = 0
+    let e = intern_env(mut k)?
+    assert e == 4 && k.closed_cells == OPEN_CELLS && !k.crowded
+    assert intern_env(mut k)? == e
+    k.tmp = [0, v]
+    let e2 = intern_env(mut k)?
+    assert e2 == OPEN_CELLS && k.crowded
+    assert intern_env(mut k)? == e2
+    renew(mut k, s)
+    assert k.closed_cells == 4 && k.closed_envs == 1 && !k.crowded
+}
+
+test "the last closed environment, then a full reset" {
+    let s = Store.new(true)
+    let k = Machine { fence: MACHINE_FUEL }
+    k.reset(s)
+    k.reset(s)
+    for i in 1..514 { let _ = k.intern(.Nat(i.to_u32()))? }
+    for i in 0..(OPEN - 1).to_u64() {
+        k.tmp = [0, (1 + i / 512).to_u32(), (1 + i % 512).to_u32()]
+        assert intern_env(mut k)? < OPEN_CELLS
+    }
+    assert k.closed_envs == OPEN && !k.crowded
+    assert intern_env(mut k)? < OPEN_CELLS && !k.crowded
+    k.tmp = [0, 513, 513]
+    assert intern_env(mut k)? >= OPEN_CELLS && k.crowded
+    renew(mut k, s)
+    assert k.closed == 1 && k.closed_envs == 1 && !k.crowded
+}
+
+test "calls keep their ids and the order of arguments as the tables grow" {
+    let s = Store.new(true)
+    let k = Machine { fence: MACHINE_FUEL }
+    k.reset(s)
+    let h = k.intern(.Const(1, 0))?
+    let a = k.intern(.Nat(0))?
+    let b = k.intern(.Nat(1))?
+    k.stack = [a, b]
+    let call = join_fresh(mut k, h, 0, 2)?
+    for i in 2..35002 {
+        let v = k.intern(.Nat(i.to_u32()))?
+        k.stack[1] = v
+        let _ = join_fresh(mut k, h, 0, 2)?
+    }
+    assert k.env_slots.len() > 65536 && k.slots.len() > 65536
+    k.stack = [b, a]
+    assert join_back(mut k, h, 0, 2)? == call
+    assert join_fresh(mut k, h, 0, 2)? != call
+    let first = k.join_one(h, a)?
+    assert k.join_one(first, b)? == call
+    k.tmp = [h, a, b]
+    let env = intern_env(mut k)?
+    assert app_of(k, env) == call && k.arity(call) == 2
+    assert k.argument(call, 0) == a && k.argument(call, 1) == b
+    renew(mut k, s)
+    assert k.open == OPEN.to_u64() && k.closed == 1
+}
+
+test "keys and pairs go with the session, though the same ids come again" {
+    let s = Store.new(true)
+    let k = Machine { fence: MACHINE_FUEL }
+    k.reset(s)
+    k.reset(s)
+    let a = k.intern(.Sort(0))?
+    let b = k.intern(.Sort(1))?
+    let ka = k.key(s, a)?
+    let kb = k.key(s, b)?
+    note_unequal(mut k, a, b)
+    note_apart(mut k, a, b)
+    assert known_keys(k, k.unequal, a, b)
+    assert known_keys(k, k.apart, a, b)
+    renew(mut k, s)
+    assert key_known(k, a) == 0 && key_known(k, b) == 0
+    assert k.key(s, b)? == ka && k.key(s, a)? == kb
+    assert !known_pair(k, k.unequal, a, b) && !known_pair(k, k.apart, a, b)
+    assert !k.matching(s, a, b)?
+}
+
+test "a call of a variable lasts as long as the variable" {
+    let s = Store.new(true)
+    let k = Machine { fence: MACHINE_FUEL }
+    k.reset(s)
+    k.reset(s)
+    let ty = k.intern(.Sort(0))?
+    let x = local_for(mut k, s, ty, 0)?
+    let v = k.join_one(x, ty)?
+    assert v >= OPEN && k.rank(v) == k.rank(x)
+    k.tmp = [x, ty]
+    let env = intern_env(mut k)?
+    assert env >= OPEN_CELLS && rank_of(k, env) == 0 && app_of(k, env) == v
+    k.merge(v, ty)
+    assert k.root(v) == ty
+    renew(mut k, s)
+    assert k.root(ty) == ty
+    let y = local_for(mut k, s, ty, 5)?
+    let w = k.join_one(y, ty)?
+    assert w == v && k.root(w) == w && k.rank(w) == 6
+}
+
+test "contexts may pass the first open id within one declaration" {
+    let s = Store.new(true)
+    let k = Machine { fence: MACHINE_FUEL }
+    k.reset(s)
+    k.reset(s)
+    for i in 1..(OPEN / 2).to_u64() { let _ = k.context(1, i.to_u32())? }
+    assert !worn(k)
+    let _ = k.context(1, OPEN / 2)?
+    assert worn(k)
+    for i in (OPEN / 2 + 1).to_u64()..(OPEN + 2).to_u64() { let _ = k.context(1, i.to_u32())? }
+    assert k.context(1, OPEN)? >= OPEN_CELLS
+    renew(mut k, s)
+    assert k.closed_cells == 4 && k.contexts.len() == 1 && !worn(k)
+}
+
+test "an earlier declaration or a failed one starts from nothing" {
+    let s = Store.new(true)
+    let t = s.append(.Sort(0))?
+    let a = s.name(Component { parent: 0, text: "A", number: .None })?
+    let b = s.name(Component { parent: 0, text: "B", number: .None })?
+    let d = s.declare(Decl { name: a, kind: .Axiom, params: 0, ty: t })?
+    let e = s.declare(Decl { name: b, kind: .Axiom, params: 0, ty: t })?
+    let k = Machine { fence: MACHINE_FUEL }
+    k.reset(s)
+    k.reset(s)
+    k.check_decl(s, e)?
+    assert k.find(s, a) == d
+    let before = k.closed
+    let _ = k.intern(.Nat(1234))?
+    let age = k.session
+    k.check_decl(s, d)?
+    assert k.session == age + 1 && k.find(s, a) == NONE && k.closed == before
+    k.ready = false
+    k.check_decl(s, e)?
+    assert k.session == age + 2 && k.find(s, a) == d
+}
+
+
+test "checked lambda result types survive reuse of the local numbers" {
+    let s = Store.new(true)
+    let prop = s.append(.Sort(0))?
+    let v0 = s.append(.Var(0))?
+    let v1 = s.append(.Var(1))?
+    let body = s.append(.Lam(prop, v1))?
+    let a = s.append(.Lam(prop, body))?
+    let dep = s.append(.Lam(v0, v0))?
+    let b = s.append(.Lam(prop, dep))?
+    let k = Machine { fence: MACHINE_FUEL }
+    k.reset(s)
+    k.reset(s)
+    let ua = k.infer(s, a, frame(k, s, a, 0, 0, 0), true)?
+    let ub = k.infer(s, b, frame(k, s, b, 0, 0, 0), true)?
+    let p = k.intern(.Sort(0))?
+    let q = k.intern(.Sort(1))?
+    assert ua < k.closed && ub < k.closed
+    assert ready(k, ua, 2) && !ready(k, ua, 1) && !ready(k, ub, 2)
+    assert k.recs[ua.to_u64()].memo.delta == p && k.recs[ub.to_u64()].memo.delta == 0
+    let _ = k.key(s, ua)?
+    let _ = k.key(s, ub)?
+    assert k.locals[0] == p
+    renew(mut k, s)
+    assert ua < k.closed && ub < k.closed && k.locals.is_empty()
+    assert local_for(mut k, s, q, 7)? == OPEN && k.locals[0] == q
+    let x = local_for(mut k, s, p, 0)?
+    let y = local_for(mut k, s, x, 1)?
+    k.stack = [x, y]
+    assert type_applied(mut k, s, ub, 0, 2)? == x
+    k.stack[1] = x
+    assert type_applied(mut k, s, ua, 0, 2)? == p
+    let rest = type_applied(mut k, s, ua, 0, 1)?
+    assert k.codomain(s, rest, x)? == p
+    assert k.infer(s, a, frame(k, s, a, 0, 0, 0), true)? == ua
+    assert k.infer(s, b, frame(k, s, b, 0, 0, 0), true)? == ub
+    assert !k.matching(s, ua, ub)?
+}
+
+test "one environment serves a wide lambda and a call through renewal" {
+    let s = Store.new(true)
+    let u = s.name(Component { parent: 0, text: "u", number: .None })?
+    let name = s.name(Component { parent: 0, text: "F", number: .None })?
+    let params = s.list([u])
+    let p = s.level(.Param(u))
+    let one = s.level(.Succ(0))
+    let sort = s.append(.Sort(one))?
+    let second = s.append(.Pi(sort, sort))?
+    let arrow = s.append(.Pi(sort, second))?
+    let _ = s.declare(Decl { name, kind: .Axiom, params: 0, ty: arrow })?
+    let dom = s.append(.Sort(p))?
+    let body = s.append(.Var(64))?
+    let term = s.append(.Lam(dom, body))?
+    let k = Machine { fence: MACHINE_FUEL }
+    k.reset(s)
+    k.reset(s)
+    k.limit = 1
+    let h = k.intern(.Const(name, 0))?
+    let a = k.intern(.Sort(0))?
+    let us = k.level_list([1])
+    let ctx = k.context(params, us)?
+    assert k.cells[start_of(ctx)] == h
+    // Moving bit 63 under a binder sets bit 62 as well. The closure
+    // stores two slots, just like F applied to two arguments.
+    let half = k.join_one(h, a)?
+    let call = k.join_one(half, a)?
+    let .App(_, e) = k.at(call) else { fail bad("expected call") }
+    k.stack = Vec.filled(64, a)
+    let f = frame(k, s, term, ctx, 0, 64)
+    let lam = k.eval(s, term, f)?
+    let ty = k.infer(s, term, f, true)?
+    assert k.at(lam) == .Lam(term, e) && k.at(ty) == .PiOf(term, e)
+    assert ready(k, ty, 1) && app_of(k, e) == call
+    renew(mut k, s)
+    assert ty < k.closed && call < k.closed && lam < k.closed
+    assert k.join_one(half, a)? == call && k.argument(call, 0) == a
+    let d = k.domain(s, ty)?
+    assert k.at(d) == .Sort(1) && k.type_of(s, call)? == d
+    let x = local_for(mut k, s, d, 7)?
+    k.stack = [x]
+    assert k.apply(s, lam, 0, 1)? == a
+    assert type_applied(mut k, s, ty, 0, 1)? == d
+    assert k.codomain(s, ty, x)? == d
+}

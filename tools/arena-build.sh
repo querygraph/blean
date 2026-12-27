@@ -28,7 +28,8 @@ tune() {
     python3 -c 'import lzma, sys; sys.stdout.buffer.write(lzma.open(sys.argv[1]).read())' \
         tests/train/init-start.ndjson.xz > build/tune/train.ndjson || return 1
     blood build --release --lto=thin --pgo "generate=$PWD/build/tune/raw" -o build/tune/train || return 1
-    build/tune/train native -j 4 build/tune/train.ndjson || return 1
+    # One worker, so that it gets past its first session. See `OPEN` in value.blood.
+    build/tune/train native -j 1 build/tune/train.ndjson || return 1
     $1 merge -o build/tune/profile build/tune/raw/*.profraw || return 1
     blood build --release --lto=thin --pgo "use=$PWD/build/tune/profile" -o build/tune/blean || return 1
     mv build/tune/blean ./blean

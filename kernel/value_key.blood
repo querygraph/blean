@@ -48,8 +48,12 @@ priv fn grow_keys(mut k: Machine) {
     k.key_slots = move slots
 }
 
+// The key of `v`, or 0 if this session has not worked it out.
+@inline
+priv fn key_known(k: Machine, v: u32) -> u32 { if k.recs[v.to_u64()].age == k.session { k.recs[v.to_u64()].memo.key } else { 0 } }
+
 pub fn Machine.key(mut k: Machine, s: Store, v: u32) -> u32 fails { Problem } {
-    let hit = k.memo[v.to_u64()].key
+    let hit = key_known(k, v)
     if hit != 0 { return hit }
     deeper(mut k)?
     let r: u32 = match k.at(v) {
@@ -75,7 +79,8 @@ pub fn Machine.key(mut k: Machine, s: Store, v: u32) -> u32 fails { Problem } {
         .Bytes(n) => key_node(mut k, .Bytes(n))?,
     }
     k.depth -= 1
-    k.memo[v.to_u64()].key = r
+    k.recs[v.to_u64()].memo.key = r
+    k.recs[v.to_u64()].age = k.session
     r
 }
 
@@ -189,7 +194,7 @@ pub fn Machine.matching(mut k: Machine, s: Store, a: u32, b: u32) -> bool fails 
 
 priv fn matching(mut k: Machine, s: Store, a: u32, b: u32, d: u32) -> bool fails { Problem } {
     if a == b { return true }
-    let (p, q) = (k.memo[a.to_u64()].key, k.memo[b.to_u64()].key)
+    let (p, q) = (key_known(k, a), key_known(k, b))
     if p != 0 && q != 0 { return p == q }
     let (f, m) = outline(k, s, a)
     let (g, n) = outline(k, s, b)
@@ -231,9 +236,9 @@ priv fn matching(mut k: Machine, s: Store, a: u32, b: u32, d: u32) -> bool fails
 
 // One term in two environments. Both hold exactly the variables it uses.
 priv fn cells(mut k: Machine, s: Store, e: u32, g: u32, d: u32) -> bool fails { Problem } {
-    let (i, j) = (k.envs[e.to_u64()].at.to_u64(), k.envs[g.to_u64()].at.to_u64())
-    let n = k.envs[e.to_u64()].end.to_u64() - i
-    if k.envs[g.to_u64()].end.to_u64() - j != n || k.cells[i] != k.cells[j] { return false }
+    let (i, j) = (start_of(e), start_of(g))
+    let n = size_of(k, e)
+    if size_of(k, g) != n || k.cells[i] != k.cells[j] { return false }
     for c in 1..n {
         let (x, y) = (k.cells[i + c], k.cells[j + c])
         if x == y { continue }
@@ -267,7 +272,7 @@ priv fn known_pair(k: Machine, t: Table, a: u32, b: u32) -> bool {
 
 @inline
 priv fn known_keys(k: Machine, t: Table, a: u32, b: u32) -> bool {
-    let (p, q) = (k.memo[a.to_u64()].key, k.memo[b.to_u64()].key)
+    let (p, q) = (key_known(k, a), key_known(k, b))
     p != 0 && q != 0 && t.get(either(p, q) | KEYED) != NONE
 }
 
@@ -276,19 +281,19 @@ priv const KEYED: u64 = 2147483648
 
 priv fn note_apart(mut k: Machine, a: u32, b: u32) {
     k.apart.put(either(a, b), 1)
-    let (p, q) = (k.memo[a.to_u64()].key, k.memo[b.to_u64()].key)
+    let (p, q) = (key_known(k, a), key_known(k, b))
     if p != 0 && q != 0 { k.apart.put(either(p, q) | KEYED, 1) }
 }
 
 priv fn note_unequal(mut k: Machine, a: u32, b: u32) {
     let (x, y) = (k.root(a), k.root(b))
     k.unequal.put(either(x, y), 1)
-    let (p, q) = (k.memo[a.to_u64()].key, k.memo[b.to_u64()].key)
+    let (p, q) = (key_known(k, a), key_known(k, b))
     if p != 0 && q != 0 { k.unequal.put(either(p, q) | KEYED, 1) }
 }
 
 priv fn note_same(mut k: Machine, a: u32, b: u32) {
     k.merge(a, b)
-    let (p, q) = (k.memo[a.to_u64()].key, k.memo[b.to_u64()].key)
+    let (p, q) = (key_known(k, a), key_known(k, b))
     if p != 0 && q != 0 { k.same.put(either(p, q) | KEYED, 1) }
 }
