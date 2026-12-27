@@ -1,0 +1,171 @@
+namespace blean.kernel
+
+// Test the reduction in isolation. An artificial constructor with one
+// parameter followed by two fields, and a producer reversing its inputs.
+test "selecting a field respects the frame and leaves the whole record alone" {
+    let s = Store.new(true)
+    let family = s.name(Component { parent: 0, text: "Two", number: .None })?
+    let ctor = s.name(Component { parent: family, text: "mk", number: .None })?
+    let swap = s.name(Component { parent: 0, text: "swap", number: .None })?
+    let u = s.name(Component { parent: 0, text: "u", number: .None })?
+    let params = s.list([u])
+    let p = s.level(.Param(u))
+    let a = s.append(.Sort(p))?
+    let head = s.append(.Const(ctor, s.list([p])))?
+    let the_type = s.append(.App(head, a))?
+    let first = s.append(.App(the_type, s.append(.Var(0))?))?
+    let both = s.append(.App(first, s.append(.Var(1))?))?
+    let body = s.append(.Lam(a, s.append(.Lam(a, both))?))?
+    let c = s.declare(Decl { name: ctor, kind: .Constructor, params, ty: a, extra: 0 })?
+    s.constructors.push(Constructor { decl: c, family, induct: 0, index: 0, np: 1, nf: 2 })
+    let d = s.declare(Decl { name: swap, kind: .Def, params, ty: a, body })?
+    let k = Machine { fence: MACHINE_FUEL }
+    k.reset(s)
+    k.limit = d + 1
+    let val = k.intern(.Const(swap, k.level_list([0])))?
+    let left = k.intern(.Nat(13))?
+    let right = k.intern(.Nat(27))?
+    let one = k.join_one(val, left)?
+    let two = k.join_one(one, right)?
+    let three = k.join_one(two, right)?
+    k.stack.push(left)
+    assert project_body(mut k, s, family, 0, one)? == NONE
+    assert project_body(mut k, s, family, 0, three)? == NONE
+    assert project_body(mut k, s, family, 2, two)? == NONE
+    assert project_body(mut k, s, ctor, 0, two)? == NONE
+    k.limit = d
+    assert project_body(mut k, s, family, 0, two)? == NONE
+    k.limit = d + 1
+    let proj = k.intern(.Proj(family, 0, two))?
+    assert k.core(s, proj, true)? == proj
+    assert k.whnf(s, proj)? == right
+    assert project_body(mut k, s, family, 1, two)? == left
+    let reversed = k.join_one(k.join_one(val, right)?, left)?
+    assert project_body(mut k, s, family, 1, reversed)? == right
+    assert k.stack.len() == 1 && k.stack[0] == left && k.room == MACHINE_DEPTH
+    assert k.recs[two.to_u64()].memo.delta == 0 && k.recs[two.to_u64()].memo.full == 0
+    let whole = k.whnf(s, two)?
+    assert project_value(mut k, s, family, 0, whole)? == right
+    assert project_value(mut k, s, family, 1, whole)? == left
+    assert project_body(mut k, s, family, 1, two)? == NONE
+}
+
+// The first field is a lambda and the second a let returning a lambda.
+// Each reads the outer argument and has a universe parameter in its domain.
+test "projected lambdas and suspended fields keep the producer frame" {
+    let s = Store.new(true)
+    let family = s.name(Component { parent: 0, text: "Fields", number: .None })?
+    let ctor = s.name(Component { parent: family, text: "mk", number: .None })?
+    let make = s.name(Component { parent: 0, text: "make", number: .None })?
+    let u = s.name(Component { parent: 0, text: "u", number: .None })?
+    let params = s.list([u])
+    let p = s.level(.Param(u))
+    let a = s.append(.Sort(p))?
+    let head = s.append(.Const(ctor, s.list([p])))?
+    let lambda = s.append(.Lam(a, s.append(.Var(1))?))?
+    let delayed = s.append(.Let(a, s.append(.Var(0))?, lambda))?
+    let two = s.append(.App(s.append(.App(head, lambda))?, delayed))?
+    let body = s.append(.Lam(a, two))?
+    let c = s.declare(Decl { name: ctor, kind: .Constructor, params, ty: a })?
+    s.constructors.push(Constructor { decl: c, family, induct: 0, index: 0, np: 0, nf: 2 })
+    let d = s.declare(Decl { name: make, kind: .Def, params, ty: a, body })?
+    let k = Machine { fence: MACHINE_FUEL }
+    k.reset(s)
+    k.reset(s)
+    k.limit = d + 1
+    let saved: Vec<(u32,u32,u32,u32)> = []
+    let other = k.intern(.Nat(79))?
+    k.stack.push(other)
+    for level in [1u32, 7] {
+        for arg in [13u32, 29] {
+            let val = k.intern(.Const(make, k.level_list([level])))?
+            let x = k.intern(.Nat(arg))?
+            let app = k.join_one(val, x)?
+            for i in 0u32..2 {
+                let field = project_body(mut k, s, family, i, app)?
+                assert field != NONE
+                if i == 0 { assert k.at(field) is .Lam(_, _) }
+                else { assert k.at(field) is .Thunk(_, _) }
+                saved.push((field, x, level, app))
+            }
+        }
+    }
+    assert k.stack.len() == 1 && k.stack[0] == other
+    k.stack.clear()
+    renew(mut k, s)
+    k.stack = [other, other]
+    for (field, x, level, app) in saved {
+        let fun = k.force(s, field)?
+        let .Lam(t, e) = k.at(fun) else { fail bad("lambda expected") }
+        let (dom, _) = binder(s, t)
+        let ty = k.eval(s, dom, frame(k, s, t, e, 0, 0))?
+        assert k.at(ty) == .Sort(level)
+        assert k.apply(s, fun, 1, 1)? == x
+        let i: u32 = if k.at(field) is .Thunk(_, _) { 1 } else { 0 }
+        let whole = k.whnf(s, app)?
+        let ref = project_value(mut k, s, family, i, whole)?
+        assert k.equal(s, field, ref)?
+    }
+}
+
+test "projection bounds the two walks and restores state on a failed guess" {
+    let s = Store.new(true)
+    let family = s.name(Component { parent: 0, text: "Bound", number: .None })?
+    let ctor = s.name(Component { parent: family, text: "mk", number: .None })?
+    let make = s.name(Component { parent: 0, text: "make", number: .None })?
+    let a = s.append(.Sort(0))?
+    let head = s.append(.Const(ctor, 0))?
+    let x = s.append(.Var(0))?
+    let short = s.append(.App(head, x))?
+    let body = s.append(.Lam(a, short))?
+    let c = s.declare(Decl { name: ctor, kind: .Constructor, params: 0, ty: a })?
+    s.constructors.push(Constructor { decl: c, family, induct: 0, index: 0, np: 0, nf: 1 })
+    let d = s.declare(Decl { name: make, kind: .Def, params: 0, ty: a, body })?
+    let k = Machine { fence: MACHINE_FUEL }
+    k.reset(s)
+    k.limit = d + 1
+    let val = k.intern(.Const(make, 0))?
+    let arg = k.intern(.Nat(41))?
+    let one = k.join_one(val, arg)?
+    k.stack = [arg]
+    k.room = MACHINE_DEPTH - 3
+    for budget in 0i64..5 {
+        stop_at(mut k, steps(k) + budget)
+        let stopped = try { let _ = project_body(mut k, s, family, 0, one)?; false } catch { Problem { .. } => true }
+        assert stopped && k.room == MACHINE_DEPTH - 3 && k.stack.len() == 1 && k.stack[0] == arg
+    }
+    stop_at(mut k, steps(k) + 5)
+    assert project_body(mut k, s, family, 0, one)? == arg
+    stop_at(mut k, MACHINE_FUEL)
+    k.room = 0
+    let stopped = try { let _ = project_body(mut k, s, family, 0, one)?; false } catch { Problem { .. } => true }
+    assert stopped && k.room == 0 && k.stack.len() == 1
+    k.room = MACHINE_DEPTH
+    s.known.nat = family
+    s.known.get = make
+    assert project_body(mut k, s, family, 0, one)? == NONE
+    s.known.get = NONE
+    s.known.size = make
+    assert project_body(mut k, s, family, 0, one)? == NONE
+    s.known.size = NONE
+    s.known.succ = make
+    assert project_body(mut k, s, family, 0, one)? == NONE
+    s.known.succ = NONE
+    let lambdas = body
+    let app = one
+    let args = short
+    for i in 2..66 {
+        lambdas = s.append(.Lam(a, lambdas))?
+        app = k.join_one(app, arg)?
+        args = s.append(.App(args, x))?
+        if i >= 64 {
+            s.decls[d.to_u64()].body = lambdas
+            let want: u32 = if i == 64 { arg } else { NONE }
+            assert project_body(mut k, s, family, 0, app)? == want
+            s.decls[d.to_u64()].body = s.append(.Lam(a, args))?
+            s.constructors[0].nf = i.to_u32()
+            assert project_body(mut k, s, family, i.to_u32()-1, one)? == want
+            s.constructors[0].nf = 1
+        }
+    }
+}

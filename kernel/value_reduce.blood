@@ -188,6 +188,55 @@ priv fn eliminate_value(mut k: Machine, s: Store, h: u32, base: u64, n: u64) -> 
     NONE
 }
 
+// Project one field when a saturated definition immediately builds a
+// constructor. Only for full reduction. Never fill the memo of the structure
+// with the selected field.
+priv fn project_body(mut k: Machine, s: Store, name: u32, i: u32, x: u32) -> u32 fails { Problem } {
+    let m = k.recs[x.to_u64()].memo
+    if m.full != 0 || m.delta != 0 { return NONE }
+    let .App(h, _) = k.at(x) else { return NONE }
+    let .Const(fn_name, us) = k.at(h) else { return NONE }
+    let d = k.find(s, fn_name)
+    if k.kind(s, d) != .Def { return NONE }
+    // The ordinary path tries native_step before unfolding. Leave every
+    // possible native head to it, including the operations on bytes.
+    let n = k.arity(x)
+    if n > 64 { return NONE }
+    if us == 0 && n <= 2 && s.known.nat != NONE {
+        if fn_name == s.known.succ || fn_name == s.known.size || fn_name == s.known.get ||
+           s.names[fn_name.to_u64()].parent == s.known.nat { return NONE }
+    }
+    let decl = s.decls[d.to_u64()]
+    if k.lists[us.to_u64()].len() != s.lists[decl.params.to_u64()].len() { return NONE }
+    let root = decl.body
+    if (s.rows[root.to_u64()].loose & LOOSE) != 0 { return NONE }
+    let t = root
+    for _ in 0..n {
+        let .Lam(_, b) = s.rows[t.to_u64()].node else { return NONE }
+        t = b
+    }
+    // Bound both walks over the application before starting either.
+    // The cached arity is exact below 255.
+    let count = s.rows[t.to_u64()].args.to_u64()
+    if count == 0 || count > 64 { return NONE }
+    let c = case_head(k, s, t, d)
+    if k.kind(s, c) != .Constructor { return NONE }
+    let con = s.constructors[s.decls[c.to_u64()].extra.to_u64()]
+    if con.family != name || i >= con.nf { return NONE }
+    if count != con.np.to_u64() + con.nf.to_u64() { return NONE }
+    let field = nth_argument(s, t, count, con.np.to_u64() + i.to_u64())
+    // Charge for entering whnf, unfolding, beta, the constructor and
+    // advancing whnf. A failed guess must unwind its own frame.
+    let base = k.stack.len()
+    let room = k.room
+    defer { k.stack.truncate(base); k.room = room }
+    spend(mut k, 4)
+    deeper(mut k)?
+    let env = if (s.rows[root.to_u64()].loose & HAS_LEVELS) == 0 { 0 } else { k.context(decl.params, us)? }
+    let _ = k.unpack(x)
+    k.delay(s, field, frame(k, s, root, env, base, n.to_u32()))?
+}
+
 // One projection or recursor step at the head, or NONE.
 priv fn head_step(mut k: Machine, s: Store, v: u32, cheap: bool) -> u32 fails { Problem } {
     let h = k.head(v)
@@ -202,8 +251,11 @@ priv fn head_step(mut k: Machine, s: Store, v: u32, cheap: bool) -> u32 fails { 
             r
         },
         .Proj(name, i, x) => {
-            let w = if cheap { k.core(s, x, true)? } else { k.whnf(s, x)? }
-            let field = project_value(mut k, s, name, i, w)?
+            let field = if cheap { NONE } else { project_body(mut k, s, name, i, x)? }
+            if field == NONE {
+                let w = if cheap { k.core(s, x, true)? } else { k.whnf(s, x)? }
+                field = project_value(mut k, s, name, i, w)?
+            }
             if field == NONE || h == v { return field }
             let base = k.stack.len()
             let (_, n) = k.unpack(v)
