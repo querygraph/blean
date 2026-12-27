@@ -1,0 +1,76 @@
+namespace blean.kernel
+
+// Short environments are put together in an array, long ones in `tmp`, and
+// both ways must find what the other one made. Whichever is asked first makes
+// the environment here.
+test "an application and a closure have one id however long they are" {
+    let s = Store.new(true)
+    let c = s.append(.Const(1, 0))?
+    let sort = s.append(.Sort(0))?
+    let k = Machine { fence: MACHINE_FUEL }
+    k.reset(s)
+    let h = k.intern(.Const(1, 0))?
+    let ty = k.intern(.Sort(0))?
+    let floor: u32 = 0
+    for turn in 0u64..4 {
+        for n in 1u64..40 {
+            k.stack.clear()
+            let t = c
+            let body = c
+            for i in 0..n {
+                // Closed values in the first two rounds, a local among them later.
+                let v = if turn >= 2 && i == n / 2 { local_for(mut k, s, ty, floor)? }
+                        else { k.intern(.Nat((turn * 1000 + n * 50 + i).to_u32()))? }
+                k.stack.push(v)
+                t = s.append(.App(t, s.append(.Var((n - 1 - i).to_u32()))?))?
+                body = s.append(.App(body, s.append(.Var((n - i).to_u32()))?))?
+            }
+            let f = frame(k, s, c, 0, 0, n.to_u32())
+            let lam = s.append(.Lam(sort, body))?
+            k.tmp = [h]
+            for v in k.stack { k.tmp.push(v) }
+            let ids: Vec<u32> = []
+            let envs: Vec<u32> = []
+            let first: u32 = 0
+            if turn % 2 == 0 {
+                first = intern_env(mut k)?
+                ids = [join_fresh(mut k, h, 0, n)?, eval_long(mut k, s, t, f, KEPT_NOT)?, eval_spine(mut k, s, t, f, KEPT_NOT)?, k.eval(s, t, f)?]
+                envs = [close_long(mut k, s, lam, f)?, k.close(s, lam, f)?]
+            } else {
+                ids = [eval_spine(mut k, s, t, f, KEPT_NOT)?, eval_long(mut k, s, t, f, KEPT_NOT)?, join_fresh(mut k, h, 0, n)?, k.eval(s, t, f)?]
+                envs = [k.close(s, lam, f)?, close_long(mut k, s, lam, f)?]
+                k.tmp = [h]
+                for v in k.stack { k.tmp.push(v) }
+                first = intern_env(mut k)?
+            }
+            let app = app_of(k, first)
+            assert app != 0 && k.arity(app) == n && k.head(app) == h
+            for i in 0..n { assert k.argument(app, i) == k.stack[i] }
+            for id in ids { assert id == app }
+            assert envs[0] == envs[1] && size_of(k, envs[0]) == n + 1
+            assert k.stack.len() == n && k.depth == 0
+            // A closure lists its variables from the innermost one.
+            for i in 0..n { assert k.cells[start_of(envs[0]) + 1 + i] == k.stack[n - 1 - i] }
+        }
+    }
+}
+
+test "a function of many binders gives back the right argument" {
+    let s = Store.new(true)
+    let sort = s.append(.Sort(0))?
+    let k = Machine { fence: MACHINE_FUEL }
+    k.reset(s)
+    for n in 1u64..24 {
+        k.stack.clear()
+        for i in 0..n { let v = k.intern(.Nat((n * 100 + i).to_u32()))?; k.stack.push(v) }
+        for j in 0..n {
+            let t = s.append(.Var((n - 1 - j).to_u32()))?
+            for _ in 0..n { t = s.append(.Lam(sort, t))? }
+            for i in 0..n { t = s.append(.App(t, s.append(.Var((n - 1 - i).to_u32()))?))? }
+            let f = frame(k, s, sort, 0, 0, n.to_u32())
+            assert k.eval(s, t, f)? == k.stack[j]
+            assert eval_long(mut k, s, t, f, KEPT_NOT)? == k.stack[j]
+            assert k.stack.len() == n && k.depth == 0
+        }
+    }
+}
