@@ -1,11 +1,77 @@
 # Local measurements
 
+## Mathlib on Blood 0.0.25
+
+On December 27, 2026, I measured all 838,926 declarations of the Lean
+4.38.0-rc1 Mathlib export (6,744,548,877 bytes). Each process read the
+file and checked it from scratch. BLean reported 820,355 tasks and zero
+retries on all the verbose warmups. The export's SHA-256 is
+`69b9d2463f562f5aef126a74b64629fe55922370edccbbf00540c9c25a46c290`.
+
+The test used an Ubuntu 24.04 x86-64 container with 24 GiB of memory on
+a 16-vCPU Linux VM on a Xeon W-2191B. Each checker ran with eight workers.
+I ran each of 12 configurations once to warm the file cache, then ran
+four shuffled rounds. All 48 timed processes finished. No timed run
+read blocks from disk or incurred a major page fault. Durations cover
+process startup, reading, checking and teardown. Times and peak
+resident sizes are medians. Here are the controls, the two fastest
+BLean configurations and both peers.
+
+| Program | Wall s | Range s | Peak GB | System CPU s |
+| --- | ---: | ---: | ---: | ---: |
+| BLean, previous checkpoint, glibc defaults | 16.9005 | 16.359–19.147 | 3.50 | 15.58 |
+| Same binary, glibc settings below | 12.3731 | 12.098–12.486 | 3.70 | 3.48 |
+| Eight-slot comparison, same settings | 12.0831 | 11.873–12.353 | 3.73 | 3.48 |
+| Also simplify bounded arithmetic, same settings | 12.0492 | 11.850–13.276 | 3.67 | 3.49 |
+| [PluPlu](https://github.com/firstpair/pluplu/commit/79758f94e65c5fb9f34d06fe1a802c07ffd9bb43) 79758f9 | 8.4402 | 8.331–8.763 | 4.74 | 4.07 |
+| [Orleans](https://github.com/querygraph/orleans/commit/6957560aa5e6b66da2a521fc944f6dd0d5f791cb) 6957560 | 8.7859 | 8.351–10.623 | 5.00 | 5.34 |
+
+All BLean builds used Blood 0.0.25, Clang 18, thin LTO and a profile of
+the first 1,738 declarations of Init. The two previous-checkpoint rows
+used trial16. It has 16-byte term rows, local variables reused by type
+and grouped argument checks. The next two rows are near18 and closer18.
+They also skip empty structural-key resets, walk the closure chain once
+and compare nearby stack slots in groups of eight. The last BLean row
+is closer18. Its executable SHA-256 was
+`398cd4e920c26c6dc3d7c4a0c22f4a57d650ef75580138d66a46745057fe345b`.
+The previous checkpoint and these two builds were local experiments.
+The 0.034 s difference between the new variants is small compared with
+the spread of the observations.
+
+The allocator settings reduced the previous checkpoint's median by
+26.8%. The fastest BLean median improved on that tuned control by
+another 2.62%. The two peers finished sooner and used more memory.
+Both used their published commands, including `--lean=format` for
+Orleans. The [Lean Kernel Arena](https://arena.lean-lang.org/) uses its
+own host and ranks by virtual time based on retired instructions.
+
+The kernel here is later than closer18 and has not been timed this way yet. We
+counted instructions of x86-64 builds with one worker under QEMU, with the
+compiler and the training file of `tools/arena-build.sh`. All of Mathlib took
+249.8 billion for trial16, 236.6 billion for closer18 and 228.3 billion for the
+kernel here without its last three changes: marks on constants, hashes of
+environments folded while they are collected, and constructors opened once. On
+the first 104,226 declarations the first of the three saves another 1.2%
+(22.08 to 21.81 billion).
+
+To repeat the two BLean runs, put the export in `build/mathlib.ndjson`.
+The launcher sets `GLIBC_TUNABLES` only for the checker and only when
+the variable is unset on Linux. The settings request transparent huge
+pages, 64 MiB of spare space, a 32 MiB mapping threshold and a 128 MiB
+trimming threshold. Results depend on the OS and allocator.
+
+```sh
+sh tools/arena-build.sh
+env -u GLIBC_TUNABLES ./blean native -j 8 build/mathlib.ndjson
+env -u GLIBC_TUNABLES tools/large-export.sh -j 8 build/mathlib.ndjson
+```
+
+## Source checked in Blood
+
 December 25 to 27, 2026. Apple M1 Max, 64 GiB RAM, Darwin 25.2.0, arm64.
 The measurements below include process startup and file reads. They were
 taken on a working machine with a warm filesystem cache. There is no
 comparison here to the [Arena](https://arena.lean-lang.org/) host.
-
-## Source checked in Blood
 
 The generator makes 25,000 groups of four declarations. Each group defines
 a predicate and proves introduction, elimination and a composition of the
