@@ -275,6 +275,13 @@ pub fn Machine.core(mut k: Machine, s: Store, v: u32, cheap: bool) -> u32 fails 
     let m = k.recs[first.to_u64()].memo
     if m.core != 0 { return m.core }
     if cheap && m.cheap != 0 { return m.cheap }
+    if k.at(k.head(first)) is .Const(name, _) {
+        // No other constant takes a step, in either mode.
+        if !(k.kind(s, k.find(s, name)) is .Recursor | .QuotLift | .QuotInd) {
+            k.recs[first.to_u64()].memo.core = first
+            return first
+        }
+    }
     deeper(mut k)?
     let cur = first
     loop {
@@ -337,7 +344,9 @@ pub fn Machine.unfold(mut k: Machine, s: Store, v: u32, d: u32) -> u32 fails { P
 @inline
 pub fn Machine.whnf(mut k: Machine, s: Store, v: u32) -> u32 fails { Problem } {
     let hit = k.recs[v.to_u64()].memo.full
-    if hit != 0 { hit } else { whnf_new(mut k, s, v)? }
+    if hit != 0 { return hit }
+    // Most are functions, function types or sorts, which are what they are.
+    if k.at(v) is .App(_, _) | .Thunk(_, _) | .Const(_, _) | .Proj(_, _, _) { whnf_new(mut k, s, v)? } else { v }
 }
 
 priv fn whnf_new(mut k: Machine, s: Store, v: u32) -> u32 fails { Problem } {
