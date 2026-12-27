@@ -338,7 +338,7 @@ pub fn no_literal_type(s: Store, what: str, name: str) -> Problem {
     if d != NONE && s.no_meaning(name) {
         let t = s.inductives.get_view(s.decls[d.to_u64()].extra.to_u64()) ?? { return bad("$what without $name") }
         if t.ctors.len() != 1 || t.fields == 0 { return bad("$what, but $name holds no data") }
-        return Problem { message: "$what, but $name is not one of a known Lean version", declined: true }
+        return problem("$what, but $name is not one of a known Lean version", true)
     }
     bad("$what without $name")
 }
@@ -406,7 +406,7 @@ pub fn digests(s: Store) -> str {
     for r in rows {
         let (name, d) = r
         if d == NONE { continue }
-        let line = try { hex_print(p.print(s, d)?) } catch { Problem { message, .. } => message }
+        let line = try { hex_print(p.print(s, d)?) } catch { Problem { why } => why.view().message.clone() }
         out = "$out$name $line\n"
     }
     out

@@ -155,8 +155,8 @@ priv fn limited_native(mut k: Machine, s: Store, v: u32) -> u32 fails { Problem 
     if mine >= fence { return k.native_step(s, v)? }
     k.fence = mine
     let r = try { k.native_step(s, v)? } catch {
-        Problem { message, declined } => {
-            if !declined || k.steps <= mine { k.fence = fence; fail Problem { message, declined } }
+        Problem { why } => {
+            if !why.view().declined || k.steps <= mine { k.fence = fence; fail Problem { why } }
             k.depth = depth
             k.eager = eager
             k.stack.truncate(base)
@@ -257,8 +257,8 @@ priv fn long_probe(mut k: Machine, s: Store, a: u32, b: u32) -> bool fails { Pro
     let (depth, eager) = (k.depth, k.eager)
     let (base, terms) = (k.stack.len(), k.terms.len())
     try { probe(mut k, s, a, b)? } catch {
-        Problem { message, declined } => {
-            if !declined || k.steps > k.fence { fail Problem { message, declined } }
+        Problem { why } => {
+            if !why.view().declined || k.steps > k.fence { fail Problem { why } }
             k.hasty = true
             k.depth = depth
             k.eager = eager
@@ -282,8 +282,8 @@ priv fn guess(mut k: Machine, s: Store, a: u32, b: u32) -> bool fails { Problem 
     if mine >= fence { return probe(mut k, s, a, b)? }
     k.fence = mine
     let r = try { probe(mut k, s, a, b)? } catch {
-        Problem { message, declined } => {
-            if k.steps <= mine { k.fence = fence; fail Problem { message, declined } }
+        Problem { why } => {
+            if k.steps <= mine { k.fence = fence; fail Problem { why } }
             k.depth = depth
             k.eager = eager
             k.stack.truncate(base)

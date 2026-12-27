@@ -59,7 +59,7 @@ pub fn Checker.decide(mut k: Checker, s: Store, t: Task) fails { Problem } {
     k.fuel = ATTEMPT
     k.deepest = SHALLOW
     let settled = try { k.check_task(s, t)?; true } catch {
-        Problem { message, declined } => { if !declined { fail Problem { message, declined } }; false },
+        Problem { why } => { if !why.view().declined { fail Problem { why } }; false },
     }
     if settled { return }
     k.back = false
@@ -220,7 +220,8 @@ priv fn work(move j: Job) -> Outcome {
             try {
                 if w.mode.reference || !accepts(mut m, w.store, t)? { k.decide(w.store, t)? }
             } catch {
-                Problem { message, declined } => {
+                Problem { why } => {
+                    let Reason { message, declined } = why.take()
                     let name = w.store.label(task_name(w.store, t))
                     if !w.mode.reference {
                         m.ready = false
@@ -359,6 +360,6 @@ pub fn check_export(file: str, workers: u64, mode: Mode, mut notes: str) -> u64
     t = std.perf.now_ns()
     let last = run(move store, workers, Mode { reference: true, ..mode }, move left, mut notes)?
     notes.push("reference kernel: ${last.tasks} tasks, ${since(t)} ms\n")
-    if last.at != 18446744073709551615 { fail Problem { message: last.message, declined: last.declined } }
+    if last.at != 18446744073709551615 { fail problem(last.message, last.declined) }
     total
 }
