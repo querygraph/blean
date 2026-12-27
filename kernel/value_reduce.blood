@@ -49,6 +49,7 @@ priv fn project_value(mut k: Machine, s: Store, name: u32, i: u32, c: u32) -> u3
                 if s.bytes_ids.lookup(row) is .Some(id) { return k.intern(.Bytes(id))? }
                 if k.bytes_ids.lookup(row) is .Some(id) { return k.intern(.Bytes(id))? }
                 let id = (s.bytes.len() + k.bytes.len()).to_u32()
+                k.kept += row.len() / 2 + APIECE
                 k.bytes.push(row.clone())
                 k.bytes_ids.insert(move row, id)
                 return k.intern(.Bytes(id))?
@@ -219,7 +220,7 @@ priv fn head_step(mut k: Machine, s: Store, v: u32, cheap: bool) -> u32 fails { 
 pub fn Machine.core(mut k: Machine, s: Store, v: u32, cheap: bool) -> u32 fails { Problem } {
     let first = k.force(s, v)?
     if !(k.at(first) is .App(_, _) | .Proj(_, _, _)) { return first }
-    let m = k.memo[first.to_u64()]
+    let m = k.recs[first.to_u64()].memo
     if m.core != 0 { return m.core }
     if cheap && m.cheap != 0 { return m.cheap }
     deeper(mut k)?
@@ -230,18 +231,21 @@ pub fn Machine.core(mut k: Machine, s: Store, v: u32, cheap: bool) -> u32 fails 
         cur = k.force(s, next)?
         tick(mut k)?
         if !(k.at(cur) is .App(_, _) | .Proj(_, _, _)) { break }
-        let seen = k.memo[cur.to_u64()]
+        let seen = k.recs[cur.to_u64()].memo
         if seen.core != 0 { cur = seen.core; break }
         if cheap && seen.cheap != 0 { cur = seen.cheap; break }
     }
     k.depth -= 1
     if first != cur { k.merge(first, cur) }
+    // Any other value is its own normal form, and in a function type `cheap`
+    // is a number of binders.
+    let last = if k.at(cur) is .App(_, _) | .Proj(_, _, _) { cur } else { first }
     if cheap {
-        k.memo[first.to_u64()].cheap = cur
-        k.memo[cur.to_u64()].cheap = cur
+        k.recs[first.to_u64()].memo.cheap = cur
+        k.recs[last.to_u64()].memo.cheap = cur
     } else {
-        k.memo[first.to_u64()].core = cur
-        k.memo[cur.to_u64()].core = cur
+        k.recs[first.to_u64()].memo.core = cur
+        k.recs[last.to_u64()].memo.core = cur
     }
     cur
 }
@@ -256,16 +260,16 @@ pub fn Machine.unfolds(k: Machine, s: Store, v: u32) -> u32 {
 }
 
 pub fn Machine.unfold(mut k: Machine, s: Store, v: u32, d: u32) -> u32 fails { Problem } {
-    let hit = k.memo[v.to_u64()].delta
+    let hit = k.recs[v.to_u64()].memo.delta
     if hit != 0 { return hit }
     tick(mut k)?
     let h = k.head(v)
     let .Const(_, us) = k.at(h) else { return v }
-    let value = k.memo[h.to_u64()].delta
+    let value = k.recs[h.to_u64()].memo.delta
     if value == 0 {
         let decl = s.decls[d.to_u64()]
         value = instance_value(mut k, s, decl.body, decl.params, us)?
-        k.memo[h.to_u64()].delta = value
+        k.recs[h.to_u64()].memo.delta = value
     }
     if h == v { return value }
     let base = k.stack.len()
@@ -273,27 +277,27 @@ pub fn Machine.unfold(mut k: Machine, s: Store, v: u32, d: u32) -> u32 fails { P
     let r = by_cases(mut k, s, d, value, base, n)?
     if r == NONE { k.stack.truncate(base + n); r = k.apply(s, value, base, n)? }
     k.stack.truncate(base)
-    k.memo[v.to_u64()].delta = r
+    k.recs[v.to_u64()].memo.delta = r
     k.merge(v, r)
     r
 }
 
 @inline
 pub fn Machine.whnf(mut k: Machine, s: Store, v: u32) -> u32 fails { Problem } {
-    let hit = k.memo[v.to_u64()].full
+    let hit = k.recs[v.to_u64()].memo.full
     if hit != 0 { hit } else { whnf_new(mut k, s, v)? }
 }
 
 priv fn whnf_new(mut k: Machine, s: Store, v: u32) -> u32 fails { Problem } {
     let first = k.force(s, v)?
     if !(k.at(first) is .App(_, _) | .Proj(_, _, _) | .Const(_, _)) { return first }
-    let hit = k.memo[first.to_u64()].full
+    let hit = k.recs[first.to_u64()].memo.full
     if hit != 0 { return hit }
     deeper(mut k)?
     let cur = first
     loop {
         cur = k.core(s, cur, false)?
-        let known = k.memo[cur.to_u64()].full
+        let known = k.recs[cur.to_u64()].memo.full
         if known != 0 { cur = known; break }
         let r = k.native_step(s, cur)?
         if r != NONE { cur = r; break }
@@ -304,9 +308,9 @@ priv fn whnf_new(mut k: Machine, s: Store, v: u32) -> u32 fails { Problem } {
         tick(mut k)?
     }
     k.depth -= 1
-    k.memo[first.to_u64()].full = cur
+    k.recs[first.to_u64()].memo.full = cur
     if first != cur { k.merge(first, cur) }
-    k.memo[cur.to_u64()].full = cur
+    k.recs[cur.to_u64()].memo.full = cur
     cur
 }
 
@@ -322,9 +326,9 @@ priv fn literal_value(mut k: Machine, s: Store, v: u32) -> u32 fails { Problem }
 // A native operation on literals, or NONE. See natural.blood.
 pub fn Machine.native_step(mut k: Machine, s: Store, v: u32) -> u32 fails { Problem } {
     if !(k.at(v) is .App(_, _)) { return NONE }
-    if s.known.nat == NONE || (k.memo[v.to_u64()].flags & PLAIN) != 0 { return NONE }
+    if s.known.nat == NONE || (k.recs[v.to_u64()].memo.flags & PLAIN) != 0 { return NONE }
     let r = native_value(mut k, s, v)?
-    if r == NONE { k.memo[v.to_u64()].flags = k.memo[v.to_u64()].flags | PLAIN }
+    if r == NONE { k.recs[v.to_u64()].memo.flags = k.recs[v.to_u64()].memo.flags | PLAIN }
     r
 }
 

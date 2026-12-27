@@ -4,7 +4,7 @@ namespace blean.kernel
 
 // The value of a level list's constant type, once per constant value.
 priv fn constant_type(mut k: Machine, s: Store, v: u32, name: u32, us: u32) -> u32 fails { Problem } {
-    let hit = k.memo[v.to_u64()].ty
+    let hit = k.recs[v.to_u64()].memo.ty
     if hit != 0 { return hit }
     let d = k.find(s, name)
     if d == NONE { fail bad("unknown constant") }
@@ -13,7 +13,7 @@ priv fn constant_type(mut k: Machine, s: Store, v: u32, name: u32, us: u32) -> u
         fail bad("wrong number of universe levels")
     }
     let r = instance_value(mut k, s, decl.ty, decl.params, us)?
-    k.memo[v.to_u64()].ty = r
+    k.recs[v.to_u64()].memo.ty = r
     r
 }
 
@@ -23,7 +23,7 @@ pub fn Machine.type_of(mut k: Machine, s: Store, v: u32) -> u32 fails { Problem 
         .Const(name, us) => { return constant_type(mut k, s, v, name, us)? },
         _ => {},
     }
-    let hit = k.memo[v.to_u64()].ty
+    let hit = k.recs[v.to_u64()].memo.ty
     if hit != 0 { return hit }
     deeper(mut k)?
     let r: u32 = match k.at(v) {
@@ -74,7 +74,7 @@ pub fn Machine.type_of(mut k: Machine, s: Store, v: u32) -> u32 fails { Problem 
         .Local(_) | .Const(_, _) => { fail bad("unreachable type") },
     }
     k.depth -= 1
-    k.memo[v.to_u64()].ty = r
+    k.recs[v.to_u64()].memo.ty = r
     r
 }
 
@@ -86,11 +86,11 @@ pub fn Machine.sort_of(mut k: Machine, s: Store, ty: u32) -> u32 fails { Problem
 
 // Does this type live in Prop?
 pub fn Machine.is_prop(mut k: Machine, s: Store, ty: u32) -> bool fails { Problem } {
-    let flags = k.memo[ty.to_u64()].flags
+    let flags = k.recs[ty.to_u64()].memo.flags
     if (flags & PROP_KNOWN) != 0 { return (flags & PROP) != 0 }
     let t = k.type_of(s, ty)?
     let r = k.sort_of(s, t)? == 0
-    k.memo[ty.to_u64()].flags = k.memo[ty.to_u64()].flags | PROP_KNOWN | (if r { PROP } else { 0 })
+    k.recs[ty.to_u64()].memo.flags = k.recs[ty.to_u64()].memo.flags | PROP_KNOWN | (if r { PROP } else { 0 })
     r
 }
 
@@ -173,8 +173,8 @@ priv fn infer_function(mut k: Machine, s: Store, t: u32, f: Frame) -> u32 fails 
     let ty = k.infer(s, e, frame(k, s, t, env, base, n), true)?
     // The binders rank above everything else in sight.
     if n > 0 && k.rank(ty) < k.rank(k.stack[base]) {
-        k.memo[whole.to_u64()].delta = ty
-        k.memo[whole.to_u64()].cheap = n
+        k.recs[whole.to_u64()].memo.delta = ty
+        k.recs[whole.to_u64()].memo.cheap = n
     }
     whole
 }
@@ -183,7 +183,7 @@ priv fn infer_function(mut k: Machine, s: Store, t: u32, f: Frame) -> u32 fails 
 priv fn infer_arrow(mut k: Machine, s: Store, t: u32, f: Frame, check: bool) -> u32 fails { Problem } {
     let base = k.stack.len()
     let env = k.close(s, t, f)?
-    let floor = k.envs[env.to_u64()].rank
+    let floor = rank_of(k, env)
     let us: Vec<u32> = []
     let e = t
     let n: u32 = 0
@@ -251,7 +251,7 @@ priv fn check_function(mut k: Machine, s: Store, t: u32, f: Frame, w: u32) -> bo
     }
     deeper(mut k)?
     let base = k.stack.len()
-    let floor = std.num.max(k.envs[env.to_u64()].rank, k.rank(w))
+    let floor = std.num.max(rank_of(k, env), k.rank(w))
     let (e, r) = (t, p)
     let n: u32 = 0
     // Both sides see the same variables, so one stack serves both frames.
@@ -294,7 +294,7 @@ priv fn supply(mut k: Machine, s: Store, t: u32, f: Frame, base: u64, terms: u64
 // binders, and are there arguments for just those?
 @inline
 priv fn ready(k: Machine, w: u32, n: u64) -> bool {
-    k.at(w) is .PiOf(_, _) && k.memo[w.to_u64()].delta != 0 && k.memo[w.to_u64()].cheap.to_u64() == n
+    k.at(w) is .PiOf(_, _) && k.recs[w.to_u64()].memo.delta != 0 && k.recs[w.to_u64()].memo.cheap.to_u64() == n
 }
 
 // Is `v` the value of `t` in this frame? This only looks, and a no means
@@ -304,7 +304,7 @@ priv fn stands(k: Machine, s: Store, t: u32, f: Frame, v: u32) -> bool {
     match s.rows[t.to_u64()].node {
         .Var(i) => {
             let x = frame_get(k, s, f, i)
-            x != 0 && (x == v || (k.at(x) is .Thunk(_, _) && k.memo[x.to_u64()].core == v))
+            x != 0 && (x == v || (k.at(x) is .Thunk(_, _) && k.recs[x.to_u64()].memo.core == v))
         },
         .Const(_, _) | .Sort(_) => {
             let c: u32 = if (s.rows[t.to_u64()].loose & HAS_LEVELS) != 0 { frame_context(k, f) } else { 0 }
@@ -321,8 +321,8 @@ priv fn stands_built(k: Machine, s: Store, t: u32, f: Frame, v: u32) -> bool {
     match s.rows[t.to_u64()].node {
         .App(_, _) => match k.at(v) {
             .App(h, e) => {
-                let i = k.envs[e.to_u64()].at.to_u64()
-                let j = k.envs[e.to_u64()].end.to_u64()
+                let i = start_of(e)
+                let j = i + size_of(k, e)
                 let c = t
                 while s.rows[c.to_u64()].node is .App(g, a) {
                     j -= 1
@@ -347,7 +347,7 @@ priv fn closes_to(k: Machine, s: Store, t: u32, f: Frame, e: u32) -> bool {
     if loose == 0 { return e == 0 }
     let mask = s.rows[t.to_u64()].mask
     if (mask >> 63) != 0 { return false }
-    let at = k.envs[e.to_u64()].at.to_u64()
+    let at = start_of(e)
     let c: u32 = if (loose & HAS_LEVELS) != 0 { frame_context(k, f) } else { 0 }
     if k.cells[at] != c { return false }
     while mask != 0 {
@@ -379,7 +379,7 @@ priv fn keep_prefix(mut k: Machine, s: Store, t: u32, f: Frame, x: Prefix) fails
 // evaluated again, and a part found checked is checked wherever it stands.
 @inline
 priv fn verify(mut k: Machine, s: Store, v: u32) -> u32 fails { Problem } {
-    let m = k.memo[v.to_u64()]
+    let m = k.recs[v.to_u64()].memo
     if (m.flags & CHECKED) != 0 { m.ty } else { verify_new(mut k, s, v)? }
 }
 
@@ -407,10 +407,10 @@ priv fn verify_new(mut k: Machine, s: Store, v: u32) -> u32 fails { Problem } {
 
 @inline
 priv fn checked_as(mut k: Machine, v: u32, ty: u32) -> u32 {
-    let m = k.memo[v.to_u64()]
-    k.memo[v.to_u64()].flags = m.flags | CHECKED
+    let m = k.recs[v.to_u64()].memo
+    k.recs[v.to_u64()].memo.flags = m.flags | CHECKED
     if m.ty != 0 { return m.ty }
-    k.memo[v.to_u64()].ty = ty
+    k.recs[v.to_u64()].memo.ty = ty
     ty
 }
 
@@ -432,7 +432,7 @@ priv fn verify_application(mut k: Machine, s: Store, v: u32) -> u32 fails { Prob
                    else { s.rows[b.to_u64()].node is .Pi(_, _) }
         if !more {
             if p != NONE {
-                ty = if ready(k, w, i - j) { k.memo[w.to_u64()].delta } else {
+                ty = if ready(k, w, i - j) { k.recs[w.to_u64()].memo.delta } else {
                     result(mut k, s, b, Frame { n: (i - j).to_u32(), ..g }, of)?
                 }
             }
@@ -450,7 +450,7 @@ priv fn verify_application(mut k: Machine, s: Store, v: u32) -> u32 fails { Prob
         if !fits(mut k, s, k.stack[base + i], dom, Frame { n: (i - j).to_u32(), ..g })? { fail bad("argument has the wrong type") }
         b = rest
     }
-    let r = if ready(k, w, n - j) { k.memo[w.to_u64()].delta } else {
+    let r = if ready(k, w, n - j) { k.recs[w.to_u64()].memo.delta } else {
         result(mut k, s, b, Frame { n: (n - j).to_u32(), ..g }, of)?
     }
     k.stack.truncate(base)
@@ -461,7 +461,7 @@ priv fn verify_application(mut k: Machine, s: Store, v: u32) -> u32 fails { Prob
 @inline
 priv fn fits(mut k: Machine, s: Store, a: u32, dom: u32, g: Frame) -> bool fails { Problem } {
     if k.at(a) is .Lam(t, env) {
-        if (k.memo[a.to_u64()].flags & CHECKED) == 0 {
+        if (k.recs[a.to_u64()].memo.flags & CHECKED) == 0 {
             let want = k.eval(s, dom, g)?
             if !k.check(s, t, frame(k, s, t, env, 0, 0), want)? { return false }
             let whole = k.intern(.PiOf(t, env))?
@@ -524,7 +524,7 @@ priv fn infer_application(mut k: Machine, s: Store, t: u32, f: Frame, check: boo
                    else if of { s.rows[b.to_u64()].node is .Lam(_, _) }
                    else { s.rows[b.to_u64()].node is .Pi(_, _) }
         if !more {
-            let ty = if p == NONE { fty } else if ready(k, w, i - j) { k.memo[w.to_u64()].delta } else {
+            let ty = if p == NONE { fty } else if ready(k, w, i - j) { k.recs[w.to_u64()].memo.delta } else {
                 supply(mut k, s, b, f, base, terms, j, i)?
                 result(mut k, s, b, frame(k, s, p, penv, base + j, (i - j).to_u32()), of)?
             }
@@ -571,7 +571,7 @@ priv fn infer_application(mut k: Machine, s: Store, t: u32, f: Frame, check: boo
         b = rest
         if check && i + 1 < n { keep_prefix(mut k, s, k.terms[terms + i], f, Prefix { whole: w, under: p, closed: penv, rest: b, from: j.to_u32(), of })? }
     }
-    let r = if ready(k, w, n - j) { k.memo[w.to_u64()].delta } else {
+    let r = if ready(k, w, n - j) { k.recs[w.to_u64()].memo.delta } else {
         supply(mut k, s, b, f, base, terms, j, n)?
         result(mut k, s, b, frame(k, s, p, penv, base + j, (n - j).to_u32()), of)?
     }

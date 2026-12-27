@@ -141,7 +141,7 @@ priv const TRY_FIRST: u64 = 50000
 // `native_step`, but not for long.
 @inline
 priv fn short_native(mut k: Machine, s: Store, v: u32) -> u32 fails { Problem } {
-    if !(k.at(v) is .App(_, _)) || (k.memo[v.to_u64()].flags & PLAIN) != 0 { return NONE }
+    if !(k.at(v) is .App(_, _)) || (k.recs[v.to_u64()].memo.flags & PLAIN) != 0 { return NONE }
     let .Const(name, _) = k.at(k.head(v)) else { return k.native_step(s, v)? }
     if s.names[name.to_u64()].parent != s.known.nat { return k.native_step(s, v)? }
     limited_native(mut k, s, v)?
@@ -508,12 +508,12 @@ priv fn unit_values(mut k: Machine, s: Store, a: u32, b: u32) -> bool fails { Pr
 
 // A structure whose fields are proofs or trivial, or a function into one.
 priv fn trivial_value(mut k: Machine, s: Store, v: u32) -> bool fails { Problem } {
-    let flags = k.memo[v.to_u64()].flags
+    let flags = k.recs[v.to_u64()].memo.flags
     if (flags & UNIT_KNOWN) != 0 { return (flags & UNIT) != 0 }
     deeper(mut k)?
     let r = trivial_family(mut k, s, v)?
     k.depth -= 1
-    k.memo[v.to_u64()].flags = k.memo[v.to_u64()].flags | UNIT_KNOWN | (if r { UNIT } else { 0 })
+    k.recs[v.to_u64()].memo.flags = k.recs[v.to_u64()].memo.flags | UNIT_KNOWN | (if r { UNIT } else { 0 })
     r
 }
 

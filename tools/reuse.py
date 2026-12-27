@@ -248,6 +248,29 @@ def match(same, kind, wrong="order"):
     return e
 
 
+def kept(same):
+    """A function of 65 arguments has got 64 and is used again after the fast
+    kernel ended two sessions. The first is long. In the second a term has so
+    many variables that the lists of them are too long to be kept."""
+    e = Export()
+    prop, v = e.sort(0), e.var
+    for x in "pq":
+        e.axiom(x, prop)
+        e.axiom("is_" + x, e.const(x))
+    p, q = e.const("p"), e.const("q")
+    e.axiom("and", e.pi([prop, prop], prop))
+    e.axiom("k", e.pi([e.pi([prop], prop)], prop))
+    e.axiom("first", e.pi([prop] * 30010, prop))
+    e.define("choose", e.pi([prop], prop), e.app(e.lam([prop] * 65, v(64)), p, *[q] * 63))
+    e.define("before", e.app(e.const("choose"), p), e.const("is_p"))
+    x = v(1)
+    for i in range(2, 2121):
+        x = e.app(e.const("and"), x, v(i))
+    e.axiom("second", e.pi([prop] * 30010, e.app(e.const("k"), e.lam([prop], x))))
+    e.define("after", e.app(e.const("choose"), q), e.const("is_p" if same else "is_q"))
+    return e
+
+
 def cases():
     """Name, whether it is right, and the export."""
     for n in range(1, 21):
@@ -261,6 +284,7 @@ def cases():
         yield "domain" + end, same, domain(same)
         yield "prefix" + end, same, prefix(same)
         yield "binders" + end, same, binders(same)
+        yield "kept" + end, same, kept(same)
         for x in (False, True):
             yield f"match_{int(x)}{end}", same, match(same, x)
             if not same:
