@@ -7,7 +7,7 @@ test "an application and a closure have one id however long they are" {
     let s = Store.new(true)
     let c = s.append(.Const(1, 0))?
     let sort = s.append(.Sort(0))?
-    let k = Machine { fence: MACHINE_FUEL }
+    let k = Machine {}
     k.reset(s)
     let h = k.intern(.Const(1, 0))?
     let ty = k.intern(.Sort(0))?
@@ -48,7 +48,7 @@ test "an application and a closure have one id however long they are" {
             for i in 0..n { assert k.argument(app, i) == k.stack[i] }
             for id in ids { assert id == app }
             assert envs[0] == envs[1] && size_of(k, envs[0]) == n + 1
-            assert k.stack.len() == n && k.depth == 0
+            assert k.stack.len() == n && k.room == MACHINE_DEPTH
             // A closure lists its variables from the innermost one.
             for i in 0..n { assert k.cells[start_of(envs[0]) + 1 + i] == k.stack[n - 1 - i] }
         }
@@ -58,7 +58,7 @@ test "an application and a closure have one id however long they are" {
 test "a function of many binders gives back the right argument" {
     let s = Store.new(true)
     let sort = s.append(.Sort(0))?
-    let k = Machine { fence: MACHINE_FUEL }
+    let k = Machine {}
     k.reset(s)
     for n in 1u64..24 {
         k.stack.clear()
@@ -70,7 +70,7 @@ test "a function of many binders gives back the right argument" {
             let f = frame(k, s, sort, 0, 0, n.to_u32())
             assert k.eval(s, t, f)? == k.stack[j]
             assert eval_long(mut k, s, t, f, KEPT_NOT)? == k.stack[j]
-            assert k.stack.len() == n && k.depth == 0
+            assert k.stack.len() == n && k.room == MACHINE_DEPTH
         }
     }
 }

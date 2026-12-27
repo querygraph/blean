@@ -8,13 +8,13 @@ pub fn Machine.equal(mut k: Machine, s: Store, a: u32, b: u32) -> bool fails { P
     let x = k.force(s, a)?
     let y = k.force(s, b)?
     let (rx, ry) = (k.root(x), k.root(y))
-    if rx == ry || known_keys(k, k.same, x, y) || (k.steps > SMALL && k.matching(s, x, y)?) { return true }
+    if rx == ry || known_keys(k, k.same, x, y) || (steps(k) > SMALL && k.matching(s, x, y)?) { return true }
     if k.unequal.get(either(rx, ry)) != NONE || known_keys(k, k.unequal, x, y) { return false }
     deeper(mut k)?
     let base = k.stack.len()
     let r = compare_values(mut k, s, x, y)?
     k.stack.truncate(base)
-    k.depth -= 1
+    higher_up(mut k)
     if r { note_same(mut k, x, y) } else if !k.skipped { note_unequal(mut k, x, y) }
     r
 }
@@ -135,8 +135,8 @@ priv fn compare_values(mut k: Machine, s: Store, a: u32, b: u32) -> bool fails {
 
 // The result of a native operation that took too long to finish here.
 priv const LONG: u32 = 4294967294
-priv const SHORT: u64 = 2000
-priv const TRY_FIRST: u64 = 50000
+priv const SHORT: i64 = 2000
+priv const TRY_FIRST: i64 = 50000
 
 // `native_step`, but not for long.
 @inline
@@ -149,22 +149,22 @@ priv fn short_native(mut k: Machine, s: Store, v: u32) -> u32 fails { Problem } 
 
 @inline(never)
 priv fn limited_native(mut k: Machine, s: Store, v: u32) -> u32 fails { Problem } {
-    let (fence, depth, eager) = (k.fence, k.depth, k.eager)
+    let (fence, room, eager) = (k.fence, k.room, k.eager)
     let (base, terms) = (k.stack.len(), k.terms.len())
-    let mine = k.steps + SHORT
+    let mine = steps(k) + SHORT
     if mine >= fence { return k.native_step(s, v)? }
-    k.fence = mine
+    stop_at(mut k, mine)
     let r = try { k.native_step(s, v)? } catch {
         Problem { why } => {
-            if !why.view().declined || k.steps <= mine { k.fence = fence; fail Problem { why } }
-            k.depth = depth
+            if !why.view().declined || k.left >= 0 { stop_at(mut k, fence); fail Problem { why } }
+            k.room = room
             k.eager = eager
             k.stack.truncate(base)
             k.terms.truncate(terms)
             LONG
         },
     }
-    k.fence = fence
+    stop_at(mut k, fence)
     r
 }
 
@@ -174,20 +174,20 @@ priv fn limited_native(mut k: Machine, s: Store, v: u32) -> u32 fails { Problem 
 priv fn unfold_first(mut k: Machine, s: Store, a: u32, b: u32) -> bool fails { Problem } {
     k.lazy = true
     k.skipped = true
-    let (fence, depth, eager) = (k.fence, k.depth, k.eager)
+    let (fence, room, eager) = (k.fence, k.room, k.eager)
     let (base, terms) = (k.stack.len(), k.terms.len())
-    k.fence = std.num.min(fence, k.steps + TRY_FIRST)
+    stop_at(mut k, std.num.min(fence, steps(k) + TRY_FIRST))
     // Failing says as little as a "no": the usual order comes next.
     let r = try { k.equal(s, a, b)? } catch {
         Problem { .. } => {
-            k.depth = depth
+            k.room = room
             k.eager = eager
             k.stack.truncate(base)
             k.terms.truncate(terms)
             false
         },
     }
-    k.fence = fence
+    stop_at(mut k, fence)
     k.lazy = false
     k.skipped = false
     r
@@ -254,13 +254,13 @@ priv fn operates(k: Machine, s: Store, d: u32) -> bool {
 // function may drop the very arguments that are so long to compare.
 priv fn long_probe(mut k: Machine, s: Store, a: u32, b: u32) -> bool fails { Problem } {
     if k.hasty { return guess(mut k, s, a, b)? }
-    let (depth, eager) = (k.depth, k.eager)
+    let (room, eager) = (k.room, k.eager)
     let (base, terms) = (k.stack.len(), k.terms.len())
     try { probe(mut k, s, a, b)? } catch {
         Problem { why } => {
-            if !why.view().declined || k.steps > k.fence { fail Problem { why } }
+            if !why.view().declined || k.left < 0 { fail Problem { why } }
             k.hasty = true
-            k.depth = depth
+            k.room = room
             k.eager = eager
             k.stack.truncate(base)
             k.terms.truncate(terms)
@@ -276,15 +276,15 @@ priv fn long_probe(mut k: Machine, s: Store, a: u32, b: u32) -> bool fails { Pro
 // It may use an eighth of the work so far, for long sums compared by term.
 priv fn guess(mut k: Machine, s: Store, a: u32, b: u32) -> bool fails { Problem } {
     if k.head(a) != k.head(b) || k.cut.get(either(a, b)) != NONE { return false }
-    let (fence, depth, eager) = (k.fence, k.depth, k.eager)
+    let (fence, room, eager) = (k.fence, k.room, k.eager)
     let (base, terms) = (k.stack.len(), k.terms.len())
-    let mine = k.steps + (if k.hasty { GUESS } else { std.num.clamp(k.steps / 8, GUESS, LONG_GUESS) })
+    let mine = steps(k) + (if k.hasty { GUESS } else { std.num.clamp(steps(k) / 8, GUESS, LONG_GUESS) })
     if mine >= fence { return probe(mut k, s, a, b)? }
-    k.fence = mine
+    stop_at(mut k, mine)
     let r = try { probe(mut k, s, a, b)? } catch {
         Problem { why } => {
-            if k.steps <= mine { k.fence = fence; fail Problem { why } }
-            k.depth = depth
+            if k.left >= 0 { stop_at(mut k, fence); fail Problem { why } }
+            k.room = room
             k.eager = eager
             k.stack.truncate(base)
             k.terms.truncate(terms)
@@ -292,12 +292,12 @@ priv fn guess(mut k: Machine, s: Store, a: u32, b: u32) -> bool fails { Problem 
             false
         },
     }
-    k.fence = fence
+    stop_at(mut k, fence)
     r
 }
 
-priv const GUESS: u64 = 4096
-priv const LONG_GUESS: u64 = 262144
+priv const GUESS: i64 = 4096
+priv const LONG_GUESS: i64 = 262144
 
 // Is this one constant on pairwise equal arguments? A failure is noted,
 // so that no pair of terms is tried twice.
@@ -307,7 +307,7 @@ priv fn probe(mut k: Machine, s: Store, a: u32, b: u32) -> bool fails { Problem 
     let .Const(name, _) = k.at(h) else { return false }
     let n = k.arity(a)
     if n != k.arity(b) { return false }
-    if k.steps > SMALL && k.key(s, a)? == k.key(s, b)? { return true }
+    if steps(k) > SMALL && k.key(s, a)? == k.key(s, b)? { return true }
     if known_pair(k, k.apart, a, b) { return false }
     if spine_values(mut k, s, name, a, b, n)? { return true }
     if !k.skipped { note_apart(mut k, a, b) }
@@ -512,7 +512,7 @@ priv fn trivial_value(mut k: Machine, s: Store, v: u32) -> bool fails { Problem 
     if (flags & UNIT_KNOWN) != 0 { return (flags & UNIT) != 0 }
     deeper(mut k)?
     let r = trivial_family(mut k, s, v)?
-    k.depth -= 1
+    higher_up(mut k)
     k.recs[v.to_u64()].memo.flags = k.recs[v.to_u64()].memo.flags | UNIT_KNOWN | (if r { UNIT } else { 0 })
     r
 }

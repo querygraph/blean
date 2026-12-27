@@ -203,10 +203,12 @@ pub struct Machine {
     lazy: bool = false,
     skipped: bool = false,
     ops: Vec<u32> = [],
-    depth: u32 = 0,
-    steps: u64 = 0,
-    // Where the work must stop: the declaration's fuel, or a guess's.
-    fence: u64 = 0,
+    // How much deeper the work may go, and how many steps are left until it must
+    // stop at `fence`: the declaration's fuel, or a guess's. Counting down
+    // to below zero takes the least to notice.
+    room: i32 = MACHINE_DEPTH,
+    left: i64 = MACHINE_FUEL,
+    fence: i64 = MACHINE_FUEL,
     keys: Vec<Node> = [],
     key_slots: Vec<u32> = Vec.filled(65536, 0),
     fixed_keys: Table = Table {},
@@ -244,8 +246,8 @@ priv fn nothing_evaluated() -> [Recent; 4096] { [Recent {}; 4096] }
 priv fn nothing_typed() -> [Recent; 2048] { [Recent {}; 2048] }
 
 priv const PLAIN_SIZE: u16 = 1000
-priv const MACHINE_FUEL: u64 = 100000000
-priv const MACHINE_DEPTH: u32 = 400000
+priv const MACHINE_FUEL: i64 = 100000000
+priv const MACHINE_DEPTH: i32 = 400000
 // Open values kept from one declaration to the next, at most.
 priv const SESSION: u64 = 30000
 
@@ -393,19 +395,39 @@ priv fn forget_open(mut k: Machine) {
     k.apart.clear()
     k.unequal.clear()
     k.cut.clear()
-    k.depth = 0
 }
+
+// The steps taken for this declaration.
+@inline(always)
+priv fn steps(k: Machine) -> i64 { k.fence - k.left }
+
+// Let the work stop at another number of steps.
+@inline(always)
+priv fn stop_at(mut k: Machine, fence: i64) {
+    k.left += fence - k.fence
+    k.fence = fence
+}
+
+// Work that is not counted one by one.
+@inline(always)
+priv fn spend(mut k: Machine, steps: u64) { k.left -= std.num.min(steps, MOST).to_i64() }
+
+priv const MOST: u64 = 1099511627776
+
+// Leave what `deeper` entered.
+@inline(always)
+priv fn higher_up(mut k: Machine) { k.room = k.room.wrapping_add(1) }
 
 @inline(always)
 priv fn tick(mut k: Machine) fails { Problem } {
-    k.steps += 1
-    if k.steps > k.fence { fail limit("declaration work") }
+    k.left = k.left.wrapping_sub(1)
+    if k.left < 0 { fail limit("declaration work") }
 }
 
 @inline(always)
 priv fn deeper(mut k: Machine) fails { Problem } {
-    k.depth += 1
-    if k.depth > MACHINE_DEPTH { fail limit("recursion") }
+    k.room = k.room.wrapping_sub(1)
+    if k.room < 0 { fail limit("recursion") }
     tick(mut k)?
 }
 
@@ -550,7 +572,7 @@ priv fn intern_env(mut k: Machine) -> u32 fails { Problem } {
         let (i, known) = seek_env(k, k.closed_env_slots, h, n)
         if known != 0 { return known }
         if roomy(mut k, n) {
-            k.steps += n / 8
+            spend(mut k, n / 8)
             let id = closed_env(mut k, n)
             let at = start_of(id)
             for j in 0..n { k.cells[at + j] = k.tmp[j] }
@@ -560,7 +582,7 @@ priv fn intern_env(mut k: Machine) -> u32 fails { Problem } {
     }
     let (i, known) = seek_env(k, k.env_slots, h, n)
     if known != 0 { return known }
-    k.steps += n / 8
+    spend(mut k, n / 8)
     let id = k.cells.len().to_u32()
     let rank: u32 = 0
     for j in 1..n { rank = std.num.max(rank, k.rank(k.tmp[j])) }
@@ -602,29 +624,29 @@ priv fn is_env(k: Machine, id: u32, n: u64) -> bool {
 priv fn short_env(mut k: Machine, xs: [u32; 16], n: u64) -> u32 fails { Problem } {
     let h: u64 = n
     let all: u32 = 0
-    for j in 0..n { let c = xs[j & 15]; h = mix(h, c); all = all | c }
+    for j in 0..n { let c = xs[j]; h = mix(h, c); all = all | c }
     if all < OPEN {
         let (i, known) = seek_short(k, k.closed_env_slots, h, xs, n)
         if known != 0 { return known }
         if roomy(mut k, n) {
-            k.steps += n / 8
+            spend(mut k, n / 8)
             let id = closed_env(mut k, n)
             let at = start_of(id)
-            for j in 0..n { k.cells[at + j] = xs[j & 15] }
+            for j in 0..n { k.cells[at + j] = xs[j] }
             k.closed_env_slots[i] = id | tag_of(h)
             return id
         }
     }
     let (i, known) = seek_short(k, k.env_slots, h, xs, n)
     if known != 0 { return known }
-    k.steps += n / 8
+    spend(mut k, n / 8)
     let id = k.cells.len().to_u32()
     let rank: u32 = 0
-    for j in 1..n { rank = std.num.max(rank, k.rank(xs[j & 15])) }
+    for j in 1..n { rank = std.num.max(rank, k.rank(xs[j])) }
     k.cells.push(n.to_u32())
     k.cells.push(rank)
     k.cells.push(0)
-    for j in 0..n { k.cells.push(xs[j & 15]) }
+    for j in 0..n { k.cells.push(xs[j]) }
     open_env(mut k, i, id | tag_of(h))?
     id
 }
@@ -647,7 +669,7 @@ priv fn is_short(k: Machine, id: u32, xs: [u32; 16], n: u64) -> bool {
     if size_of(k, id) != n { return false }
     let at = start_of(id)
     let kept = k.cells.view_of()[at..at + n]
-    for j in 0..n { if kept[j] != xs[j & 15] { return false } }
+    for j in 0..n { if kept[j] != xs[j] { return false } }
     true
 }
 
@@ -787,7 +809,7 @@ priv fn wide_of(mut k: Machine, s: Store, t: u32) -> u32 fails { Problem } {
         .Proj(_, _, e) => wide_of(mut k, s, e)?,
         _ => { fail bad("variable in a closed term") },
     }
-    k.depth -= 1
+    higher_up(mut k)
     k.kept_wide += 8
     k.wide.put(t.to_u64(), r)
     r
@@ -803,7 +825,7 @@ priv fn wide_end(k: Machine, w: u32) -> u64 { w.to_u64() + 1 + k.wide_cells[w.to
 priv fn wide_list(mut k: Machine, at: u64) -> u32 fails { Problem } {
     let n = k.wide_cells.len() - at - 1
     k.wide_cells[at] = n.to_u32()
-    k.steps += n / 8
+    spend(mut k, n / 8)
     let known: u32 = 0
     if n != 0 {
         let h = hash_cells(k.wide_cells.view_of()[at + 1..at + 1 + n])
@@ -880,13 +902,12 @@ pub fn Machine.close(mut k: Machine, s: Store, child: u32, f: Frame) -> u32 fail
     if (mask >> 63) != 0 || mask.popcount() >= CELLS { return close_long(mut k, s, child, f)? }
     let xs: [u32; 16] = [0; 16]
     xs[0] = if (loose & HAS_LEVELS) != 0 { frame_context(k, f) } else { 0 }
-    let n: u64 = 1
+    let n = mask.popcount() + 1
     let rest = mask
-    while rest != 0 {
+    for j in 1..n {
         let v = frame_get(k, s, f, rest.trailing_zeros().to_u32())
         if v == 0 { fail bad("unbound variable") }
-        xs[n & 15] = v
-        n += 1
+        xs[j] = v
         rest = rest & (rest - 1)
     }
     if n == 1 && xs[0] == 0 { return 0 }
@@ -1093,9 +1114,8 @@ pub fn Machine.delay(mut k: Machine, s: Store, t: u32, f: Frame) -> u32 fails { 
     match s.rows[t.to_u64()].node {
         .Var(i) => variable(k, s, f, i)?,
         .Const(_, _) | .Sort(_) => {
-            let c: u32 = if (s.rows[t.to_u64()].loose & HAS_LEVELS) != 0 { frame_context(k, f) } else { 0 }
-            let (have, v) = k.constants[fixed_slot(t, c)]
-            if have == pair(t, c) && v != 0 { v } else { eval_other(mut k, s, t, f)? }
+            let v = fixed_value(k, s, t, f)
+            if v != 0 { v } else { eval_other(mut k, s, t, f)? }
         },
         _ => delay_other(mut k, s, t, f)?,
     }
@@ -1173,7 +1193,7 @@ priv fn eval_other(mut k: Machine, s: Store, t: u32, f: Frame) -> u32 fails { Pr
             k.stack.push(x)
             let r = k.eval(s, b, inner)?
             k.stack.truncate(mark)
-            k.depth -= 1
+            higher_up(mut k)
             r
         },
     }
@@ -1222,25 +1242,39 @@ priv fn eval_spine(mut k: Machine, s: Store, t: u32, f: Frame, kept: u32) -> u32
     let xs: [u32; 16] = [0; 16]
     let head = t
     let j = n
-    while s.rows[head.to_u64()].node is .App(g, a) {
-        xs[j & 15] = argument(mut k, s, a, f)?
-        j = j.wrapping_sub(1)
+    while j != 0 {
+        let .App(g, a) = s.rows[head.to_u64()].node else { fail bad("wrong number of arguments") }
+        // This is `delay`, with the most common arguments first.
+        xs[j] = match s.rows[a.to_u64()].node {
+            .Var(i) => {
+                let v = frame_get(k, s, f, i)
+                if v == 0 { fail bad("unbound variable") }
+                v
+            },
+            .App(_, _) if s.rows[a.to_u64()].plain <= PLAIN_SIZE || buildable(k, s, a, f) => eval_application(mut k, s, a, f)?,
+            .Const(_, _) | .Sort(_) => { let v = fixed_value(k, s, a, f); if v != 0 { v } else { eval_other(mut k, s, a, f)? } },
+            _ => delay_other(mut k, s, a, f)?,
+        }
+        j -= 1
         head = g
     }
-    if j != 0 { fail bad("wrong number of arguments") }
-    let h = head_value(mut k, s, head, f)?
-    let r: u32 = if k.at(h) is .Const(_, _) {
+    let r: u32 = 0
+    if s.rows[head.to_u64()].node is .Const(_, _) {
+        // The value of a constant is a constant.
+        let h = fixed_value(k, s, head, f)
+        if h == 0 { h = eval_other(mut k, s, head, f)? }
         xs[0] = h
         let args = short_env(mut k, xs, n + 1)?
-        applied(mut k, h, args)?
+        r = app_of(k, args)
+        if r == 0 { r = new_application(mut k, h, args)? }
     } else {
+        let h = k.eval(s, head, f)?
         let base = k.stack.len()
-        for i in 0..n { k.stack.push(xs[(i + 1) & 15]) }
-        let r = k.apply(s, h, base, n)?
+        for i in 0..n { k.stack.push(xs[i + 1]) }
+        r = k.apply(s, h, base, n)?
         k.stack.truncate(base)
-        r
     }
-    k.depth -= 1
+    higher_up(mut k)
     keep_value(mut k, s, t, f, kept, r)
     r
 }
@@ -1253,42 +1287,26 @@ priv fn eval_long(mut k: Machine, s: Store, t: u32, f: Frame, kept: u32) -> u32 
     let head = t
     let n: u64 = 0
     while s.rows[head.to_u64()].node is .App(g, a) {
-        let x = argument(mut k, s, a, f)?
+        let x = k.delay(s, a, f)?
         k.stack.push(x)
         n += 1
         head = g
     }
-    let h = head_value(mut k, s, head, f)?
+    let h = k.eval(s, head, f)?
     turn(mut k, base, n)
     let r = k.apply(s, h, base, n)?
     k.stack.truncate(base)
-    k.depth -= 1
+    higher_up(mut k)
     keep_value(mut k, s, t, f, kept, r)
     r
 }
 
-// This is `delay`, with the most common arguments first.
+// The value of a constant or a sort as far as known, or 0.
 @inline(always)
-priv fn argument(mut k: Machine, s: Store, a: u32, f: Frame) -> u32 fails { Problem } {
-    match s.rows[a.to_u64()].node {
-        .Var(j) => {
-            let v = frame_get(k, s, f, j)
-            if v == 0 { fail bad("unbound variable") }
-            v
-        },
-        .App(_, _) if s.rows[a.to_u64()].plain <= PLAIN_SIZE || buildable(k, s, a, f) => eval_application(mut k, s, a, f)?,
-        _ => k.delay(s, a, f)?,
-    }
-}
-
-@inline(always)
-priv fn head_value(mut k: Machine, s: Store, head: u32, f: Frame) -> u32 fails { Problem } {
-    if s.rows[head.to_u64()].node is .Const(_, _) {
-        let c: u32 = if (s.rows[head.to_u64()].loose & HAS_LEVELS) != 0 { frame_context(k, f) } else { 0 }
-        let (have, v) = k.constants[fixed_slot(head, c)]
-        if have == pair(head, c) && v != 0 { return v }
-    }
-    k.eval(s, head, f)?
+priv fn fixed_value(k: Machine, s: Store, t: u32, f: Frame) -> u32 {
+    let c: u32 = if (s.rows[t.to_u64()].loose & HAS_LEVELS) != 0 { frame_context(k, f) } else { 0 }
+    let (have, v) = k.constants[fixed_slot(t, c)]
+    if have == pair(t, c) { v } else { 0 }
 }
 
 @inline(always)
@@ -1368,7 +1386,7 @@ priv fn join_fresh(mut k: Machine, h: u32, base: u64, n: u64) -> u32 fails { Pro
     }
     let xs: [u32; 16] = [0; 16]
     xs[0] = h
-    for i in 0..n { xs[(i + 1) & 15] = k.stack[base + i] }
+    for i in 0..n { xs[i + 1] = k.stack[base + i] }
     let args = short_env(mut k, xs, n + 1)?
     applied(mut k, h, args)?
 }
@@ -1551,8 +1569,8 @@ pub fn Machine.number(mut k: Machine, s: Store, n: std.bigint.BigInt) -> u32 fai
     if n.bit_len() < 32 { return k.intern(.Nat(n.to_u64_wrapping().to_u32()))? }
     // Storing a number costs its size. Counting down from a huge one would
     // otherwise fill the memory in few steps.
-    k.steps += n.bit_len() / 32
-    if k.steps > k.fence { fail limit("declaration work") }
+    spend(mut k, n.bit_len() / 32)
+    if k.left < 0 { fail limit("declaration work") }
     if s.nat_ids.lookup(n) is .Some(id) { return k.intern(.Nat(id))? }
     if k.nat_ids.lookup(n) is .Some(id) { return k.intern(.Nat(id))? }
     let id = BIG + (s.nats.len() + k.nats.len()).to_u32()
@@ -1585,9 +1603,9 @@ pub fn Machine.check_decl(mut k: Machine, s: Store, d: u32) fails { Problem } {
     if !k.ready || d < k.limit { k.reset(s) } else if k.recs.len() - k.open > SESSION { renew(mut k, s) }
     let decl = s.decls[d.to_u64()]
     k.limit = d
-    k.steps = 0
+    k.left = MACHINE_FUEL
     k.fence = MACHINE_FUEL
-    k.depth = 0
+    k.room = MACHINE_DEPTH
     k.eager = false
     k.hasty = false
     k.lazy = false
