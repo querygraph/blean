@@ -1,0 +1,114 @@
+namespace blean.kernel
+
+test "a part that leaves out a variable from 63 on has its own environment" {
+    let s = Store.new(true)
+    let (a, b, c) = (s.append(.Var(63))?, s.append(.Var(64))?, s.append(.Var(65))?)
+    // The masks and the highest variable are the same, the variables are not.
+    let part = s.append(.App(a, c))?
+    let whole = s.append(.App(part, b))?
+    let k = Machine { fence: MACHINE_FUEL }
+    k.reset(s)
+    k.reset(s)
+    for i in 0u32..66 { k.stack.push(k.intern(.Nat(i))?) }
+    let env = k.close(s, whole, enter_with(mut k, s, whole, 0, 0, 66))?
+    let f = enter(mut k, s, whole, env)
+    assert k.close(s, whole, f)? == env
+    let e = k.close(s, part, f)?
+    assert e != env
+    // Variable 65 is the first of the 66 numbers.
+    for t in [part, whole] {
+        let x = if t == part { e } else { env }
+        assert env_get(k, s, t, x, 65) == k.intern(.Nat(0))? && env_get(k, s, t, x, 63) == k.intern(.Nat(2))?
+    }
+}
+
+test "a prefix is known only for the same values in the same universe context" {
+    let s = Store.new(true)
+    let u = s.name(Component { parent: 0, text: "u", number: .None })?
+    let params = s.list([u])
+    let level = s.append(.Sort(s.level(.Param(u))))?
+    let k = Machine { fence: MACHINE_FUEL }
+    k.reset(s)
+    k.reset(s)
+    let (x, y) = (k.intern(.Nat(1))?, k.intern(.Nat(2))?)
+    let low = k.context(params, k.level_list([0]))?
+    let high = k.context(params, k.level_list([1]))?
+    // The last variable is the only one that differs. It is the lowest on the stack.
+    for n in [1u64, 2, 62, 63, 64, 65, 80] {
+        let t = s.append(.App(s.append(.App(level, s.append(.Var(0))?))?, s.append(.Var((n - 1).to_u32()))?))?
+        k.stack = Vec.filled(n, x)
+        let f = enter_with(mut k, s, t, low, 0, n)
+        let env = k.close(s, t, f)?
+        assert prefix_matches(mut k, s, t, f, env)?
+        assert !prefix_matches(mut k, s, t, enter_with(mut k, s, t, high, 0, n), env)?
+        k.stack[0] = y
+        assert !prefix_matches(mut k, s, t, f, env)?
+    }
+}
+
+test "a term with a loose variable does not enter from outside" {
+    let s = Store.new(true)
+    let k = Machine { fence: MACHINE_FUEL }
+    k.reset(s)
+    k.stack = [k.intern(.Sort(0))?]
+    for i in [0u32, 1, 62, 63, 64, 200] {
+        let t = s.append(.Var(i))?
+        assert try { let _ = outside(mut k, s, t, 0, 0)?; false } catch { Problem { .. } => true }
+    }
+    assert k.stack.len() == 1
+}
+
+priv fn has_type(mut k: Machine, s: Store, t: u32, ty: u32) -> bool {
+    k.stack.clear()
+    k.terms.clear()
+    try {
+        let want = k.eval(s, ty, enter(mut k, s, ty, 0))?
+        k.check(s, t, enter(mut k, s, t, 0), want)?
+    } catch { Problem { .. } => false }
+}
+
+// Both the type wanted for the last argument and the result type mention the
+// first argument, which stands `n` binders away.
+test "an argument is there for a type that mentions it from far away" {
+    let s = Store.new(true)
+    let prop = s.append(.Sort(0))?
+    let consts: Vec<u32> = []
+    for text in ["A", "P", "a", "b", "p", "q"] {
+        let name = s.name(Component { parent: 0, text: text.clone(), number: .None })?
+        let ty = match text {
+            // Not a proposition, or `a` and `b` would be equal.
+            "A" => s.append(.Sort(s.level(.Succ(0))))?,
+            "P" => s.append(.Pi(consts[0], prop))?,
+            "a" | "b" => consts[0],
+            "p" => s.append(.App(consts[1], consts[2]))?,
+            _ => s.append(.App(consts[1], consts[3]))?,
+        }
+        let _ = s.declare(Decl { name, kind: .Axiom, params: 0, ty })?
+        consts.push(s.append(.Const(name, 0))?)
+    }
+    let (first, other) = (s.append(.App(consts[1], consts[2]))?, s.append(.App(consts[1], consts[3]))?)
+    let sizes = [1u32, 2, 61, 62, 63, 64, 65, 66, 100]
+    let calls: Vec<u32> = []
+    for n in sizes {
+        let ty = s.append(.App(consts[1], s.append(.Var(n))?))?
+        ty = s.append(.Pi(s.append(.App(consts[1], s.append(.Var(n - 1))?))?, ty))?
+        for _ in 0..n { ty = s.append(.Pi(consts[0], ty))? }
+        let name = s.name(Component { parent: 0, text: "f$n", number: .None })?
+        let _ = s.declare(Decl { name, kind: .Axiom, params: 0, ty })?
+        // With an applied function in it the call is not checked by its value.
+        let same = s.append(.Lam(consts[0], s.append(.Var(0))?))?
+        let t = s.append(.App(s.append(.Const(name, 0))?, s.append(.App(same, consts[2]))?))?
+        for _ in 1..n { t = s.append(.App(t, consts[3]))? }
+        calls.push(t)
+    }
+    let k = Machine { fence: MACHINE_FUEL }
+    k.reset(s)
+    k.reset(s)
+    k.limit = s.decls.len().to_u32()
+    for f in calls {
+        let good = s.append(.App(f, consts[4]))?
+        let bad = s.append(.App(f, consts[5]))?
+        assert has_type(mut k, s, good, first) && !has_type(mut k, s, good, other)
+        assert !has_type(mut k, s, bad, first) && !has_type(mut k, s, bad, other)
+    }
+}
