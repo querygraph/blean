@@ -274,6 +274,25 @@ gives those below index 63. For the others the worker works out a list per
 term. Copying all variables in scope instead took 80 million cells in one
 con-leche declaration.
 
+**Sessions.** A worker forgets what it learned once it has 30,000 values, so
+that its tables fit in cache. But a value that mentions no variable is closed: it
+means the same in every declaration, and large files use the same ones all over.
+So each worker keeps up to 262,144 closed values, with all it found out about
+them, and a session ends by wiping the others. This took 5% of the instructions
+off Mathlib, 15% off Std and 20% off Init.
+
+Closed values have ids below a fixed bound and all others ids above it, in one
+array, so wiping is cutting the array off. What is kept must never refer to
+anything wiped: not a value, not an environment, not a list of variables, and no
+mark such as "checked" without the type it stands for. When the closed part is
+full, everything is wiped. The first session goes without a closed part, so a
+small file does not pay for one.
+
+A guess that takes too long is given up in the middle. Whoever catches that
+cuts two stacks back to where they were, and nothing else on the machine may hold
+what the given-up work left. A list of universe levels once did, in a version that
+was never published, and a wrong definition passed (`tests/test_nested.py`).
+
 **Universe parameters** are numbered by position, so facts about one
 declaration's parameters hold for the next one's.
 
@@ -373,11 +392,13 @@ to the reference.
 
 ## 12. Testing the fast kernel
 
-`tools/fuzz.py` changes valid exports. Half the trials corrupt references and
-compare the two kernels. The other half rewrite the layout, with other key
-orders, spaces and gaps in ids, and the verdict must stay the same. Some also
-repeat an id or refer forward, which must not be accepted. After the fixes for
-the second review these all agreed:
+`tools/fuzz.py` changes valid exports. A third of the trials corrupt references
+and compare the two kernels. A third rewrite the layout, with other key orders,
+spaces and gaps in ids, and the verdict must stay the same. Some also repeat an
+id or refer forward, which must not be accepted. The last third change the text
+itself, a byte, a number or a word, and compare the two readers. They were added
+after a faster reader had taken a missing number for a zero, which no trial of the
+other kinds shows. After the fixes for the second review these all agreed:
 
 - 3,000 trials on 223 small exports
 - 800 trials on 221 exports of format 3.2, also checked by stock Lean 4.38
@@ -458,7 +479,8 @@ Measured on Init and Mathlib, and taken out again:
 - Comparing two closures of one term by their variables first. It saved 1%,
   which is not worth another way to say yes.
 - Keeping each table's keys next to its values.
-- Link-time optimization and `--opt 3`, which changed nothing.
+- `--opt 3`, which changed nothing. Link-time optimization did not help at first
+  either. Later its thin form took 5% off, and the build uses it.
 - Runs of tasks that start long and shrink. Expensive declarations stand
   together in Std, and one worker got them all. Fixed runs of 128 instead of 32
   save 3% of the cycles on Mathlib.

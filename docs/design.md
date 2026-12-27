@@ -91,9 +91,9 @@ The last column distinguishes current code from future experiments.
 
 ## Remaining work
 
-1. Finish the export kernel (`docs/kernel-design.md`): the two cases it
-   declines, and speed and memory on Mathlib. It reads and checks full
-   exports, so the Gruszka path is now only a comparison.
+1. Make the export kernel (`docs/kernel-design.md`) faster on Mathlib, and use
+   less memory. It reads and checks full exports and gives a verdict on every
+   Arena case, so the Gruszka path is now only a comparison.
 2. Move the source checker onto the export kernel, so that inductive
    families, quotients and primitives are not written twice. Keep
    rejection fixtures alongside each addition.
