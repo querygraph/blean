@@ -257,6 +257,15 @@ class NativeTests(unittest.TestCase):
             with self.subTest(number=number):
                 self.check(text(CONTROL + [f'{{"ie":2,"sort":{number}}}']), 1, "malformed export")
 
+    def test_a_wrong_proof_that_takes_long_to_compare(self):
+        good = Path("tests/native/slow-rejection.ndjson").read_bytes()
+        self.check(good, 0, "checked 44 declarations")
+        rows = good.decode().splitlines()
+        fine, same = (i for i, line in enumerate(rows) if line.startswith('{"thm":'))
+        wrong = json.loads(rows.pop(fine))
+        wrong["thm"]["value"] = json.loads(rows[same - 1])["thm"]["value"]
+        self.check(text([*rows, json.dumps(wrong, separators=(",", ":"))]), 1, "fine: value has the wrong type")
+
     def arena(self, name):
         return lzma.open(Path(__file__).parent / "arena" / f"{name}.ndjson.xz").read()
 

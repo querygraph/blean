@@ -253,7 +253,8 @@ priv fn applications(mut k: Checker, s: Store, a: u32, b: u32) -> bool fails { P
     if n == 0 || n != k.arity(s, b) { return false }
     if !k.equal(s, k.head(s, a), k.head(s, b))? { return false }
     for i in 0..n {
-        if !k.equal(s, k.argument(s, a, i), k.argument(s, b, i))? { return false }
+        let j = if k.back { n - 1 - i } else { i }
+        if !k.equal(s, k.argument(s, a, j), k.argument(s, b, j))? { return false }
     }
     true
 }
