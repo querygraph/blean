@@ -1,0 +1,172 @@
+namespace blean.kernel
+
+// Limits of the machine, and what is left as it was when one is reached.
+// These tests are by Astra, from a review of the machine.
+
+// Unforced nested lets charge exactly once per let. Fail with a nonempty
+// caller stack and with work already paid, including a nested rethrow.
+test "a guess given up leaves the caller as it was and bills its work" {
+    // This goes as deep as the workers do, so it needs a stack like theirs.
+    provide { std.sys.Threads.Live } {
+        for which in 0u64..8 {
+            match std.sys.Thread.spawn(which, std.sys.Thread.Options { stack_bytes: .Some(STACK) }, { move x => given_up(x) }) {
+                .Ok(t) => { assert t.join() },
+                .Err(e) => { fail e.error },
+            }
+        }
+    }
+}
+
+priv fn given_up(which: u64) -> bool {
+    try { give_up(which)?; true } catch { Problem { .. } => false }
+}
+
+priv fn give_up(which: u64) fails { Problem } {
+    let s = Store.new(true)
+    let nat = s.name(Component { parent: 0, text: "Nat", number: .None })?
+    let name = s.name(Component { parent: nat, text: "succ", number: .None })?
+    s.known.nat = nat
+    s.known.succ = name
+    let p = s.append(.Sort(0))?
+    let ty = s.append(.Sort(s.level(.Succ(0))))?
+    let t = p
+    let size = if which < 3 { GUESS - 1 + which.to_i64() } else if which < 6 { SHORT - 4 + which.to_i64() } else { 4 }
+    for _ in 0..size.to_u64() { t = s.append(.Let(ty, p, t))? }
+    let k = Machine {}
+    k.reset(s)
+    let h = k.intern(.Const(name, 0))?
+    let prop = k.intern(.Sort(0))?
+    let arg = k.intern(.Thunk(t, 0))?
+    let a = k.join_one(h, arg)?
+    let b = k.join_one(h, prop)?
+    let saved = if which >= 6 { 2 } else { MACHINE_DEPTH }
+    k.stack = [h, prop]
+    k.terms = [p, t]
+    k.eager = true
+    k.fence = 80000
+    k.left = 79983
+    k.room = saved
+    if which < 3 {
+        k.hasty = true
+        let yes = guess(mut k, s, a, b)?
+        assert yes == (size <= GUESS)
+        assert (k.cut.get(either(a, b)) != NONE) == !yes
+    } else if which < 6 {
+        let result = short_native(mut k, s, a)?
+        assert result == (if size > SHORT { LONG } else { NONE })
+    } else if which == 6 {
+        assert !long_probe(mut k, s, a, b)?
+        assert k.hasty && k.cut.get(either(a, b)) != NONE
+    } else {
+        assert !unfold_first(mut k, s, a, b)?
+        assert !k.lazy && !k.skipped
+    }
+    let spent = if which >= 6 { 2 } else { size }
+    assert k.fence == 80000 && k.left == 79983 - spent && steps(k) == 17 + spent
+    assert k.stack == [h, prop] && k.terms == [p, t] && k.eager && k.room == saved
+    if which < 6 { assert k.force(s, arg)? == prop }
+}
+
+test "nested fences carry charges through zero and restore no credit" {
+    for paid in [0i64, 1, SHORT, GUESS, TRY_FIRST, MACHINE_FUEL - 2, MACHINE_FUEL] {
+        let k = Machine { fence: MACHINE_FUEL, left: MACHINE_FUEL - paid }
+        let outer = std.num.min(MACHINE_FUEL, paid + GUESS)
+        let inner = std.num.min(outer, paid + SHORT)
+        stop_at(mut k, outer)
+        stop_at(mut k, inner)
+        spend(mut k, (inner - paid).to_u64())
+        assert k.left == 0 && steps(k) == inner
+        let caught = false
+        try { tick(mut k)? } catch { Problem { why } => { caught = why.view().declined } }
+        assert caught && k.left == -1
+        stop_at(mut k, outer)
+        assert k.left == outer - inner - 1
+        stop_at(mut k, MACHINE_FUEL)
+        assert k.left == MACHINE_FUEL - inner - 1 && steps(k) == inner + 1
+    }
+}
+
+test "short rows closed and open while tables grow and sessions end" {
+    let s = Store.new(true)
+    let k = Machine {}
+    k.reset(s)
+    k.reset(s)
+    let kept: Vec<u32> = []
+    for epoch in 0u64..4 {
+        if epoch == 2 { k.reset(s); kept.clear() } else if epoch > 0 { renew(mut k, s) }
+        let ty = k.intern(.Sort(0))?
+        let head = k.intern(.Const(1, 0))?
+        assert k.hashed_envs == 0
+        k.env_slots = Vec.filled(8, 0)
+        for j in 0u64..320 {
+            let n = 1 + (j * 7) % 16
+            let wide = (j / 16) % 2 == 1 && n > 1
+            let xs: [u32; 16] = [4294967295; 16]
+            xs[0] = head
+            k.tmp = [head]
+            k.stack = [ty, head]
+            let rank: u32 = 0
+            for i in 1..n {
+                let c = if wide && i == n / 2 { local_for(mut k, s, ty, (j + epoch).to_u32())? }
+                        else { k.intern(.Nat((j * 16 + i).to_u32()))? }
+                rank = std.num.max(rank, k.rank(c))
+                xs[i] = c
+                k.tmp.push(c)
+                k.stack.push(c)
+            }
+            let e = if (j + epoch) % 2 == 0 { short_env(mut k, xs, n)? } else { intern_env(mut k)? }
+            for i in n..16 { xs[i] = ty }
+            assert short_env(mut k, xs, n)? == e && intern_env(mut k)? == e
+            assert size_of(k,e) == n && rank_of(k,e) == rank
+            assert (e >= OPEN_CELLS) == wide
+            if epoch % 2 == 0 { kept.push(e) } else if !wide { assert e == kept[j] }
+            if n > 1 {
+                let app = k.join(head, 2, n - 1)?
+                assert app_of(k,e) == app && k.arity(app) == n - 1 && k.head(app) == head
+                for i in 1..n { assert k.argument(app, i - 1) == xs[i] }
+            }
+            assert k.stack.len() == n + 1 && k.stack[0] == ty && k.stack[1] == head
+        }
+        assert k.env_slots.len() >= 256 && !k.crowded
+    }
+}
+
+test "a reset gives back the depth that a declined evaluation used" {
+    let s = Store.new(true)
+    let p = s.append(.Sort(0))?
+    let ty = s.append(.Sort(s.level(.Succ(0))))?
+    let t = s.append(.Let(ty, p, p))?
+    let k = Machine { fence: MACHINE_FUEL }
+    k.reset(s)
+    k.room = 0
+    let f = frame(k, s, t, 0, 0, 0)
+    let first = try { let _ = k.eval(s,t,f)?; true } catch { Problem { .. } => false }
+    assert !first
+    k.reset(s)
+    let second = try { let _ = k.eval(s,t,f)?; true } catch { Problem { .. } => false }
+    assert second
+}
+
+// The domain has a wrong value in its first `let` and many more after it, so
+// that evaluating it first would run into the limit.
+test "a domain is checked before it is evaluated" {
+    let s = Store.new(true)
+    let p = s.append(.Sort(0))?
+    let ty = s.append(.Sort(s.level(.Succ(0))))?
+    let d = p
+    for _ in 0..32 { d = s.append(.Let(ty, p, d))? }
+    d = s.append(.Let(p, p, d))?
+    let lam = s.append(.Lam(d, s.append(.Var(0))?))?
+    let pi = s.append(.Pi(p, p))?
+    let k = Machine { fence: 16, left: 16 }
+    k.reset(s)
+    let w = k.eval(s, pi, frame(k,s,pi,0,0,0))?
+    let normal = false
+    let limited = false
+    try {
+        let _ = k.check(s,lam,frame(k,s,lam,0,0,0),w)?
+    } catch {
+        Problem { why } => { normal = !why.view().declined && why.view().message == "let value has the wrong type"; limited = why.view().declined }
+    }
+    assert normal && !limited
+}
