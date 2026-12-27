@@ -64,11 +64,17 @@ priv fn closures(mut k: Machine, s: Store, a: u32, b: u32) -> bool fails { Probl
     let (u, uenv, uof) = closure(k, b)
     let base = k.stack.len()
     let floor = higher(k, a, b)
-    let n: u32 = 0
+    let n: u64 = 0
     let (x, y) = (t, u)
     while opens(s, x, functions || tof) && opens(s, y, functions || uof) {
-        let f = frame(k, s, t, tenv, base, n)
-        let g = frame(k, s, u, uenv, base, n)
+        x = binder(s, x).1
+        y = binder(s, y).1
+        n += 1
+    }
+    let (f, g) = enter_both(mut k, s, t, tenv, u, uenv, n)
+    x = t
+    y = u
+    for _ in 0..n {
         let (d, p) = binder(s, x)
         let (e, q) = binder(s, y)
         let left = k.eval(s, d, f)?
@@ -77,14 +83,15 @@ priv fn closures(mut k: Machine, s: Store, a: u32, b: u32) -> bool fails { Probl
             if !k.equal(s, left, right)? { k.stack.truncate(base); return false }
         }
         let v = local_for(mut k, s, left, floor)?
-        k.stack.push(v)
+        bind_both(mut k, f, g, v)
+        f = f.with(1)
+        g = g.with(1)
         floor = k.rank(v)
-        n += 1
         x = p
         y = q
     }
-    let left = result(mut k, s, x, frame(k, s, t, tenv, base, n), tof)?
-    let right = result(mut k, s, y, frame(k, s, u, uenv, base, n), uof)?
+    let left = result(mut k, s, x, f, tof)?
+    let right = result(mut k, s, y, g, uof)?
     k.stack.truncate(base)
     k.equal(s, left, right)?
 }
