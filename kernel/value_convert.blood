@@ -270,17 +270,18 @@ priv fn short_native(mut k: Machine, s: Store, v: u32) -> u32 fails { Problem } 
     if !(k.at(v) is .App(_, _)) || (k.recs[v.to_u64()].memo.flags & PLAIN) != 0 { return NONE }
     let .Const(name, _) = k.at(k.head(v)) else { return k.native_step(s, v)? }
     if s.names[name.to_u64()].parent != s.known.nat { return k.native_step(s, v)? }
-    limited_native(mut k, s, v)?
+    limited(mut k, s, v, false)?
 }
 
+// The normal form or a native step, or LONG if that takes too many steps.
 @inline(never)
-priv fn limited_native(mut k: Machine, s: Store, v: u32) -> u32 fails { Problem } {
+priv fn limited(mut k: Machine, s: Store, v: u32, full: bool) -> u32 fails { Problem } {
     let (fence, room, eager) = (k.fence, k.room, k.eager)
     let (base, terms) = (k.stack.len(), k.terms.len())
     let mine = steps(k) + SHORT
-    if mine >= fence { return k.native_step(s, v)? }
+    if mine >= fence { return if full { k.whnf(s, v)? } else { k.native_step(s, v)? } }
     stop_at(mut k, mine)
-    let r = try { k.native_step(s, v)? } catch {
+    let r = try { if full { k.whnf(s, v)? } else { k.native_step(s, v)? } } catch {
         Problem { why } => {
             if !why.view().declined || k.left >= 0 { stop_at(mut k, fence); fail Problem { why } }
             k.room = room
@@ -333,6 +334,38 @@ priv fn step_projected(mut k: Machine, s: Store, v: u32) -> u32 fails { Problem 
     if r == v { NONE } else { r }
 }
 
+// What `v`, which unfolds `d`, is in the end, next to `other`, which is stuck. The
+// full reduction also computes with numbers. Lean does that here only if neither
+// side has a variable, and it can take long to find that there is no number. So
+// then the full reduction is only tried for a while, and after that the steps go on
+// without numbers.
+priv fn last_step(mut k: Machine, s: Store, v: u32, d: u32, other: u32) -> u32 fails { Problem } {
+    let hit = k.recs[v.to_u64()].memo.full
+    if hit != 0 { return hit }
+    if !(k.open_value(v) || k.open_value(other)) || k.eager { return k.whnf(s, v)? }
+    if k.cut.get(v.to_u64()) == NONE {
+        let r = limited(mut k, s, v, true)?
+        if r != LONG { return r }
+        k.cut.put(v.to_u64(), 1)
+    }
+    let (cur, e) = (v, d)
+    loop {
+        let u = k.unfold(s, cur, e)?
+        cur = k.core(s, u, false)?
+        let known = k.recs[cur.to_u64()].memo.full
+        if known != 0 { cur = known; break }
+        e = k.unfolds(s, cur)
+        if e == NONE { break }
+        tick(mut k)?
+    }
+    if !numeric(k, s, cur) {
+        k.recs[v.to_u64()].memo.full = cur
+        k.merge(v, cur)
+        k.recs[cur.to_u64()].memo.full = cur
+    }
+    cur
+}
+
 priv fn lazy_values(mut k: Machine, s: Store, a: u32, b: u32) -> (u32, u32, Progress) fails { Problem } {
     tick(mut k)?
     let (x, y) = (a, b)
@@ -345,12 +378,12 @@ priv fn lazy_values(mut k: Machine, s: Store, a: u32, b: u32) -> (u32, u32, Prog
     if e == NONE {
         let r = step_projected(mut k, s, b)?
         if r != NONE { y = r; left = false }
-        else if !k.lazy && !numeric(k, s, b) { x = k.whnf(s, a)?; left = false }
+        else if !k.lazy && !numeric(k, s, b) { x = last_step(mut k, s, a, d, b)?; left = false }
         right = false
     } else if d == NONE {
         let r = step_projected(mut k, s, a)?
         if r != NONE { x = r; right = false }
-        else if !k.lazy && !numeric(k, s, a) { y = k.whnf(s, b)?; right = false }
+        else if !k.lazy && !numeric(k, s, a) { y = last_step(mut k, s, b, e, a)?; right = false }
         left = false
     } else {
         let (m, n) = (s.decls[d.to_u64()].height, s.decls[e.to_u64()].height)
