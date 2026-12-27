@@ -673,19 +673,31 @@ priv fn grow_values(mut k: Machine) {
     k.slots = move slots
 }
 
+// Two cells at a time. An odd one goes with a zero.
 priv fn hash_cells(cells: [u32]) -> u64 {
-    let h: u64 = cells.len()
-    for c in cells { h = mix(h, c) }
-    h
+    let n = cells.len()
+    let h: u64 = n
+    let j: u64 = 0
+    while j + 1 < n { h = mix_two(h, two(cells[j], cells[j + 1])); j += 2 }
+    if j < n { mix_two(h, cells[j].to_u64()) } else { h }
+}
+
+@inline(always)
+priv fn two(a: u32, b: u32) -> u64 { a.to_u64() | (b.to_u64() << 32) }
+
+@inline(always)
+priv fn mix_two(h: u64, x: u64) -> u64 {
+    let y = (h ^ x).wrapping_mul(0x9e37_79b9_7f4a_7c15)
+    y ^ (y >> 32)
 }
 
 // Intern the environment in `tmp`. It is closed if its values are.
 priv fn intern_env(mut k: Machine) -> u32 fails { Problem } {
     let n = k.tmp.len()
     if n == 1 && k.tmp[0] == 0 { return 0 }
-    let h: u64 = n
+    let h = hash_cells(k.tmp.view_of())
     let all: u32 = 0
-    for c in k.tmp { h = mix(h, c); all = all | c }
+    for c in k.tmp { all = all | c }
     // A new environment costs its size, or long ones would seem free.
     if all < OPEN {
         let (i, known) = seek_env(k, k.closed_env_slots, h, n)
@@ -743,9 +755,21 @@ priv fn is_env(k: Machine, id: u32, n: u64) -> bool {
 @inline(always)
 priv fn short_env(mut k: Machine, xs: [u32; 16], n: u64) -> u32 fails { Problem } {
     let h: u64 = n
-    let all: u32 = 0
-    for j in 0..n { let c = xs[j]; h = mix(h, c); all = all | c }
-    if all < OPEN {
+    let both: u64 = 0
+    let j: u64 = 0
+    while j + 1 < n {
+        let x = two(xs[j & 15], xs[(j + 1) & 15])
+        h = mix_two(h, x)
+        both = both | x
+        j += 2
+    }
+    if j < n {
+        // An odd one goes alone, whatever stands behind it.
+        let x = xs[j & 15].to_u64()
+        h = mix_two(h, x)
+        both = both | x
+    }
+    if ((both | (both >> 32)) & 0xffff_ffff) < OPEN.to_u64() {
         let (i, known) = seek_short(k, k.closed_env_slots, h, xs, n)
         if known != 0 { return known }
         if roomy(mut k, n) {
