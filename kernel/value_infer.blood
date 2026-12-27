@@ -29,7 +29,7 @@ pub fn Machine.type_of(mut k: Machine, s: Store, v: u32) -> u32 fails { Problem 
     let r: u32 = match k.at(v) {
         .Thunk(t, env) => k.infer(s, t, frame(k, s, t, env, 0, 0), false)?,
         .Sort(l) => { let u = k.levels.succ(l)?; k.intern(.Sort(u))? },
-        .Lam(t, env) => k.intern(.PiOf(t, env))?,
+        .Lam(t, env) => k.bind(s, .PiOf(t, env))?,
         .Pi(t, env) => k.infer(s, t, frame(k, s, t, env, 0, 0), false)?,
         .PiOf(_, _) => {
             let d = k.domain(s, v)?
@@ -110,7 +110,7 @@ pub fn Machine.infer(mut k: Machine, s: Store, t: u32, f: Frame, check: bool) ->
         _ => { let v = k.eval(s, t, f)?; return k.type_of(s, v)? },
     }
     if check && verifiable(k, s, t, f) { let v = k.delay(s, t, f)?; return verify(mut k, s, v)? }
-    if !check && node is .Lam(_, _) { let env = k.close(s, t, f)?; return k.intern(.PiOf(t, env))? }
+    if !check && node is .Lam(_, _) { let env = k.close(s, t, f)?; return k.bind(s, .PiOf(t, env))? }
     // A term used once is found through the term that uses it.
     let key: u64 = 0
     let keep = s.rows[t.to_u64()].uses > 1
@@ -155,7 +155,7 @@ pub fn Machine.infer(mut k: Machine, s: Store, t: u32, f: Frame, check: bool) ->
 priv fn infer_function(mut k: Machine, s: Store, t: u32, f: Frame) -> u32 fails { Problem } {
     let base = k.stack.len()
     let env = k.close(s, t, f)?
-    let whole = k.intern(.PiOf(t, env))?
+    let whole = k.bind(s, .PiOf(t, env))?
     let floor = k.rank(whole)
     let e = t
     let n: u32 = 0
@@ -274,7 +274,7 @@ priv fn check_function(mut k: Machine, s: Store, t: u32, f: Frame, w: u32) -> bo
     let ok = k.check(s, e, frame(k, s, t, env, base, n), rest)?
     k.stack.truncate(base)
     k.depth -= 1
-    if ok && keep { let whole = k.intern(.PiOf(t, env))?; k.checked.put(key, whole) }
+    if ok && keep { let whole = k.bind(s, .PiOf(t, env))?; k.checked.put(key, whole) }
     ok
 }
 
@@ -334,8 +334,8 @@ priv fn stands_built(k: Machine, s: Store, t: u32, f: Frame, v: u32) -> bool {
             .Thunk(u, e) => t == u && closes_to(k, s, t, f, e),
             _ => false,
         },
-        .Lam(_, _) => match k.at(v) { .Lam(u, e) => t == u && closes_to(k, s, t, f, e), _ => false },
-        .Pi(_, _) => match k.at(v) { .Pi(u, e) => t == u && closes_to(k, s, t, f, e), _ => false },
+        .Lam(_, _) => match k.at(v) { .Lam(u, e) => k.copies.same(t, u) && closes_to(k, s, t, f, e), _ => false },
+        .Pi(_, _) => match k.at(v) { .Pi(u, e) => k.copies.same(t, u) && closes_to(k, s, t, f, e), _ => false },
         .Let(_, _, _) | .Proj(_, _, _) => match k.at(v) { .Thunk(u, e) => t == u && closes_to(k, s, t, f, e), _ => false },
         _ => false,
     }
@@ -464,7 +464,7 @@ priv fn fits(mut k: Machine, s: Store, a: u32, dom: u32, g: Frame) -> bool fails
         if (k.recs[a.to_u64()].memo.flags & CHECKED) == 0 {
             let want = k.eval(s, dom, g)?
             if !k.check(s, t, frame(k, s, t, env, 0, 0), want)? { return false }
-            let whole = k.intern(.PiOf(t, env))?
+            let whole = k.bind(s, .PiOf(t, env))?
             let _ = checked_as(mut k, a, whole)
             return true
         }

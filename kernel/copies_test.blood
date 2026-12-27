@@ -1,0 +1,310 @@
+namespace blean.kernel
+
+// What a term says, with each variable that is not bound in it replaced by its
+// place among the bits of the term's mask. Two terms are copies exactly if this
+// is the same and their masks have as many bits.
+priv fn reading(s: Store, whole: u64, t: u32, deep: u32, mut out: Vec<Node>) {
+    let node = s.rows[t.to_u64()].node
+    match node {
+        .Var(i) => {
+            let one: u64 = 1
+            out.push(if i < deep { node } else { .Local((whole & ((one << (i - deep).to_u64()) - 1)).popcount().to_u32()) })
+        },
+        .App(a, b) => { out.push(.App(0, 0)); reading(s, whole, a, deep, mut out); reading(s, whole, b, deep, mut out) },
+        .Lam(a, b) => { out.push(.Lam(0, 0)); reading(s, whole, a, deep, mut out); reading(s, whole, b, deep + 1, mut out) },
+        .Pi(a, b) => { out.push(.Pi(0, 0)); reading(s, whole, a, deep, mut out); reading(s, whole, b, deep + 1, mut out) },
+        .Let(a, b, c) => {
+            out.push(.Let(0, 0, 0))
+            reading(s, whole, a, deep, mut out)
+            reading(s, whole, b, deep, mut out)
+            reading(s, whole, c, deep + 1, mut out)
+        },
+        .Proj(n, i, x) => { out.push(.Proj(n, i, 0)); reading(s, whole, x, deep, mut out) },
+        _ => { out.push(node) },
+    }
+}
+
+// Does a part of `t` use a variable from index 63 on? Masks do not tell those
+// apart, so such terms may be declined.
+priv fn far(s: Store, t: u32) -> bool {
+    let row = s.rows[t.to_u64()]
+    if row.mask >= TOP { return true }
+    match row.node {
+        .App(a, b) | .Lam(a, b) | .Pi(a, b) => far(s, a) || far(s, b),
+        .Let(a, b, c) => far(s, a) || far(s, b) || far(s, c),
+        .Proj(_, _, x) => far(s, x),
+        _ => false,
+    }
+}
+
+priv struct Dice { state: u64 }
+
+priv fn Dice.roll(mut d: Dice, n: u64) -> u64 {
+    d.state = d.state.wrapping_mul(6364136223846793005).wrapping_add(1442695040888963407)
+    (d.state >> 33) % n
+}
+
+// The variable `i` from outside of `deep` binders if it is not one of theirs,
+// moved up by `far`.
+priv fn variable_at(mut s: Store, i: u32, deep: u32, far: u32) -> u32 fails { Problem } {
+    s.node(.Var(if i < deep { i } else { i + far }))?
+}
+
+priv fn some_term(mut s: Store, mut d: Dice, size: u32, deep: u32, far: u32) -> u32 fails { Problem } {
+    let n = if size == 0 { 0u64 } else { d.roll(12) }
+    if n < 4 {
+        if d.roll(4) == 0 { return s.node(if d.roll(2) == 0 { Node.Const(1, 0) } else { Node.Const(2, 0) })? }
+        return variable_at(mut s, d.roll((deep + 3).to_u64()).to_u32(), deep, far)?
+    }
+    let a = some_term(mut s, mut d, size - 1, deep, far)?
+    if n == 4 { return s.node(.Proj((1 + d.roll(2)).to_u32(), d.roll(2).to_u32(), a))? }
+    if n < 8 { let b = some_term(mut s, mut d, size - 1, deep, far)?; return s.node(.App(a, b))? }
+    if n < 11 {
+        let b = some_term(mut s, mut d, size - 1, deep + 1, far)?
+        return s.node(if n == 8 { Node.Pi(a, b) } else { Node.Lam(a, b) })?
+    }
+    let b = some_term(mut s, mut d, size - 1, deep, far)?
+    let c = some_term(mut s, mut d, size - 1, deep + 1, far)?
+    s.node(.Let(a, b, c))?
+}
+
+// Functions of all small forms over a few variables, the lowest one loose at
+// `far`, and some larger ones.
+priv fn small_functions(mut s: Store, far: u32) -> Vec<u32> fails { Problem } {
+    let out: Vec<u32> = []
+    let ty = s.node(.Sort(0))?
+    let c = s.node(.Const(1, 0))?
+    // c x y z and c (c x y) z, once under one binder and once under two.
+    for deep in 1u32..3 {
+        for n in 0u32..125 {
+            let x = variable_at(mut s, n % 5, deep, far)?
+            let y = variable_at(mut s, n / 5 % 5, deep, far)?
+            let z = variable_at(mut s, n / 25, deep, far)?
+            let f = s.node(.App(c, x))?
+            let g = s.node(.App(f, y))?
+            let h = s.node(.App(g, z))?
+            let i = s.node(.App(c, g))?
+            let j = s.node(.App(i, z))?
+            for body in [h, j] {
+                let t = s.node(.Lam(ty, body))?
+                out.push(if deep == 1 { t } else { s.node(.Lam(ty, t))? })
+            }
+        }
+    }
+    // c (fun _ => c x y) z, where the inner function has its own variables.
+    for n in 0u32..80 {
+        let x = variable_at(mut s, n % 5, 2, far)?
+        let y = variable_at(mut s, n / 5 % 4, 2, far)?
+        let z = variable_at(mut s, n / 20, 1, far)?
+        let f = s.node(.App(c, x))?
+        let g = s.node(.App(f, y))?
+        let h = s.node(.Lam(ty, g))?
+        let i = s.node(.App(c, h))?
+        let j = s.node(.App(i, z))?
+        out.push(s.node(.Lam(ty, j))?)
+        out.push(s.node(.Pi(z, j))?)
+    }
+    // let _ : Prop := c; c x y, whose body is under two binders at once.
+    for n in 0u32..25 {
+        let x = variable_at(mut s, n % 5, 2, far)?
+        let y = variable_at(mut s, n / 5, 2, far)?
+        let f = s.node(.App(c, x))?
+        let g = s.node(.App(f, y))?
+        let h = s.node(.Let(ty, c, g))?
+        out.push(s.node(.Lam(ty, h))?)
+    }
+    // c x.i y, for the fields of two structures.
+    for n in 0u32..64 {
+        let x = variable_at(mut s, n % 4, 1, far)?
+        let y = variable_at(mut s, n / 4 % 4, 1, far)?
+        let p = s.node(.Proj(1 + n / 16 % 2, n / 32, x))?
+        let f = s.node(.App(c, p))?
+        let g = s.node(.App(f, y))?
+        out.push(s.node(.Lam(ty, g))?)
+    }
+    // c (c x y c) z w, with a part that is large enough to be remembered.
+    for n in 0u32..256 {
+        let x = variable_at(mut s, n % 4, 1, far)?
+        let y = variable_at(mut s, n / 4 % 4, 1, far)?
+        let z = variable_at(mut s, n / 16 % 4, 1, far)?
+        let w = variable_at(mut s, n / 64, 1, far)?
+        let f = s.node(.App(c, x))?
+        let g = s.node(.App(f, y))?
+        let h = s.node(.App(g, c))?
+        let i = s.node(.App(c, h))?
+        let j = s.node(.App(i, z))?
+        let k = s.node(.App(j, w))?
+        out.push(s.node(.Lam(ty, k))?)
+    }
+    let d = Dice { state: 20261226 }
+    while out.len() < 1700 {
+        let a = some_term(mut s, mut d, 1, 0, far)?
+        let b = some_term(mut s, mut d, 3, 1, far)?
+        let t = s.node(if d.roll(2) == 0 { Node.Lam(a, b) } else { Node.Pi(a, b) })?
+        if s.rows[t.to_u64()].mask != 0 { out.push(t) }
+    }
+    out
+}
+
+test "functions are copies exactly if they read the same by the places of their variables" {
+    // From 60 on, inner parts reach index 63, and from 62 on whole terms do.
+    for lowest in [0u32, 60, 62] {
+        let s = Store.new(true)
+        let _ = s.name(Component { parent: 0, text: "a", number: .None })?
+        let _ = s.name(Component { parent: 0, text: "b", number: .None })?
+        let all = small_functions(mut s, lowest)?
+        let said: Vec<Vec<Node>> = []
+        let may_decline: Vec<bool> = []
+        for t in all {
+            let out: Vec<Node> = []
+            let mask = s.rows[t.to_u64()].mask
+            out.push(.Var(mask.popcount().to_u32()))
+            if mask < TOP { reading(s, mask, t, 0, mut out) } else { out.push(.Str(t)) }
+            said.push(move out)
+            may_decline.push(far(s, t))
+        }
+        let warm = Copies {}
+        warm.start()
+        let (copies, declined) = (0u64, 0u64)
+        for i in 0..all.len() {
+            for j in 0..all.len() {
+                warm.left = PARTS
+                let yes = warm.compare(s, all[i], all[j])
+                let right = all[i] == all[j] || said[i] == said[j]
+                if yes != right { assert !yes && (may_decline[i] || may_decline[j]); declined += 1 }
+                if yes && all[i] != all[j] { copies += 1 }
+                // Now and then without anything remembered.
+                if (i * 1700 + j) % 97 == 0 {
+                    let cold = Copies {}
+                    cold.start()
+                    cold.left = PARTS
+                    assert cold.compare(s, all[i], all[j]) == yes || may_decline[i] || may_decline[j]
+                }
+            }
+        }
+        assert (declined > 0) == (lowest == 60) && (copies > 100) == (lowest != 62)
+    }
+}
+
+test "what is remembered of a term is not taken for another one" {
+    let s = Store.new(true)
+    let ty = s.node(.Sort(0))?
+    let x = s.node(.Var(1))?
+    let y = s.node(.Var(2))?
+    let t = s.node(.Lam(ty, x))?
+    let u = s.node(.Lam(ty, y))?
+    let c = Copies {}
+    c.start()
+    assert !c.same(t, u) && c.first(t) == t
+    c.left = PARTS
+    assert c.compare(s, t, u) && c.same(t, u) && c.first(t) == u && c.first(u) == u
+    let other = t + FOUND.to_u32()
+    assert c.first(other) == other && !c.same(other, u)
+}
+
+// Two functions of `n` parts that only differ in the innermost one.
+priv fn long_functions(mut s: Store, n: u32) -> (u32, u32) fails { Problem } {
+    let ty = s.node(.Sort(0))?
+    let c = s.node(.Const(1, 0))?
+    let out: Vec<u32> = []
+    for last in [1u32, 2] {
+        // Both use the variables 1 and 2, in the same places but for the last.
+        let t = s.node(.Var(last))?
+        for i in 0..n {
+            let x = s.node(.Var(1 + i % 2))?
+            let y = s.node(.Proj(1, i % 3, x))?
+            let f = s.node(.App(c, t))?
+            t = s.node(.App(f, y))?
+            t = s.node(.Proj(1, 0, t))?
+        }
+        out.push(s.node(.Lam(ty, t))?)
+    }
+    (out[0], out[1])
+}
+
+test "a comparison that takes too long finds no copy" {
+    let s = Store.new(true)
+    let _ = s.name(Component { parent: 0, text: "a", number: .None })?
+    for n in [3u32, 30, 1000, 3000] {
+        let (t, u) = long_functions(mut s, n)?
+        let c = Copies {}
+        c.start()
+        c.left = PARTS
+        assert !c.compare(s, t, u)
+        assert (c.left == 0) == (n >= 1000)
+    }
+}
+
+test "closures over one environment are one if their functions are copies" {
+    let s = Store.new(true)
+    let _ = s.name(Component { parent: 0, text: "a", number: .None })?
+    let ty = s.node(.Sort(0))?
+    let c = s.node(.Const(1, 0))?
+    let made: Vec<u32> = []
+    for (i, j) in [(1u32, 2u32), (3, 6), (2, 1)] {
+        let x = s.node(.Var(i))?
+        let y = s.node(.Var(j))?
+        let f = s.node(.App(c, x))?
+        let g = s.node(.App(f, y))?
+        made.push(s.node(.Lam(ty, g))?)
+        made.push(s.node(.Pi(ty, g))?)
+    }
+    let k = Machine { fence: MACHINE_FUEL }
+    k.reset(s)
+    // In the first session, with the closed part, and with open values.
+    for session in 0..4 {
+        if session == 1 { k.reset(s) }
+        if session == 3 { renew(mut k, s) }
+        let a = k.intern(.Nat(5))?
+        let b = if session == 2 { local_for(mut k, s, a, 0)? } else { k.intern(.Nat(6))? }
+        k.tmp = [0, a, b]
+        let e = intern_env(mut k)?
+        let f = k.bind(s, .Lam(made[0], e))?
+        assert k.bind(s, .Lam(made[0], e))? == f && k.bind(s, .Lam(made[2], e))? == f
+        assert k.rank(f) == k.rank(b)
+        // Two variables that changed places.
+        let g = k.bind(s, .Lam(made[4], e))?
+        assert g != f && k.bind(s, .Lam(made[4], e))? == g
+        // A function, its type and a function type are three things.
+        let h = k.bind(s, .PiOf(made[2], e))?
+        let i = k.bind(s, .Pi(made[1], e))?
+        assert h != f && h != g && i != f && i != h && i != g
+        assert k.bind(s, .PiOf(made[0], e))? == h && k.bind(s, .Pi(made[3], e))? == i && k.bind(s, .Pi(made[5], e))? != i
+        // Not over another environment.
+        k.tmp = [0, b, a]
+        let o = intern_env(mut k)?
+        let l = k.bind(s, .Lam(made[2], o))?
+        assert l != f && k.bind(s, .Lam(made[0], o))? == l && k.bind(s, .Lam(made[2], e))? == f
+        // The type may come before the function.
+        let m = k.bind(s, .PiOf(made[4], o))?
+        assert k.at(m) is .PiOf(_, _) && k.at(k.bind(s, .Lam(made[4], o))?) is .Lam(_, _)
+    }
+}
+
+test "an environment can belong to closures and to an application" {
+    let s = Store.new(true)
+    let ty = s.node(.Sort(0))?
+    let x = s.node(.Var(1))?
+    let y = s.node(.Var(2))?
+    let t = s.node(.Lam(ty, x))?
+    let u = s.node(.Lam(ty, y))?
+    for first in [true, false] {
+        let k = Machine { fence: MACHINE_FUEL }
+        k.reset(s)
+        k.reset(s)
+        let head = k.intern(.Str(7))?
+        let a = k.intern(.Nat(5))?
+        // The number of a universe context may be that of the head.
+        k.tmp = [head, a]
+        let e = intern_env(mut k)?
+        let made: u32 = 0
+        if first { made = k.join_one(head, a)? }
+        let f = k.bind(s, .Lam(t, e))?
+        let app = k.join_one(head, a)?
+        assert k.at(app) == .App(head, e) && k.at(f) == .Lam(t, e) && (!first || app == made)
+        // Found again, though a copy may now be missed.
+        assert k.bind(s, .Lam(t, e))? == f && k.join_one(head, a)? == app && k.intern(.App(head, e))? == app
+        let g = k.bind(s, .Lam(u, e))?
+        assert k.bind(s, .Lam(u, e))? == g && k.join_one(head, a)? == app && app_of(k, e) == app
+    }
+}

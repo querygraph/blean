@@ -1,0 +1,232 @@
+namespace blean.kernel
+
+// Copies: terms that differ only in the numbers of their loose variables. An
+// export writes a term with other numbers when it stands under other binders.
+// If giving the variables new numbers, in the same order, makes two terms equal,
+// they are copies of each other, and they mean the same once their variables,
+// in order, have the same values. A closure is just that: a term and the values
+// of the variables it uses, in order. So of closures over the same environment
+// whose terms are copies, only the first is made.
+//
+// To find it, the closures over an environment form a chain, from the last one
+// made to the first. Its end is in the environment's record. See `bind`.
+//
+// "In order" is by the masks. A mask may have a bit for a variable that does
+// not occur, and an environment has a value for that too. So what counts is the
+// place among the bits of the whole mask. From index 63 on masks do not tell
+// variables apart, and terms that use such are no copies here.
+//
+// Diesis (github.com/michaelreaton/Diesis, Apache-2.0) and lojok
+// (github.com/pmatos/lojok, MIT) name terms by their first copy.
+pub struct Copies {
+    // Terms and what each is a copy of, each at a slot of its own. That is
+    // about the terms alone, so it holds as long as the store does, and is never
+    // wiped. So a machine must serve one store only.
+    found: Vec<(u32, u32)> = [],
+    // Pairs that turned out to be none, likewise.
+    apart: Vec<(u32, u32)> = [],
+    // How many more parts the comparison may look at.
+    left: u32 = 0,
+}
+
+priv const FOUND: u64 = 16384
+priv const APART: u64 = 8192
+// How many closures to look at, and how many parts to compare in all.
+priv const NEAR: u32 = 16
+priv const PARTS: u32 = 1000
+// Applications of this size are compared on their own and remembered.
+priv const LARGE: u16 = 4
+priv const TOP: u64 = 9223372036854775808
+// Marks a closure in the cell of an environment that otherwise names the
+// application whose arguments it holds.
+priv const LAST: u32 = 2147483648
+
+pub fn Copies.start(mut c: Copies) {
+    c.found = Vec.filled(FOUND, (0, 0))
+    c.apart = Vec.filled(APART, (0, 0))
+}
+
+// What `t` is a copy of, as far as known, or itself.
+@inline(always)
+pub fn Copies.first(c: Copies, t: u32) -> u32 {
+    let (a, b) = c.found[t.to_u64() & (FOUND - 1)]
+    if a == t { b } else { t }
+}
+
+// Are `t` and `x` known to be copies?
+@inline
+pub fn Copies.same(c: Copies, t: u32, x: u32) -> bool { t == x || c.first(t) == c.first(x) }
+
+// A closure of the function or function type `t` over the environment `e`,
+// which is laid out for it. This is `intern`, except that it finds copies.
+pub fn Machine.bind(mut k: Machine, s: Store, v: Val) -> u32 fails { Problem } {
+    let (t, e) = match v { .Lam(t, e) | .Pi(t, e) | .PiOf(t, e) => (t, e), _ => { fail bad("no closure of a binder") } }
+    if size_of(k, e) < 2 { return k.intern(v)? }
+    let u = k.copies.first(t)
+    let w: Val = if u == t { v } else { match v { .Lam(_, _) => .Lam(u, e), .Pi(_, _) => .Pi(u, e), _ => .PiOf(u, e) } }
+    let h = hash_val(w)
+    let closed = e < OPEN_CELLS
+    let at: u64 = 0
+    if closed {
+        let (i, known) = seek(k, k.closed_slots, h, w)
+        if known != 0 { return known }
+        at = i
+    }
+    if !closed || k.crowded {
+        let (i, known) = seek(k, k.slots, h, w)
+        if known != 0 { return known }
+        at = i
+    }
+    // An environment that is also that of an application has no chain.
+    let last = k.cells[e.to_u64() + 2]
+    let chained = last == 0 || last >= LAST
+    let c = if chained { last & ID } else { 0 }
+    for _ in 0..NEAR {
+        if c == 0 { break }
+        let x: u32 = match k.recs[c.to_u64()].val {
+            .Lam(x, _) => if w is .Lam(_, _) { x } else { NONE },
+            .Pi(x, _) => if w is .Pi(_, _) { x } else { NONE },
+            .PiOf(x, _) => if w is .PiOf(_, _) { x } else { NONE },
+            _ => NONE,
+        }
+        if x != NONE && is_copy(mut k, s, u, x) { return c }
+        c = k.recs[c.to_u64()].prior
+    }
+    let id: u32 = 0
+    if closed && !k.crowded {
+        id = closed_value(mut k, w)
+        k.closed_slots[at] = id | tag_of(h)
+    } else {
+        id = open_value(mut k, w, rank_of(k, e), at, h)?
+    }
+    if chained {
+        k.recs[id.to_u64()].prior = last & ID
+        k.cells[e.to_u64() + 2] = id | LAST
+    }
+    id
+}
+
+// Is `t` a copy of `x`?
+@inline
+priv fn is_copy(mut k: Machine, s: Store, t: u32, x: u32) -> bool {
+    if k.copies.same(t, x) { return true }
+    let at = (t ^ (x << 5)).to_u64() & (APART - 1)
+    if k.copies.apart[at] == (t, x) { return false }
+    k.copies.left = PARTS
+    let yes = k.copies.compare(s, t, x)
+    // Comparing is work too.
+    k.steps += ((PARTS - k.copies.left) / 8).to_u64()
+    if !yes { k.copies.apart[at] = (t, x) }
+    yes
+}
+
+// The variables that two terms use, and if they only differ in depth, by how
+// much to move each of them so that they are the same.
+@derive(Copy)
+priv struct Sides { u: u64, v: u64, i: u64, j: u64, even: bool }
+
+pub fn Copies.compare(mut c: Copies, s: Store, t: u32, x: u32) -> bool {
+    if c.same(t, x) { return true }
+    let (p, q) = (s.rows[t.to_u64()], s.rows[x.to_u64()])
+    let (m, n) = (p.mask, q.mask)
+    if (m | n) >= TOP || m.popcount() != n.popcount() { return false }
+    let (a, b) = (m.trailing_zeros(), n.trailing_zeros())
+    let (i, j) = if a < b { (b - a, 0u64) } else { (0u64, a - b) }
+    let w = Sides { u: m, v: n, i, j, even: (m << i) == (n << j) }
+    let yes = match p.node {
+        .Lam(a, b) => match q.node { .Lam(d, e) => c.bound_alike(s, w, a, d, b, e, 0), _ => false },
+        .Pi(a, b) => match q.node { .Pi(d, e) => c.bound_alike(s, w, a, d, b, e, 0), _ => false },
+        .App(a, b) => match q.node { .App(d, e) => c.applied_alike(s, w, a, d, b, e, 0) && c.alike(s, w, b, e, 0), _ => false },
+        _ => false,
+    }
+    if yes { c.found[t.to_u64() & (FOUND - 1)] = (t, c.first(x)) }
+    yes
+}
+
+// A first look at two parts. Their sizes and how many arguments they have do
+// not depend on numbers, and an export writes a closed term only once. Every
+// level of a term gets this look before the ones below are compared, because
+// most differences are near the top.
+@inline(always)
+priv fn may_match(s: Store, a: u32, b: u32) -> bool {
+    let (p, q) = (s.rows[a.to_u64()], s.rows[b.to_u64()])
+    if p.mask == 0 || q.mask == 0 { a == b } else { p.plain == q.plain && p.args == q.args }
+}
+
+@inline
+priv fn Copies.bound_alike(mut c: Copies, s: Store, w: Sides, a: u32, d: u32, b: u32, e: u32, deep: u32) -> bool {
+    may_match(s, a, d) && may_match(s, b, e) && c.alike(s, w, a, d, deep) && c.alike(s, w, b, e, deep + 1)
+}
+
+// Two applications, of `f` to `y` and of `g` to `z`: all but those arguments.
+priv fn Copies.applied_alike(mut c: Copies, s: Store, w: Sides, f: u32, g: u32, y: u32, z: u32, deep: u32) -> bool {
+    if !may_match(s, f, g) || !may_match(s, y, z) || c.left == 0 { return false }
+    let p = s.rows[f.to_u64()]
+    if p.mask == 0 { return true }
+    c.left -= 1
+    let .App(a, b) = p.node else { return c.alike(s, w, f, g, deep) }
+    let .App(d, e) = s.rows[g.to_u64()].node else { return false }
+    c.applied_alike(s, w, a, d, b, e, deep) && c.alike(s, w, b, e, deep)
+}
+
+// Are `t` and `x`, parts of the two terms under `deep` more binders, the same
+// apart from numbers?
+priv fn Copies.alike(mut c: Copies, s: Store, w: Sides, t: u32, x: u32, deep: u32) -> bool {
+    let (a, b, d) = (t, x, deep)
+    loop {
+        let (p, q) = (s.rows[a.to_u64()], s.rows[b.to_u64()])
+        let (m, n) = (p.mask, q.mask)
+        if m == 0 || n == 0 { return a == b }
+        if (m | n) >= TOP || c.left == 0 { return false }
+        c.left -= 1
+        if a == b { return moves(w, m, m, d) }
+        match p.node {
+            .Var(_) => { return q.node is .Var(_) && moves(w, m, n, d) },
+            // Copies on their own, and the same variables.
+            .Lam(_, _) | .Pi(_, _) => { return moves(w, m, n, d) && c.compare(s, a, b) },
+            .App(f, y) => {
+                let .App(g, z) = q.node else { return false }
+                if p.plain >= LARGE { return moves(w, m, n, d) && c.compare(s, a, b) }
+                if !c.applied_alike(s, w, f, g, y, z, d) { return false }
+                a = y
+                b = z
+            },
+            .Proj(k, i, y) => {
+                let .Proj(l, j, z) = q.node else { return false }
+                if k != l || i != j || !may_match(s, y, z) { return false }
+                a = y
+                b = z
+            },
+            .Let(y, z, r) => {
+                let .Let(k, l, o) = q.node else { return false }
+                if !may_match(s, r, o) || !may_match(s, y, k) || !may_match(s, z, l) { return false }
+                if !c.alike(s, w, y, k, d) || !c.alike(s, w, z, l, d) { return false }
+                a = r
+                b = o
+                d += 1
+            },
+            _ => { return false },
+        }
+    }
+}
+
+// A part that uses the variables `a` stands in one term under `deep` binders,
+// and a part that uses `b` in the other. Are they the same variables once those
+// of the whole terms are numbered in order?
+@inline
+priv fn moves(w: Sides, a: u64, b: u64, deep: u32) -> bool {
+    if deep >= 63 { return a == b }
+    let one: u64 = 1
+    let bound = (one << deep.to_u64()) - 1
+    if (a & bound) != (b & bound) { return false }
+    let (x, y) = (a >> deep.to_u64(), b >> deep.to_u64())
+    if w.even { return (x << w.i) == (y << w.j) }
+    while x != 0 && y != 0 {
+        // The numbers below the lowest one left.
+        let (i, j) = (~x & (x - 1), ~y & (y - 1))
+        if (w.u & i).popcount() != (w.v & j).popcount() { return false }
+        x = x & (x - 1)
+        y = y & (y - 1)
+    }
+    x == y
+}
