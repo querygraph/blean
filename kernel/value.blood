@@ -384,6 +384,7 @@ priv fn forget_open(mut k: Machine) {
     for i in 0..PREFIXES { k.prefixes[i] = Prefix {} }
     k.stack.clear()
     k.terms.clear()
+    k.room = MACHINE_DEPTH
     k.locals.clear()
     k.ranks.clear()
     k.named.clear()

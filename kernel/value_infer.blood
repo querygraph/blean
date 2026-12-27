@@ -259,12 +259,12 @@ priv fn check_function(mut k: Machine, s: Store, t: u32, f: Frame, w: u32) -> bo
         let .Pi(c, d) = s.rows[r.to_u64()].node else { break }
         let g = frame(k, s, t, env, base, n)
         let h = frame(k, s, p, penv, base, n)
-        let have = k.eval(s, a, g)?
         // The function's type is known to be one, so a domain that is the
         // very one there has been checked with it.
-        if a != c || !reads_alike(k, s, a, g, h) {
-            let ty = k.infer(s, a, g, true)?
-            let _ = k.sort_of(s, ty)?
+        let known = a == c && reads_alike(k, s, a, g, h)
+        if !known { let ty = k.infer(s, a, g, true)?; let _ = k.sort_of(s, ty)? }
+        let have = k.eval(s, a, g)?
+        if !known {
             let need = k.eval(s, c, h)?
             if have != need && !k.equal(s, have, need)? { k.stack.truncate(base); higher_up(mut k); return false }
         }
