@@ -14,6 +14,7 @@ test: blean
 	blood test
 	python3 tests/test_cli.py
 	python3 tests/test_native.py
+	python3 tests/test_nested.py
 
 oracle: blean
 	python3 tools/oracle.py
