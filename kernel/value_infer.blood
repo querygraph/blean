@@ -389,6 +389,13 @@ priv fn argument_of(s: Store, t: u32) -> u32 {
     match s.rows[t.to_u64()].node { .App(_, a) => a, _ => NONE }
 }
 
+// Checking the saved prefix only needs to compare the environments.
+@inline
+priv fn prefix_matches(mut k: Machine, s: Store, t: u32, f: Frame, env: u32) -> bool fails { Problem } {
+    if (s.rows[t.to_u64()].mask >> 63) != 0 { return k.close(s, t, f)? == env }
+    return closes_to(k, s, t, f, env)
+}
+
 // Only a term with several uses can be continued in another way.
 @inline
 priv fn keep_prefix(mut k: Machine, s: Store, t: u32, f: Frame, x: Prefix) fails { Problem } {
@@ -566,7 +573,7 @@ priv fn infer_application(mut k: Machine, s: Store, t: u32, f: Frame, check: boo
         while i > 0 {
             let c = k.terms[terms + i - 1]
             let x = k.prefixes[c.to_u64() & (PREFIXES - 1)]
-            if x.term == c && k.close(s, c, f)? == x.env {
+            if x.term == c && prefix_matches(mut k, s, c, f, x.env)? {
                 w = x.whole
                 p = x.under
                 penv = x.closed
