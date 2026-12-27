@@ -101,14 +101,25 @@ test "two proofs, eta and what rests on them are odd, the rest is not" {
     odd = k.odd
     let (u, v) = (value_in(mut k, s, gi)?, value_in(mut k, s, ga)?)
     assert u != v && k.equal(s, u, v)? && k.odd == odd && k.root(u) == k.root(v)
-    // A comparison that fails leaves no trace of the odd ones on its way.
+}
+
+test "a comparison that fails leaves no trace of the odd pairs on its way" {
+    let s = Store.new(true)
+    let prop = s.append(.Sort(0))?
+    let one = s.level(.Succ(0))
+    let sort = s.append(.Sort(one))?
+    let claim = an_axiom(mut s, "P", prop)?
+    let p = an_axiom(mut s, "p", claim)?
+    let q = an_axiom(mut s, "q", claim)?
+    let of_proof = s.append(.Pi(claim, sort))?
+    let a = an_axiom(mut s, "A", sort)?
     let two = s.append(.Pi(sort, of_proof))?
     let h = an_axiom(mut s, "H", two)?
     let hp = s.append(.App(h, a))?
     let hq = s.append(.App(h, sort))?
     let left = s.append(.App(hp, p))?
     let right = s.append(.App(hq, q))?
-    k = a_machine(s)
+    let k = a_machine(s)
     let (l, r) = (value_in(mut k, s, left)?, value_in(mut k, s, right)?)
     assert !k.equal(s, l, r)? && k.odd == 0
     // The same with a variable for the function, whose arguments are all compared.

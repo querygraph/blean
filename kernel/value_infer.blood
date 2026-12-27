@@ -127,12 +127,14 @@ pub fn Machine.infer(mut k: Machine, s: Store, t: u32, f: Frame, check: bool) ->
     // A term used once is found through the term that uses it.
     let key: u64 = 0
     let keep = s.rows[t.to_u64()].repeated()
-    // With few variables no environment is made to look.
-    let small = keep && !(node is .Lam) && few(s, t)
+    // With variables that lie together no environment is made to look.
+    let bits = s.rows[t.to_u64()].bits
+    let small = keep && !(node is .Lam) && together(bits)
     let place = t.to_u64() & (PROVEN - 1)
     if small {
-        if k.proven[place].term == t && stood(k, s, k.proven[place], t, f) { return k.proven[place].value }
-        if !check && k.typed[place].term == t && stood(k, s, k.typed[place], t, f) { return k.typed[place].value }
+        let (this, i) = (pair(f.context, t), lowest(f, bits))
+        if k.proven[place].key == this && stood(k, k.proven[place], i) { return k.proven[place].value }
+        if !check && k.typed[place].key == this && stood(k, k.typed[place], i) { return k.typed[place].value }
     } else if keep {
         let env = k.close(s, t, f)?
         key = pair(t, env)
@@ -158,7 +160,7 @@ pub fn Machine.infer(mut k: Machine, s: Store, t: u32, f: Frame, check: bool) ->
     k.stack.truncate(base)
     higher_up(mut k)
     if small {
-        let x = recent(k, s, t, f, r)
+        let x = recent(k, t, f, bits, r)
         if check { k.proven[place] = x } else { k.typed[place] = x }
     } else if keep { if check { k.checked.put(key, r) } else { k.types.put(key, r) } }
     r
@@ -690,10 +692,10 @@ priv fn fits(mut k: Machine, s: Store, a: u32, dom: u32, g: Frame) -> bool fails
 @inline(never)
 priv fn compare_argument_type(mut k: Machine, s: Store, a: u32, have: u32, dom: u32, g: Frame) -> bool fails { Problem } {
     let want = k.eval(s, dom, g)?
-    if have == want { return true }
+    if alike_known(k, have, want) { return true }
     let old = k.eager
     if k.arity(a) == 2 && k.at(k.head(a)) is .Const(name, _) { if name == s.known.eager { k.eager = true } }
-    let ok = k.equal(s, have, want)?
+    let ok = equal_new(mut k, s, have, want)?
     k.eager = old
     ok
 }
@@ -800,7 +802,7 @@ priv fn infer_application(mut k: Machine, s: Store, t: u32, f: Frame, check: boo
             // Most of the time the domain is that very value, and need not
             // be built to see it.
             let want = if stands(mut k, s, dom, here, have) { have } else { k.eval(s, dom, here)? }
-            if have != want {
+            if !alike_known(k, have, want) {
                 let old = k.eager
                 if s.rows[a.to_u64()].tag == .App {
                     let g = s.rows[a.to_u64()].first
@@ -809,7 +811,7 @@ priv fn infer_application(mut k: Machine, s: Store, t: u32, f: Frame, check: boo
                         if s.rows[c.to_u64()].tag == .Const && s.rows[c.to_u64()].first == s.known.eager { k.eager = true }
                     }
                 }
-                let ok = k.equal(s, have, want)?
+                let ok = equal_new(mut k, s, have, want)?
                 k.eager = old
                 if !ok { fail bad("argument has the wrong type") }
             }

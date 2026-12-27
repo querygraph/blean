@@ -203,17 +203,23 @@ pub struct Prefix {
 
 priv const PREFIXES: u64 = 4096
 
-// The value an application had when it was last evaluated, and the
-// variables it used then, in the order of its mask. With the same variables
-// it has the same value, and no environment has to be made to see that.
+// What a term gave when it was last met, and what it read then. `seen` has the
+// eight places of the stack that end with the lowest variable of the term, and
+// `used` a bit for each of them that counts. With the same values there the term
+// gives the same, and no environment has to be made to see that. The upper half
+// of the key is the universe context.
 @derive(Copy)
-pub struct Recent { term: u32 = 4294967295, context: u32 = 0, value: u32 = 0, used: [u32; 5] = [0; 5] }
+pub struct Recent { key: u64 = 4294967295, value: u32 = 0, used: u32 = 0, seen: [u32; 8] = [0; 8] }
 
-priv const RECENT_USED: u64 = 5
+// The same for a term whose variables are further apart, with sixteen places.
+// If they do not reach either, the values stand here in the order of the mask.
+@derive(Copy)
+pub struct Remote { key: u64 = 4294967295, value: u32 = 0, used: u32 = 0, seen: [u32; 16] = [0; 16] }
+
 priv const RECENT: u64 = 4096
 priv const APPLIED: u64 = 4096
 priv const PROVEN: u64 = 2048
-priv const BROAD: u64 = 2048
+priv const REMOTE: u64 = 2048
 
 // Field `i` of the structure `x` is `value`. With at least `needs` arguments `short`
 // does the same. `end` is where the projections that follow lead, if it is not 0,
@@ -223,7 +229,6 @@ pub struct Field { key: u64 = 0, name: u32 = 0, value: u32 = 0, short: u32 = 0, 
 
 priv const FIELDS: u64 = 4096
 priv fn no_fields() -> [Field; 4096] { [Field {}; 4096] }
-priv const BROAD_USED: u64 = 16
 
 // An environment is known by its place in `cells`. There stand the number of
 // its cells, the open bit of its values, and the application whose
@@ -249,9 +254,11 @@ priv fn env_bit(k: Machine, e: u32) -> u32 { k.cells[e.to_u64() + 1] }
 priv fn app_of(k: Machine, e: u32) -> u32 { let x = k.cells[e.to_u64() + 2]; if x < LAST { x } else { 0 } }
 
 // Below PLACES the stack occupies fixed storage. A push that
-// would overflow fails before that slot can be read.
+// would overflow fails before that slot can be read. Below the first value there
+// are MARGIN places that nobody writes, so that a look at the sixteen places that
+// end with any value stays inside.
 pub struct Places {
-    cells: [u32; 262144] = no_places(),
+    cells: [u32; 262160] = no_places(),
     height: u64 = 0,
     // Keep this set even if a speculative comparison catches the failure.
     // Only the reference kernel may then decide this declaration.
@@ -259,25 +266,27 @@ pub struct Places {
 }
 
 priv const PLACES: u64 = 262144
-priv fn no_places() -> [u32; 262144] { [0; 262144] }
+priv const MARGIN: u64 = 16
+priv const EXTENT: u64 = 262160
+priv fn no_places() -> [u32; 262160] { [0; 262160] }
 
 @inline(always)
 pub fn Places.len(p: Places) -> u64 { p.height }
 
 @inline(always)
-pub fn Places.at(p: Places, i: u64) -> u32 { p.cells[i & (PLACES - 1)] }
+pub fn Places.at(p: Places, i: u64) -> u32 { p.cells[(i & (PLACES - 1)) + MARGIN] }
 
 @inline(always)
-pub fn Machine.place(k: Machine, i: u64) -> u32 { k.stack.cells[i & (PLACES - 1)] }
+pub fn Machine.place(k: Machine, i: u64) -> u32 { k.stack.cells[(i & (PLACES - 1)) + MARGIN] }
 
 @inline(always)
-pub fn Places.put(mut p: Places, i: u64, x: u32) { p.cells[i & (PLACES - 1)] = x }
+pub fn Places.put(mut p: Places, i: u64, x: u32) { p.cells[(i & (PLACES - 1)) + MARGIN] = x }
 
 @inline(always)
 pub fn Places.push(mut p: Places, x: u32) fails { Problem } {
     let n = p.height
     if n >= PLACES { p.full = true; fail limit("value stack") }
-    p.cells[n] = x
+    p.cells[n + MARGIN] = x
     p.height = n.wrapping_add(1)
 }
 
@@ -289,7 +298,7 @@ pub fn Places.clear(mut p: Places) { p.height = 0; p.full = false }
 
 // These values and nothing else, for tests.
 pub fn Places.hold(mut p: Places, xs: [u32]) fails { Problem } { p.clear(); for x in xs { p.push(x)? } }
-pub fn Places.values(p: Places) -> [u32] { p.cells[0..p.height] }
+pub fn Places.values(p: Places) -> [u32] { p.cells[MARGIN..MARGIN + p.height] }
 
 @inline(never)
 priv fn Places.push_tail(mut p: Places, xs: [u32], from: u64, n: u64) fails { Problem } {
@@ -307,8 +316,8 @@ priv fn Places.push_block(mut p: Places, cells: [u32], from: u64, n: u64) fails 
     if base > PLACES - 16 { p.push_tail(cells, from, n)?; return }
     p.height = base.wrapping_add(n)
     let (a, b) = (std.simd.u32x8.load_slice(cells, from), std.simd.u32x8.load_slice(cells, from + 8))
-    a.store_slice(mut p.cells[0..PLACES], base)
-    b.store_slice(mut p.cells[0..PLACES], base + 8)
+    a.store_slice(mut p.cells[0..EXTENT], base + MARGIN)
+    b.store_slice(mut p.cells[0..EXTENT], base + MARGIN + 8)
 }
 
 // Push the `n` arguments of a row that starts with the head.
@@ -318,8 +327,8 @@ priv fn Places.push_row(mut p: Places, xs: [u32; 16], n: u64) fails { Problem } 
     if base > PLACES - 16 { p.push_tail(xs[0..16], 1, n)?; return }
     p.height = base.wrapping_add(n)
     let (a, b) = (std.simd.u32x8.load_slice(xs[0..16], 1), std.simd.u32x8.load_slice(xs[0..16], 8))
-    a.store_slice(mut p.cells[0..PLACES], base)
-    b.store_slice(mut p.cells[0..PLACES], base + 7)
+    a.store_slice(mut p.cells[0..EXTENT], base + MARGIN)
+    b.store_slice(mut p.cells[0..EXTENT], base + MARGIN + 7)
 }
 
 pub struct Machine {
@@ -380,9 +389,8 @@ pub struct Machine {
     evaluated: [Recent; 4096] = nothing_evaluated(),
     // Heads and the last application of each that was checked by its value.
     applied: [(u32, u32); 4096] = nothing_applied(),
-    // Like `evaluated`, for applications with more variables, which stand apart.
-    broad: [(u32, u32, u32); 2048] = nothing_broad(),
-    broad_used: Vec<u32> = [],
+    // Like `evaluated`, for applications whose variables are further apart.
+    remote: [Remote; 2048] = nothing_remote(),
     // Fields of structures, see `find_field`.
     fields: [Field; 4096] = no_fields(),
     // And for the types of terms, checked ones apart from the others.
@@ -451,7 +459,7 @@ pub struct Machine {
 }
 
 priv fn no_constants() -> [(u64, u32); 65536] { [(0, 0); 65536] }
-priv fn nothing_broad() -> [(u32, u32, u32); 2048] { [(NONE, 0, 0); 2048] }
+priv fn nothing_remote() -> [Remote; 2048] { [Remote {}; 2048] }
 priv fn no_prefixes() -> [Prefix; 4096] { [Prefix {}; 4096] }
 priv fn nothing_evaluated() -> [Recent; 4096] { [Recent {}; 4096] }
 priv fn nothing_applied() -> [(u32, u32); 4096] { [(0, 0); 4096] }
@@ -598,8 +606,7 @@ priv fn forget_open(mut k: Machine) {
     for i in 0..RECENT { k.evaluated[i] = Recent {} }
     for i in 0..APPLIED { k.applied[i] = (0, 0) }
     for i in 0..FIELDS { k.fields[i] = Field {} }
-    for i in 0..BROAD { k.broad[i] = (NONE, 0, 0) }
-    if k.broad_used.is_empty() { k.broad_used = Vec.filled(BROAD * BROAD_USED, 0) }
+    for i in 0..REMOTE { k.remote[i] = Remote {} }
     for i in 0..PROVEN { k.proven[i] = Recent {}; k.typed[i] = Recent {} }
     for i in 0..PREFIXES { k.prefixes[i] = Prefix {} }
     k.stack.clear()
@@ -696,7 +703,7 @@ priv fn seek(k: Machine, slots: Vec<u32>, h: u64, v: Val) -> (u64, u32) {
         if slot == 0 { return (i, 0) }
         let id = slot & ID
         if (slot ^ id) == tag_of(h) && k.recs[id.to_u64()].val == v { return (i, id) }
-        i = (i + 1) & mask
+        i = i.wrapping_add(1) & mask
     }
 }
 
@@ -744,7 +751,7 @@ priv fn open_value(mut k: Machine, v: Val, bit: u32, i: u64, h: u64) -> u32 fail
 priv fn closed_value(mut k: Machine, v: Val) -> u32 {
     let id = k.closed
     k.recs[id.to_u64()] = Rec { val: v, link: id }
-    k.closed = id + 1
+    k.closed = id.wrapping_add(1)
     if k.closed == OPEN { k.crowded = true }
     id
 }
@@ -856,14 +863,14 @@ priv fn intern_env(mut k: Machine) -> u32 fails { Problem } {
 // belongs and 0.
 @inline(always)
 priv fn seek_env(k: Machine, slots: Vec<u32>, h: u64, n: u64) -> (u64, u32) {
-    let mask = slots.len() - 1
+    let mask = slots.len().wrapping_sub(1)
     let i = (h >> 7) & mask
     loop {
         let slot = slots[i]
         if slot == 0 { return (i, 0) }
         let id = slot & ID
         if (slot ^ id) == tag_of(h) && is_env(k, id, n) { return (i, id) }
-        i = (i + 1) & mask
+        i = i.wrapping_add(1) & mask
     }
 }
 
@@ -879,6 +886,9 @@ priv fn is_env(k: Machine, id: u32, n: u64) -> bool {
 // `intern_env` for the first `n` of `xs` instead of `tmp`. Nearly all
 // environments are this short.
 @inline(always)
+// At most CELLS items, and the destination starts below ID. Neither
+// the pair loop nor the writes of the fixed-size block can wrap.
+@overflow(wrap)
 priv fn short_env(mut k: Machine, xs: [u32; 16], n: u64) -> u32 fails { Problem } {
     // Pair only live cells, just as in hash_cells. The tail of xs may
     // have arbitrary contents, including numbers of locals.
@@ -930,14 +940,14 @@ priv fn short_env(mut k: Machine, xs: [u32; 16], n: u64) -> u32 fails { Problem 
 
 @inline(always)
 priv fn seek_short(k: Machine, slots: Vec<u32>, h: u64, xs: [u32; 16], n: u64) -> (u64, u32) {
-    let mask = slots.len() - 1
+    let mask = slots.len().wrapping_sub(1)
     let i = (h >> 7) & mask
     loop {
         let slot = slots[i]
         if slot == 0 { return (i, 0) }
         let id = slot & ID
         if (slot ^ id) == tag_of(h) && is_short(k, id, xs, n) { return (i, id) }
-        i = (i + 1) & mask
+        i = i.wrapping_add(1) & mask
     }
 }
 
@@ -969,8 +979,8 @@ priv fn closed_env(mut k: Machine, n: u64) -> u32 {
     k.cells[at] = n.to_u32()
     k.cells[at + 1] = 0
     k.cells[at + 2] = 0
-    k.closed_cells = id + HEADER + n.to_u32()
-    k.closed_envs += 1
+    k.closed_cells = id.wrapping_add(HEADER).wrapping_add(n.to_u32())
+    k.closed_envs = k.closed_envs.wrapping_add(1)
     id
 }
 
@@ -983,8 +993,11 @@ priv fn open_env(mut k: Machine, i: u64, at: u64, end: u64, h: u64) -> u32 fails
     let id = at.to_u32()
     k.top = end
     k.env_slots[i] = id | tag_of(h)
-    k.hashed_envs += 1
-    if k.hashed_envs * 2 > k.env_slots.len() {
+    // Each entry occupies at least its header below ID, and the
+    // table has a power of two slots. Both the count and twice the
+    // count fit even in 32 bits.
+    k.hashed_envs = k.hashed_envs.wrapping_add(1)
+    if (k.hashed_envs << 1) > k.env_slots.len() {
         k.env_slots = slots_for(k.cells, k.top, k.open_cells, HEADER.to_u64(), 2 * k.env_slots.len())
     }
     id
@@ -1309,90 +1322,102 @@ priv fn new_levels(mut k: Machine, s: Store, us: u32, c: u32) -> u32 fails { Pro
 
 // --- Evaluation ------------------------------------------------------
 
-// The value kept at `place` if it is for this term with these variables,
-// else 0.
-@inline
-priv fn recall(k: Machine, s: Store, place: u64, t: u32, f: Frame) -> u32 {
-    if k.evaluated[place].term != t { return 0 }
-    let x = k.evaluated[place]
-    if stood(k, s, x, t, f) { x.value } else { 0 }
+// Do the variables of a term lie so near to each other that `Recent` has room?
+// `bits` are those of its row. Without variables the key is enough.
+@inline(always)
+priv fn together(bits: u32) -> bool { bits < BIG && (bits >> (bits.trailing_zeros() & 31)) < 256 }
+
+// The place on the stack of the lowest variable a term reads.
+@inline(always)
+priv fn lowest(f: Frame, bits: u32) -> u64 { f.at.wrapping_sub(bits.trailing_zeros().to_u64()) & (PLACES - 1) }
+
+// Where to look for a term: by its number and the value of one variable, so that
+// it is found again with several values.
+@inline(always)
+priv fn spot(k: Machine, t: u32, i: u64) -> u64 { t.to_u64() ^ (k.stack.cells[i + MARGIN].to_u64() * 61) }
+
+// The bits of eight variables in the order of the stack, the lowest one last.
+@inline(always)
+priv fn turned(b: u64) -> u32 {
+    ((((b & 255).wrapping_mul(0x8020_0802) & 0x08_8442_2110).wrapping_mul(0x01_0101_0101) >> 32) & 255).to_u32()
 }
 
-// Where to look for a term that uses variables: by the term and the value of one
-// of them, so that a term is found again with several values.
-@inline
-priv fn place_of(k: Machine, s: Store, t: u32, f: Frame) -> u64 {
-    let mask = s.mask_of(s.rows[t.to_u64()])
-    t.to_u64() ^ (near(k, f, mask.trailing_zeros()).to_u64() * 61)
+// Do the places that end at `i` hold what they held for `x`?
+@inline(always)
+priv fn stood(k: Machine, x: Recent, i: u64) -> bool {
+    let now = std.simd.u32x8.load_slice(k.stack.cells[0..EXTENT], i + MARGIN - 7)
+    let then = std.simd.u32x8.load_slice(x.seen[0..8], 0)
+    (x.used & ~(now == then).bitmask()) == 0
 }
 
-// Was this kept for `t` with the variables it has in this frame?
-@inline
-priv fn stood(k: Machine, s: Store, x: Recent, t: u32, f: Frame) -> bool {
-    if s.rows[t.to_u64()].has_levels() && x.context != f.context { return false }
-    let rest = s.mask_of(s.rows[t.to_u64()])
-    let j: u64 = 0
-    while rest != 0 {
-        if x.used[j] != near(k, f, rest.trailing_zeros()) { return false }
-        rest = rest & rest.wrapping_sub(1)
-        j += 1
-    }
-    true
+// The value kept for a term, or 0. For `together` only.
+@inline(always)
+priv fn recall(k: Machine, t: u32, f: Frame, bits: u32) -> u32 {
+    let i = lowest(f, bits)
+    let place = spot(k, t, i) & (RECENT - 1)
+    if k.evaluated[place].key == pair(f.context, t) && stood(k, k.evaluated[place], i) { k.evaluated[place].value } else { 0 }
 }
 
-// What to keep about a term that uses few enough variables.
-@inline
-priv fn recent(k: Machine, s: Store, t: u32, f: Frame, value: u32) -> Recent {
-    let x = Recent { term: t, context: f.context, value }
-    let rest = s.mask_of(s.rows[t.to_u64()])
-    let j: u64 = 0
-    while rest != 0 {
-        x.used[j] = near(k, f, rest.trailing_zeros())
-        rest = rest & rest.wrapping_sub(1)
-        j += 1
-    }
+// What to keep about a term. For `together` only.
+@inline(always)
+priv fn recent(k: Machine, t: u32, f: Frame, bits: u32, value: u32) -> Recent {
+    let x = Recent { key: pair(f.context, t), value, used: turned((bits >> (bits.trailing_zeros() & 31)).to_u64()) }
+    let now = std.simd.u32x8.load_slice(k.stack.cells[0..EXTENT], lowest(f, bits) + MARGIN - 7)
+    now.store_slice(mut x.seen[0..8], 0)
     x
 }
 
-@inline
-priv fn few(s: Store, t: u32) -> bool {
-    let mask = s.mask_of(s.rows[t.to_u64()])
-    (mask >> 63) == 0 && mask.popcount() <= RECENT_USED
-}
-
-@inline
-priv fn broad(s: Store, t: u32) -> bool {
-    let mask = s.mask_of(s.rows[t.to_u64()])
-    (mask >> 63) == 0 && mask.popcount() <= BROAD_USED
-}
-
 @inline(never)
-priv fn recall_broad(k: Machine, s: Store, t: u32, f: Frame) -> u32 {
-    let place = place_of(k, s, t, f) & (BROAD - 1)
-    let (term, context, value) = k.broad[place]
-    if term != t { return 0 }
-    if s.rows[t.to_u64()].has_levels() && context != f.context { return 0 }
-    let rest = s.mask_of(s.rows[t.to_u64()])
-    let j = place * BROAD_USED
-    while rest != 0 {
-        if k.broad_used[j] != near(k, f, rest.trailing_zeros()) { return 0 }
-        rest = rest & rest.wrapping_sub(1)
-        j += 1
+priv fn recall_remote(k: Machine, s: Store, t: u32, f: Frame) -> u32 {
+    let mask = s.mask_of(s.rows[t.to_u64()])
+    let z = mask.trailing_zeros() & 63
+    let i = f.at.wrapping_sub(z) & (PLACES - 1)
+    let place = spot(k, t, i) & (REMOTE - 1)
+    if k.remote[place].key != pair(f.context, t) { return 0 }
+    let used = k.remote[place].used
+    if used != 0 {
+        let low = std.simd.u32x8.load_slice(k.stack.cells[0..EXTENT], i + MARGIN - 7) == std.simd.u32x8.load_slice(k.remote[place].seen[0..16], 0)
+        let high = std.simd.u32x8.load_slice(k.stack.cells[0..EXTENT], i + MARGIN - 15) == std.simd.u32x8.load_slice(k.remote[place].seen[0..16], 8)
+        return if (used & ~(low.bitmask() | (high.bitmask() << 8))) == 0 { k.remote[place].value } else { 0 }
     }
-    value
+    let rest = mask
+    let j: u64 = 0
+    while rest != 0 {
+        if k.remote[place].seen[j & 15] != near(k, f, rest.trailing_zeros()) { return 0 }
+        rest = rest & rest.wrapping_sub(1)
+        j = j.wrapping_add(1)
+    }
+    k.remote[place].value
 }
 
+// Sixteen places if they are enough, else up to sixteen values. A term with more
+// variables, or one with a number from 63 on, is not kept.
 @inline(never)
-priv fn keep_broad(mut k: Machine, s: Store, t: u32, f: Frame, value: u32) {
-    let place = place_of(k, s, t, f) & (BROAD - 1)
-    let rest = s.mask_of(s.rows[t.to_u64()])
-    let j = place * BROAD_USED
-    while rest != 0 {
-        k.broad_used[j] = near(k, f, rest.trailing_zeros())
-        rest = rest & rest.wrapping_sub(1)
-        j += 1
+priv fn keep_remote(mut k: Machine, s: Store, t: u32, f: Frame, value: u32) {
+    let mask = s.mask_of(s.rows[t.to_u64()])
+    if mask > ON_STACK { return }
+    let z = mask.trailing_zeros() & 63
+    let i = f.at.wrapping_sub(z) & (PLACES - 1)
+    let x = Remote { key: pair(f.context, t), value }
+    let m = mask >> z
+    if m < 65536 {
+        x.used = turned(m) | (turned(m >> 8) << 8)
+        let low = std.simd.u32x8.load_slice(k.stack.cells[0..EXTENT], i + MARGIN - 7)
+        let high = std.simd.u32x8.load_slice(k.stack.cells[0..EXTENT], i + MARGIN - 15)
+        low.store_slice(mut x.seen[0..16], 0)
+        high.store_slice(mut x.seen[0..16], 8)
+    } else {
+        if mask.popcount() > 16 { return }
+        let rest = mask
+        let j: u64 = 0
+        while rest != 0 {
+            x.seen[j & 15] = near(k, f, rest.trailing_zeros())
+            rest = rest & rest.wrapping_sub(1)
+            j = j.wrapping_add(1)
+        }
     }
-    k.broad[place] = (t, f.context, value)
+    let place = spot(k, t, i) & (REMOTE - 1)
+    k.remote[place] = x
 }
 
 // Can this application be built now without reducing anything? Its
@@ -1502,11 +1527,12 @@ priv fn eval_other(mut k: Machine, s: Store, t: u32, f: Frame) -> u32 fails { Pr
         .Lam => {
             // To close one that uses variables costs more than to see that it
             // is as it was the last time.
-            let again = s.rows[t.to_u64()].bits != 0 && s.rows[t.to_u64()].repeated() && few(s, t)
-            if again { let v = recall(k, s, place_of(k, s, t, f) & (RECENT - 1), t, f); if v != 0 { return v } }
+            let bits = s.rows[t.to_u64()].bits
+            let again = bits != 0 && s.rows[t.to_u64()].repeated() && together(bits)
+            if again { let v = recall(k, t, f, bits); if v != 0 { return v } }
             let env = k.close(s, t, f)?
             let r = k.bind(s, .Lam(t, env))?
-            if again { keep_value(mut k, s, t, f, KEPT_FEW, r) }
+            if again { keep_value(mut k, s, t, f, KEPT_NEAR, r) }
             r
         },
         .Pi => { let env = k.close(s, t, f)?; k.bind(s, .Pi(t, env))? },
@@ -1540,8 +1566,8 @@ priv fn eval_other(mut k: Machine, s: Store, t: u32, f: Frame) -> u32 fails { Pr
 // What an application is kept by, for `eval_spine`.
 priv const KEPT_NOT: u32 = 0
 priv const KEPT_FIXED: u32 = 1
-priv const KEPT_FEW: u32 = 2
-priv const KEPT_BROAD: u32 = 3
+priv const KEPT_NEAR: u32 = 2
+priv const KEPT_REMOTE: u32 = 3
 
 // The value of an application. What is known comes back from here, so that
 // only an application that has to be evaluated costs a call.
@@ -1556,16 +1582,15 @@ priv fn eval_application(mut k: Machine, s: Store, t: u32, f: Frame) -> u32 fail
         return eval_spine(mut k, s, t, f, KEPT_FIXED)?
     }
     if s.rows[t.to_u64()].repeated() {
-        if few(s, t) {
-            let v = recall(k, s, place_of(k, s, t, f) & (RECENT - 1), t, f)
+        let bits = s.rows[t.to_u64()].bits
+        if together(bits) {
+            let v = recall(k, t, f, bits)
             if v != 0 { return v }
-            return eval_spine(mut k, s, t, f, KEPT_FEW)?
+            return eval_spine(mut k, s, t, f, KEPT_NEAR)?
         }
-        if broad(s, t) {
-            let v = recall_broad(k, s, t, f)
-            if v != 0 { return v }
-            return eval_spine(mut k, s, t, f, KEPT_BROAD)?
-        }
+        let v = recall_remote(k, s, t, f)
+        if v != 0 { return v }
+        return eval_spine(mut k, s, t, f, KEPT_REMOTE)?
     }
     eval_spine(mut k, s, t, f, KEPT_NOT)?
 }
@@ -1597,7 +1622,7 @@ priv fn eval_spine(mut k: Machine, s: Store, t: u32, f: Frame, kept: u32) -> u32
             .Const | .Sort => { let v = fixed_value(k, s, a, f); if v != 0 { v } else { eval_fixed(mut k, s, a, f)? } },
             _ => delay_other(mut k, s, a, f)?,
         }
-        j -= 1
+        j = j.wrapping_sub(1)
         head = g
     }
     let r: u32 = 0
@@ -1664,8 +1689,12 @@ priv fn keep_value(mut k: Machine, s: Store, t: u32, f: Frame, kept: u32, r: u32
             let c: u32 = if s.rows[t.to_u64()].has_levels() { f.context } else { 0 }
             k.constants[fixed_slot(t, c)] = (pair(t, c), r)
         },
-        KEPT_FEW => { k.evaluated[place_of(k, s, t, f) & (RECENT - 1)] = recent(k, s, t, f, r) },
-        KEPT_BROAD => { keep_broad(mut k, s, t, f, r) },
+        KEPT_NEAR => {
+            let bits = s.rows[t.to_u64()].bits
+            let place = spot(k, t, lowest(f, bits)) & (RECENT - 1)
+            k.evaluated[place] = recent(k, t, f, bits, r)
+        },
+        KEPT_REMOTE => { keep_remote(mut k, s, t, f, r) },
         _ => {},
     }
 }

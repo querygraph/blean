@@ -11,8 +11,21 @@ namespace blean.kernel
 // one proposition or a type with one value, and one that rests on such an
 // answer. It is kept for its pair only. `odd` goes up whenever one is used,
 // which tells whether a comparison needed any.
+@inline(always)
 pub fn Machine.equal(mut k: Machine, s: Store, a: u32, b: u32) -> bool fails { Problem } {
-    if a == b { return true }
+    alike_known(k, a, b) || equal_new(mut k, s, a, b)?
+}
+
+// Are these one value, or two of one set? A value's link leads towards the root of
+// its set, for most in one step, so one look at each settles nearly all pairs
+// that were found equal before. `equal_new` follows the links to the end.
+@inline(always)
+priv fn alike_known(k: Machine, a: u32, b: u32) -> bool {
+    a == b || k.recs[a.to_u64()].link == k.recs[b.to_u64()].link
+}
+
+@inline(never)
+priv fn equal_new(mut k: Machine, s: Store, a: u32, b: u32) -> bool fails { Problem } {
     let x = k.force(s, a)?
     let y = k.force(s, b)?
     let (rx, ry) = (k.root(x), k.root(y))
