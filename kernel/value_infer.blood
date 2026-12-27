@@ -433,9 +433,8 @@ priv fn verify_application(mut k: Machine, s: Store, v: u32) -> u32 fails { Prob
                    else { s.rows[b.to_u64()].node is .Pi(_, _) }
         if !more {
             if p != NONE {
-                ty = if ready(k, w, i - j) { k.recs[w.to_u64()].memo.delta } else {
-                    result(mut k, s, b, Frame { n: (i - j).to_u32(), ..g }, of)?
-                }
+                g.n = (i - j).to_u32()
+                ty = if ready(k, w, i - j) { k.recs[w.to_u64()].memo.delta } else { result(mut k, s, b, g, of)? }
             }
             w = k.whnf(s, ty)?
             if !is_pi(k, w) { fail bad("function expected") }
@@ -448,12 +447,12 @@ priv fn verify_application(mut k: Machine, s: Store, v: u32) -> u32 fails { Prob
             g = frame(k, s, p, penv, base + j, 0)
         }
         let (dom, rest) = binder(s, b)
-        if !fits(mut k, s, k.stack[base + i], dom, Frame { n: (i - j).to_u32(), ..g })? { fail bad("argument has the wrong type") }
+        g.n = (i - j).to_u32()
+        if !fits(mut k, s, k.stack[base + i], dom, g)? { fail bad("argument has the wrong type") }
         b = rest
     }
-    let r = if ready(k, w, n - j) { k.recs[w.to_u64()].memo.delta } else {
-        result(mut k, s, b, Frame { n: (n - j).to_u32(), ..g }, of)?
-    }
+    g.n = (n - j).to_u32()
+    let r = if ready(k, w, n - j) { k.recs[w.to_u64()].memo.delta } else { result(mut k, s, b, g, of)? }
     k.stack.truncate(base)
     r
 }
@@ -499,6 +498,8 @@ priv fn infer_application(mut k: Machine, s: Store, t: u32, f: Frame, check: boo
     let b: u32 = NONE
     let w: u32 = 0
     let j: u64 = 0
+    // The frame of `p` with those up to the one at hand.
+    let g = frame(k, s, 0, 0, base, 0)
     // Go on from the longest part that was checked before.
     let start: u64 = 0
     if check {
@@ -514,6 +515,7 @@ priv fn infer_application(mut k: Machine, s: Store, t: u32, f: Frame, check: boo
                 j = x.from.to_u64()
                 of = x.of
                 start = i
+                g = frame(k, s, p, penv, base + j, 0)
                 break
             }
             i -= 1
@@ -527,7 +529,8 @@ priv fn infer_application(mut k: Machine, s: Store, t: u32, f: Frame, check: boo
         if !more {
             let ty = if p == NONE { fty } else if ready(k, w, i - j) { k.recs[w.to_u64()].memo.delta } else {
                 supply(mut k, s, b, f, base, terms, j, i)?
-                result(mut k, s, b, frame(k, s, p, penv, base + j, (i - j).to_u32()), of)?
+                g.n = (i - j).to_u32()
+                result(mut k, s, b, g, of)?
             }
             w = k.whnf(s, ty)?
             if !is_pi(k, w) { fail bad("function expected") }
@@ -537,12 +540,13 @@ priv fn infer_application(mut k: Machine, s: Store, t: u32, f: Frame, check: boo
             of = of2
             b = p
             j = i
+            g = frame(k, s, p, penv, base + j, 0)
         }
         let (dom, rest) = binder(s, b)
         if check {
             let a = argument_of(s, k.terms[terms + i])
             supply(mut k, s, dom, f, base, terms, j, i)?
-            let g = frame(k, s, p, penv, base + j, (i - j).to_u32())
+            g.n = (i - j).to_u32()
             if s.rows[a.to_u64()].node is .Lam(_, _) {
                 let want = k.eval(s, dom, g)?
                 if !k.check(s, a, f, want)? { fail bad("argument has the wrong type") }
@@ -574,7 +578,8 @@ priv fn infer_application(mut k: Machine, s: Store, t: u32, f: Frame, check: boo
     }
     let r = if ready(k, w, n - j) { k.recs[w.to_u64()].memo.delta } else {
         supply(mut k, s, b, f, base, terms, j, n)?
-        result(mut k, s, b, frame(k, s, p, penv, base + j, (n - j).to_u32()), of)?
+        g.n = (n - j).to_u32()
+        result(mut k, s, b, g, of)?
     }
     k.stack.truncate(base)
     k.terms.truncate(terms)

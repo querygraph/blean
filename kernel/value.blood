@@ -67,8 +67,7 @@ priv const CHECKED: u32 = 64
 
 // Where to find a term's variables. The first `n` indices are on the
 // machine's stack, last binder first. The rest are in `env`, which is
-// laid out for `term`.
-@derive(Copy)
+// laid out for `term`. It is lent to who reads it, never copied.
 pub struct Frame {
     term: u32, env: u32, base: u64, n: u32,
     // What `term` says about its variables, and where `env` starts in `cells`,
