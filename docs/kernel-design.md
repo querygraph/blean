@@ -1,6 +1,6 @@
 # A general Lean kernel in Blood
 
-December 25, 2026. This describes the code in `kernel/`. Numbers were
+December 27, 2026. This describes the code in `kernel/`. Numbers were
 measured on one 10-core Apple laptop with other programs running.
 
 ## Goal and status
@@ -12,30 +12,34 @@ repository or its history, so the target is "Remaining work" in `design.md`.
 `blean native FILE.ndjson` uses this kernel. On the 492 small Arena cases it
 gets all 492 right at one and at eight workers. It accepts every large
 export tried, from Lean 4.34.0-rc2 to 4.38.0-rc1. On x86 Linux commit
-`44c757f` ran the Arena's full set with its own tool: all 501 scored cases
-right, none declined. With eight workers on a shared virtual machine Mathlib
-took 29.9 s and 12.4 GB, `cslib` 10.8 s and `navier-stokes-euler` 8.5 s.
+`e2930e8` got all 502 scored tests of the Arena right and declined none. The
+Arena's own tool ran 513 of its 514 tests, and `init-prelude`, which our copy of
+the set lacks, was run by hand with the same program. With eight workers on a
+shared virtual machine Mathlib took 21.0 s and 5.4 GB, `cslib` 7.5 s
+and `navier-stokes-euler` 6.5 s.
+
 Seconds on an Apple M-series Mac with eight
 workers, including reading the file:
 
-| Export | Declarations | BLean, `make pgo` | Gruszka |
+| Export | Declarations | BLean | Gruszka |
 |---|---:|---:|---:|
-| Init 4.38.0-rc1 | 69,956 | 0.44 | 0.61 |
-| con-leche | 48,612 | 0.86 | 1.11 |
-| Cedar | 151,772 | 1.14 | 1.40 |
-| Std | 123,818 | 0.84 | 1.05 |
-| Mathlib | 838,926 | 9.60 | 10.87 |
+| Init 4.38.0-rc1 | 69,956 | 0.39 | 0.69 |
+| con-leche | 48,612 | 0.74 | 1.28 |
+| Cedar | 151,772 | 0.87 | 1.57 |
+| Std | 123,818 | 0.64 | 1.13 |
+| Mathlib | 838,926 | 7.22 | 11.19 |
 
-Each is the best of three runs on a busy machine, with the two programs run in
-turn, at commit `0c3bbe3`. `make pgo` tunes the build with a profile of Init.
-The Arena's build (`tools/arena-build.sh`) trains on the first 1,738
-declarations of Init. Gruszka is its own release build, which uses link-time
-optimization and no profile; it has not been tried with one.
+Each is the best of three runs, with the two programs run in turn, on December 27
+at commit `f2ae0ff`. BLean is built as for the Arena, with thin link-time
+optimization and a profile of the first 1,738 declarations of Init
+(`tools/arena-build.sh`). `make pgo` does the same with all of Init.
+Gruszka is its own release build, which uses link-time optimization and no
+profile; it has not been tried with one.
 
-BLean took less time on all five, by 12% on Mathlib and 19% to 28% on the
-others. It still executes more instructions, 498 billion against 405 billion
-on Mathlib, and the Arena ranks by instructions. On Mathlib it also uses more
-memory, 5.5 GB against 4.8 GB; on the other four it uses slightly less.
+BLean took 35% less time on Mathlib and 42% to 45% less on the others. It also
+executes fewer instructions, and the Arena ranks by those: the kernel described
+here needs 281 billion on Mathlib and Gruszka 410 billion. BLean uses more memory,
+5.6 GB against 4.8 GB on Mathlib. [BENCHMARKS.md](../BENCHMARKS.md) has the ranges.
 
 The reference for every rule is the C++ kernel of Lean 4.38.0-rc1. Exports in
 format 3.1 use the 4.37 rules where the two differ.
@@ -154,18 +158,20 @@ terms, declarations, blocks and task order. `BLEAN_COMPARE_READERS=1` runs it.
 They agree on Init, Std, Cedar, con-leche, all of Mathlib, and every small
 case that the fast reader takes.
 
-Checking has two passes. In the first, the fast kernel normally takes
-consecutive runs in file order. Each worker claims a run with one atomic
-increment. The length is set once per file to the task count divided by
-four times the requested worker count, rounded down and clamped to 1–128.
-At eight workers, 96 tasks give runs of three and 4,096 give runs of 128.
+Checking has two passes. In the first, the fast kernel checks all tasks.
 
-For parallel checks of at least 8,192 tasks, the first pass groups nearby
-names into 8 to 64 segments if task indices fit in 32 bits and there are
-at most 16 names per task. Each segment keeps file order. Workers take
-four tasks at a time from their segment and help finish the others once
-all segments have owners. A worker going back to an earlier declaration
-starts a fresh session.
+For parallel checks of at least 8,192 tasks, it cuts the tree of names into 8 to
+64 segments, if task indices fit in 32 bits and there are at most 16 names per
+task. Declarations with neighbouring names use the same terms, so a worker that
+takes a whole segment finds more of what it knows. Each segment keeps file order.
+Workers take four tasks at a time from their segment and help finish the others
+once all segments have owners. A worker going back to an earlier declaration
+starts a fresh session, so nothing learned from a later one is ever used.
+
+Otherwise the workers take consecutive runs in file order. Each worker claims a
+run with one atomic increment. The length is set once per file to the task count
+divided by four times the requested worker count, rounded down and clamped to
+1–128. At eight workers, 96 tasks give runs of three and 4,096 give runs of 128.
 
 In the second pass, the file is read again with an index
 and the reference checks what was left, in file order. If the first pass used
@@ -192,6 +198,10 @@ this code uses.
   and reject what depends on it. 4.37 does, and the Arena's navier-stokes-euler,
   written by 4.34, needs it. We once took 4.36's rule for all of them, and only
   the full Arena set showed the mistake.
+- For exports of format 3.1 the fast kernel compares the types of two proofs as it finds
+  them, and those were evaluated. Lean infers them from the terms as written. The two
+  are equal by reduction, so this could matter only where Lean's algorithm stops half
+  way. We know of no file that shows it.
 - Lean's reader wants consecutive ids. Gaps are accepted here.
 - An inductive block without its recursors is declined. Lean adds them.
 - Lean refuses to compute numbers over 128 MB even where the statement is true
@@ -286,6 +296,34 @@ gives those below index 63. For the others the worker works out a list per
 term. Copying all variables in scope instead took 80 million cells in one
 con-leche declaration.
 
+**Frames.** While a closure is entered, its values lie on the worker's stack, each
+where the number of its variable says, with gaps for what the term does not use.
+Variables bound later go on top. So a variable below 63 is one load, and an argument
+for a function without variables of its own is read where it lies. Older variables
+still come from the environment. The masks say what a term uses, so nothing reads a
+gap. That a term has no variable without a value is tested once, where it enters from
+outside (`outside`): each binder adds a value, and a closure is made of values that are
+there. This took 2.5% of the instructions off Init and Std.
+
+Environments and applications of up to 16 cells, which are nearly all, are put
+together in an array on the native stack. They go to the arena as one block of
+fixed size, for which there is always room, and are then cut to length. Together
+this took 7% of the instructions off Mathlib. They are looked up by a hash that takes
+in two cells with one multiplication.
+
+**Copies.** An export writes a function again with other variable numbers when it
+stands under other binders. If numbering the variables in order makes two terms
+equal, they are copies. A closure is a term and the values of its variables in
+order, so copies over the same environment mean the same, and only the first is
+made. The closures over an environment form a chain, and a new one is compared
+with the last 16 of it. What was found out about two terms holds as long as the
+store does, so it outlives sessions, and a machine must serve one store only.
+This took 5% of the instructions off Mathlib.
+
+One closure can still come back under a second id, since the chain is not searched
+to its end. That is no mistake here or anywhere else in this kernel: equal ids mean
+equal values, and different ids mean nothing.
+
 **Sessions.** A worker forgets what it learned once it has 30,000 values, so
 that its tables fit in cache. But a value that mentions no variable is closed: it
 means the same in every declaration, and large files use the same ones all over.
@@ -306,7 +344,9 @@ what the given-up work left. A list of universe levels once did, in a version th
 was never published, and a wrong definition passed (`tests/test_nested.py`).
 
 **Universe parameters** are numbered by position, so facts about one
-declaration's parameters hold for the next one's.
+declaration's parameters hold for the next one's. What `max`, `imax`, `succ` and
+parameters came to is kept by their operands from session to session, and so is
+the environment of each universe context.
 
 **Variables.** Each value has a rank, the highest rank of the variables it
 mentions, or zero. A variable for a new binder is named by its type and by a
@@ -318,6 +358,11 @@ Two consequences follow:
 - Opening the same binder again gives the same variable, so earlier results
   are found again. On one Mathlib declaration this cut the time from 92 s to
   4 s.
+
+The type is told by its id. Equal types can have different ids, and then their
+variables differ too, which can only cost time. A declaration that has taken
+50,000 steps also looks by key (below). Doing that for every variable took a walk
+over its type.
 
 **Keys.** Equal terms can be split over environments in many ways, and so have
 different ids. A key names the term with its environment substituted in. Keys
@@ -335,10 +380,42 @@ constant's type makes it a proof: when the other arguments agree, both proofs
 have the same type. After the probe the order is the reference's. Unequal
 pairs are remembered. A wrong "unequal" could only cause a fallback.
 
-Values known to be equal form sets (union-find), as in Lean's kernel. A
-successful comparison joins two sets, and so does a reduction or an unfolding, so
-that two values with a common reduct are equal at once. This replaced a table of
-equal pairs and took 1.3% of the instructions and 3% of the cycles off Mathlib.
+Two different applications are also equal if they are proofs of the same thing. To
+see that, their type is worked out. On Mathlib this was done 6.6 million times and
+found 70,000 proofs. So the worker notes of each constant whether its results live
+in a universe that is never `Prop`, and does not ask about those. This leaves out
+one way of saying "equal" and adds none.
+
+Once one side is stuck, the other can only meet it at the end: before its last step it
+has another head. So it is reduced to its normal form at once, and that is remembered.
+Next to a literal, zero or a successor it still goes one step at a time, since an
+offset can be taken off on the way. This took 2% of the instructions off Init and Std.
+
+A full reduction also tries arithmetic. Lean does that here only if neither side has a
+variable, and with one it can go through n additions to find that `x * n + x` is no
+number. One con-leche declaration took 11.6 million steps for it. So with a variable the
+full reduction gets 2,000 steps, and if they are too few the steps go on without
+arithmetic (`tests/test_stuck.py`).
+
+Values known to be equal form sets (union-find). A value joins the set of what it
+reduces or unfolds to, and two values join if comparing them part by part finds them
+equal. This replaced a table of equal pairs and took 1.3% of the instructions and 3%
+of the cycles off Mathlib.
+
+Other equalities are odd and join nothing. Lean's algorithm is not transitive: it may
+find that x is y and that y is z, but not that x is z, if one of the steps needs eta,
+two proofs of one proposition or a type with one value. Lean 4.37 and 4.38 keep equal
+terms as pairs, so such an answer holds for its pair and no other. The same goes for
+an answer that rests on an odd one. Odd arguments of one constant settle a comparison
+only where Lean compares the arguments before it unfolds the constant, or where
+unfolding is sure to find the same. Without this the verdict depended on what a worker
+had compared before, and con-leche's `irrel_commit` was accepted, a true theorem that
+Lean 4.37 does not get through. It costs 1.4% of the instructions on Mathlib.
+
+For two proofs in one argument Lean compares their types. Since 4.38 no recursor looks
+into a proof any more, and that finds what skipping them finds. For older exports the
+types are compared, but after all other arguments, since they take long.
+
 Failed argument lists are still remembered by id and not by set: they say
 something about those arguments and nothing about the values.
 
@@ -358,21 +435,27 @@ definition and the recursor's rules, never from names. Rule K, families that
 may be propositions, and values that are not constructors take the usual path.
 This cut 13% of the cycles on Init and 2% on Mathlib.
 
-A shared application also remembers its last value with the variables it had
-then, so evaluating it again needs no environment.
-Each application's row holds its number of arguments, so its head is found on
-the one walk that evaluates them. Applications with 6 to 16 variables have a small table of their own, since
-wider entries for all cost more in cache misses than they saved. This took 6%
-of the instructions off Mathlib. The types of terms with up to 5 variables are
-looked up the same way.
+A projection of a definition that has all its arguments, and whose body builds the
+structure at once, evaluates only the field that is asked for. Native arithmetic
+still comes first, and nothing is remembered about the structure. This took 1%
+of the instructions off Mathlib.
+
+A shared application or function also remembers its last value with the variables it
+had then, so evaluating it again needs no environment. Applications with 6 to 16
+variables have a small table of their own, since wider entries for all cost more in
+cache misses than they saved. Each application's row holds its number of arguments,
+so its head is found on the one walk that evaluates them. This took 6% of the
+instructions off Mathlib. The types of terms with up to 5 variables are looked up the
+same way.
 
 Evaluating an application is the operation done most, 400 million times on
-Mathlib. It handles variables, plain applications and constant heads itself, and
-looks up its environment once for all variables it reads. This and the same
-care in `verify` and `whnf` took 8% of the instructions off Mathlib.
+Mathlib. It handles variables, plain applications and constant heads itself. This
+and the same care in `verify` and `whnf` took 8% of the instructions off Mathlib.
 
 **Checking.** A lambda is checked against a function type binder by binder, so
-its body is inferred once.
+its body is inferred once. That type is known to be one. If a domain is the very
+term that the type has there, and reads the same values and universe levels, it was
+checked with the type and is only evaluated. On Mathlib that is so for 61% of them.
 
 Checking a term and then evaluating it would evaluate every nested argument once
 per level above it. So an argument in which no reduction can start is evaluated
@@ -381,7 +464,8 @@ with values in place of variables, and its parts are values already. A value
 found checked is marked, so it is not checked again wherever it turns up. Terms
 with a reduction in them are still checked as terms, because evaluating them
 could drop a part that is wrong. This took 7% of the instructions and of the
-cycles off Mathlib.
+cycles off Mathlib. A binder's domain is checked in the same way, and its value is
+kept for the binder.
 
 Terms often share the start of an application, as in `f a b c` and `f a b d`.
 After checking an argument, the worker stores where the function's type stands,
@@ -390,17 +474,32 @@ same start, in the same environment, goes on from there. The term and
 environment fix every value involved, so this is the same kind of fact as a
 stored type. It skips about a quarter of the argument checks on Mathlib.
 
+Values share their first arguments too. The type wanted for an argument depends on
+the head and the arguments before it, and on nothing else. So the arguments that an
+application has in common with the last checked one of the same head, from the first
+on, are known to fit.
+
 The type wanted for an argument is first compared with the type found without
 building it (`stands`). A yes needs the same heads, arguments, universe levels
 and environments that building it would give. A no only means it is built.
 This settled 52% of the arguments on Mathlib. Sorts, a further 28%, were added
 after that count.
 
+**Calls.** A problem is one pointer to its text, so that results come back in
+registers. Tables with a slot for each term are arrays of a fixed size inside the
+machine, where a masked index needs no bounds check. What is mostly known, such as
+the value of a variable, a constant or a normal form, is answered where it is asked
+for, and only the rest costs a call. All this took about 4% of the instructions
+off Mathlib.
+
 **Limits.** Each declaration gets 100 million steps. The largest on Mathlib
-takes 37 million, nearly all of them charged for large numbers. Long environments and large numbers are charged by size, and
-so is storing a number: counting down from a huge one used to fill the memory.
-More than 128 universe parameters are left
-to the reference.
+takes 37 million, nearly all of them charged for large numbers. Steps and depth are
+counted down, so one subtraction and one look at the sign are enough. A worker may go
+400,000 levels deep in its 2 GiB of stack, which leaves 5,368 bytes for each. The
+deepest chain of calls between two counted levels takes about 1,300. Long
+environments and large numbers are charged by size, and so is storing a number:
+counting down from a huge one used to fill the memory. More than 128 universe
+parameters are left to the reference.
 
 ## 12. Testing the fast kernel
 
@@ -451,6 +550,34 @@ Eight mistakes are still not caught. Most leave out a comparison of types that
 other checks imply, such as whether two proofs prove the same proposition. We
 believe they are harmless because of that, but this is an argument, not a test.
 
+Real proofs are changed as well, 13,896 of them in one place each. Both kernels
+reject 8,311 and accept 5,570. Of the other 15 the reference declines 14, and none
+gets opposite verdicts. The same holds for a build that gives up guesses at random.
+Other builds look again at what a shortcut skipped: every closure that was given
+back for a copy, every domain that was not checked, and at the end of each session
+everything that was kept. They find nothing on the libraries.
+
+Astra, an OpenAI Codex agent, reviewed these parts with tests of its own. Several of them
+stay: `tests/test_nested.py` for guesses given up inside function types,
+`tests/test_copies.py` for copies whose variables changed places, and those of the
+machine's limits.
+
+`tests/test_sets.py` is Astra's too. It builds 424 small exports on two exports of
+Init, for Lean 4.37 and 4.38: x equal to y, y to z and then x to z, where one step
+needs eta, proof irrelevance or a type with one value, as one file, as its start only,
+and with a step that is wrong. Both kernels must say at 1, 2 and 8 workers what the
+two Leans say. The fast kernel failed 112 of the first 408 before it told odd equalities
+from others, all of them in the older format. Then 31 mistakes were planted in that part.
+Those that could let something wrong pass are noticed, but for two: when only the first
+of several pairs of proofs has its types compared, and when an odd answer about a long
+sum is taken for an ordinary one. There are no files for these yet.
+
+Thirty-five more were planted in the code that keeps a closure's values on the stack.
+The tests and exports noticed 26, and `kernel/frames_test.blood` was written for five
+others, all about variables from 63 on or universe contexts. The last four change no
+verdict: two take away a second look, one copies an environment for nothing, and one
+lets the stack grow.
+
 Against the build before those fixes, 75 of 1,000 layout trials fail. The
 corruption trials alone, over 140,000 of them, never found that fault, because
 they change numbers and not the form of a record.
@@ -474,8 +601,9 @@ Measured on Init and Mathlib, and taken out again:
 - Comparing by shape before evaluating the two sides.
 - Longer sessions. Keeping 100,000 values instead of 30,000 takes 3% fewer
   instructions on Mathlib but more time, because the tables no longer fit in
-  cache. For the same reason a table that one large declaration grew starts
-  small again in the next session.
+  cache. Two million values with tables to match take 3.4% less and 13% more cycles.
+  For the same reason a table that one large declaration grew starts small again in
+  the next session.
 - Sharing checked closed terms between workers. Checking them again takes
   about 1% of the steps on Mathlib, so this was measured and not built.
 - Term rows of 16, 20 or 24 bytes instead of 32. The 24-byte row saves 0.9 GB
@@ -487,13 +615,16 @@ Measured on Init and Mathlib, and taken out again:
   which is not worth another way to say yes.
 - Keeping each table's keys next to its values.
 - `--opt 3`, which changed nothing. Link-time optimization did not help at first
-  either. Later its thin form took 5% off, and the build uses it.
+  either. Later its thin form took 5% off, and the build uses it. The full form
+  takes 20% to 24% more instructions than the thin one. Training the build on other
+  files brings nothing.
 - Runs of tasks that start long and shrink. Expensive declarations stand
   together in Std, and one worker got them all. Fixed runs of 128 instead of 32
   save 3% of the cycles on Mathlib.
 - Keeping terms that are used only once. Larger tables of recent values did not
   help at first either, and saved 0.7% once evaluation had become cheaper.
-- Finding a structure's field without evaluating the structure's other fields.
+- Finding a structure's field without evaluating the structure's other fields, in
+  general. One form of it pays (section 11).
 - Looking up keys by the keys in the environment. It halves the work in the
   worst declaration and adds 6% to all of Mathlib.
 - Laying out an environment in the arena and not in a buffer first. It takes 1%
@@ -509,13 +640,30 @@ Measured on Init and Mathlib, and taken out again:
 - A recursion limit of 600,000 instead of 400,000. It helps one test of the Arena
   and slows four, and it leaves less of the stack to spare.
 - Letting one term stand for all that differ only in the numbers of their loose
-  variables, as [Diesis](https://github.com/michaelreaton/Diesis) and lojok do.
-  Checking Mathlib takes about a tenth less time then. But the matches are spread over
-  all 108 million open terms, and finding them takes 10 seconds on one core and
-  more memory. Looking only near a declaration, only in types and definitions, or
-  only when a worker needs it loses the gain.
-- Unfolding one side to the end when the other cannot unfold. It saves 1% in a
-  plain build and nothing in a tuned one.
+  variables, as [Diesis](https://github.com/michaelreaton/Diesis) and lojok do. The
+  evaluator then takes 8.7% fewer instructions on the first 100,000 declarations of
+  Mathlib. But the matches are spread over all 108 million open terms of the whole, and
+  Astra's fastest search for them, at 128 instructions a term, costs 5.7%. On a thread
+  of its own it would add two or three seconds. Looking only near a declaration, only in
+  types and definitions, or only when a worker needs it loses the gain. Looking among
+  the closures over one environment brings 5% (section 11). A search while the file is
+  read may still pay.
+- Leaving the type of a checked application as a term until it is asked for. 1.4% to
+  2.7% more instructions, since most are asked for at once.
+- Comparing the types of two proofs before the other arguments, for older exports. 2.6
+  times the instructions on Std. Not skipping proofs there at all takes 72 billion on
+  Lean's own export instead of 29.
+- Remembering values for all copies of a term at once. On the first 100,000
+  declarations of Mathlib 24% of the evaluations repeat one of the same session
+  exactly, and 40% if copies count as the same. But looking costs about as much as it
+  saves.
+- Turning terms that are evaluated often into a short program that reads its values
+  from an array. 2% more instructions if made at the third evaluation, and still
+  0.3% more at the twelfth.
+- Keeping function types as functions are kept, or functions without variables in the
+  table of constants. 0.3% and 0.5% more.
+- Reading the rows of a declaration before it is checked. The cycles stay the same.
+- Hashing and comparing environments with vector instructions.
 - Argument probes of 256, 1,024 or 32,768 steps instead of 4,096.
 - Comparing an application's type with the wanted one before building either. The
   type is usually needed again, so Mathlib took 0.4% more instructions.
@@ -530,8 +678,7 @@ Measured on Init and Mathlib, and taken out again:
 - Skipping arguments that a definition never reads, and settling applications of
   an inductive type by their arguments alone. No fewer cycles, and up to 1% more
   instructions.
-- Tables of fixed size inside the machine, whose bounds the compiler can see, and
-  looking up an environment once per application. At most 0.4%.
+- Looking up an environment once per application. At most 0.4%.
 
 Session length trades time for instructions. With eight workers on Mathlib:
 
@@ -547,7 +694,8 @@ although the Arena ranks by instructions.
 
 Bounds checks take 16% of the instructions and 5% of the cycles on Std. This was
 measured by taking them out of the compiler's output. They are spread over the
-whole kernel, and a proof checker should keep them.
+whole kernel, and a proof checker should keep them. By an estimate for x86-64 they
+are 8% of the instructions on Mathlib now, and overflow checks 2%.
 
 Reading Mathlib takes 1.6 of the 9.5 seconds. The parsers wait half of that for
 the one thread that builds the rows. Only 1% of the rows can be finished within
@@ -559,9 +707,11 @@ repeat an earlier one of the same worker. Declarations that take over 20 ms
 are 5% of the time, so the cost lies in ordinary small ones. Of the
 applications built, 63% give a value that already exists.
 
-Before scheduling by name, the workers finished within 30 ms of each
-other on Mathlib and serial setup took 1 ms. On short exports a single
-run of 128 tasks could leave every other worker idle.
+The workers finish within 1.4 ms of each other on Mathlib, and planning who checks
+what takes 30 ms. Eight workers take about as many instructions as one. On short
+exports a single run of 128 tasks could leave every other worker idle. With shorter
+runs two of them, with deep terms, take 19 ms where they took 67, and 27 ms where they
+took 54.
 
 Counted on Init before unfolding by cases, half of the unfoldings repeated work
 from an earlier session. Keeping more values avoids that but costs as much in

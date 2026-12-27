@@ -1,6 +1,6 @@
 # Local measurements
 
-December 25 and 26, 2026. Apple M1 Max, 64 GiB RAM, Darwin 25.2.0, arm64.
+December 25 to 27, 2026. Apple M1 Max, 64 GiB RAM, Darwin 25.2.0, arm64.
 The measurements below include process startup and file reads. They were
 taken on a working machine with a warm filesystem cache. There is no
 comparison here to the [Arena](https://arena.lean-lang.org/) host.
@@ -43,21 +43,25 @@ leanchecker --from-export build/Scale.ndjson
 
 ## Exports checked by BLean's own kernel
 
-December 26, 2026, commit `1155d10`, built with `make pgo`. Eight workers,
-three runs each, taking turns with Gruszka's release build on a machine that
-was busy with other work. The table gives the range in seconds, and
+December 27, 2026, commit `f2ae0ff`, built with thin link-time optimization and a
+profile of the first 1,738 declarations of Init, as `tools/arena-build.sh` does.
+Eight workers, three runs each, taking turns with Gruszka's release build on a
+machine that had other work too. The table gives the range in seconds, and
 instructions in billions as counted by `/usr/bin/time -l`.
 
 | Export | BLean, s | Gruszka, s | BLean, instr. | Gruszka, instr. | BLean, GB | Gruszka, GB |
 | --- | ---: | ---: | ---: | ---: | ---: | ---: |
-| Init 4.38.0-rc1 | 0.44–0.48 | 0.63–0.66 | 28 | 26 | 0.42 | 0.48 |
-| con-leche | 0.83–0.87 | 1.15–1.16 | 52 | 48 | 0.77 | 0.79 |
-| Cedar | 1.13–1.15 | 1.42–1.46 | 65 | 57 | 0.80 | 0.96 |
-| Std | 0.80–0.82 | 1.03–1.05 | 51 | 42 | 0.71 | 0.75 |
-| Mathlib 4.38.0-rc1 | 9.48–10.29 | 11.14–11.72 | 483 | 406 | 5.5 | 4.9 |
+| Init 4.38.0-rc1 | 0.39–0.41 | 0.69–0.78 | 16 | 26 | 0.62 | 0.47 |
+| con-leche | 0.74–0.76 | 1.28–1.37 | 33 | 48 | 0.94 | 0.81 |
+| Cedar | 0.87–0.90 | 1.57–1.62 | 37 | 57 | 1.00 | 0.95 |
+| Std | 0.64–0.70 | 1.13–1.20 | 28 | 42 | 0.93 | 0.74 |
+| Mathlib 4.38.0-rc1 | 7.22–7.58 | 11.19–11.74 | 292 | 405 | 5.6 | 4.8 |
 
-BLean finishes sooner here but executes more instructions, and the Arena ranks
-by instructions. Memory is the highest peak of the three runs.
+Memory is the highest peak of the three runs. A day earlier, at commit `1155d10`,
+BLean took 483 billion instructions and 9.5 to 10.3 s on Mathlib. Later on
+December 27 commit `618269d` needed 15, 32, 37, 27 and 281 billion instructions for
+the five files, in the order of the table, and 5.6 GB for Mathlib. The machine was
+too busy then to time it.
 
 ## Full export replay
 
