@@ -13,7 +13,7 @@ priv const DEEP: u32 = 4294967293
 
 // Keys guard against doing the same work again and again. A declaration
 // that has taken fewer steps than this is done sooner without them.
-priv const SMALL: u64 = 50000
+priv const SMALL: i64 = 50000
 
 priv fn key_node(mut k: Machine, n: Node) -> u32 fails { Problem } {
     let mask = k.key_slots.len() - 1
@@ -78,7 +78,7 @@ pub fn Machine.key(mut k: Machine, s: Store, v: u32) -> u32 fails { Problem } {
         .Str(n) => key_node(mut k, .Str(n))?,
         .Bytes(n) => key_node(mut k, .Bytes(n))?,
     }
-    k.depth -= 1
+    higher_up(mut k)
     k.recs[v.to_u64()].memo.key = r
     k.recs[v.to_u64()].age = k.session
     r
@@ -147,7 +147,7 @@ priv fn key_term(mut k: Machine, s: Store, t: u32, f: Frame, d: u32, v: u32) -> 
         .Proj(n, i, e) => { let x = key_part(mut k, s, e, f, d, v)?; key_node(mut k, .Proj(n, i, x))? },
         _ => { fail bad("variable in a stored term") },
     }
-    k.depth -= 1
+    higher_up(mut k)
     if own { k.fixed_keys.put(at, r) } else if at != 0 { k.term_keys.put(at, r) }
     r
 }
@@ -231,7 +231,7 @@ priv fn matching(mut k: Machine, s: Store, a: u32, b: u32, d: u32) -> bool fails
             },
         }
     }
-    k.steps > SMALL && k.key(s, a)? == k.key(s, b)?
+    steps(k) > SMALL && k.key(s, a)? == k.key(s, b)?
 }
 
 // One term in two environments. Both hold exactly the variables it uses.

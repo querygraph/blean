@@ -73,7 +73,7 @@ pub fn Machine.type_of(mut k: Machine, s: Store, v: u32) -> u32 fails { Problem 
         },
         .Local(_) | .Const(_, _) => { fail bad("unreachable type") },
     }
-    k.depth -= 1
+    higher_up(mut k)
     k.recs[v.to_u64()].memo.ty = r
     r
 }
@@ -142,7 +142,7 @@ pub fn Machine.infer(mut k: Machine, s: Store, t: u32, f: Frame, check: bool) ->
         _ => { fail bad("unreachable term") },
     }
     k.stack.truncate(base)
-    k.depth -= 1
+    higher_up(mut k)
     if small {
         let x = recent(k, s, t, f, r)
         if check { k.proven[place] = x } else { k.typed[place] = x }
@@ -262,7 +262,7 @@ priv fn check_function(mut k: Machine, s: Store, t: u32, f: Frame, w: u32) -> bo
         let _ = k.sort_of(s, ty)?
         let have = k.eval(s, a, g)?
         let need = k.eval(s, c, frame(k, s, p, penv, base, n))?
-        if have != need && !k.equal(s, have, need)? { k.stack.truncate(base); k.depth -= 1; return false }
+        if have != need && !k.equal(s, have, need)? { k.stack.truncate(base); higher_up(mut k); return false }
         let x = local_for(mut k, s, have, floor)?
         k.stack.push(x)
         floor = k.rank(x)
@@ -273,7 +273,7 @@ priv fn check_function(mut k: Machine, s: Store, t: u32, f: Frame, w: u32) -> bo
     let rest = k.eval(s, r, frame(k, s, p, penv, base, n))?
     let ok = k.check(s, e, frame(k, s, t, env, base, n), rest)?
     k.stack.truncate(base)
-    k.depth -= 1
+    higher_up(mut k)
     if ok && keep { let whole = k.bind(s, .PiOf(t, env))?; k.checked.put(key, whole) }
     ok
 }
@@ -402,7 +402,7 @@ priv fn verify_new(mut k: Machine, s: Store, v: u32) -> u32 fails { Problem } {
         },
         _ => { fail bad("value that is no term") },
     }
-    k.depth -= 1
+    higher_up(mut k)
     checked_as(mut k, v, r)
 }
 

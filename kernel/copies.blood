@@ -115,7 +115,7 @@ priv fn is_copy(mut k: Machine, s: Store, t: u32, x: u32) -> bool {
     k.copies.left = PARTS
     let yes = k.copies.compare(s, t, x)
     // Comparing is work too.
-    k.steps += ((PARTS - k.copies.left) / 8).to_u64()
+    spend(mut k, ((PARTS - k.copies.left) / 8).to_u64())
     if !yes { k.copies.apart[at] = (t, x) }
     yes
 }

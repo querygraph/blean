@@ -235,7 +235,7 @@ pub fn Machine.core(mut k: Machine, s: Store, v: u32, cheap: bool) -> u32 fails 
         if seen.core != 0 { cur = seen.core; break }
         if cheap && seen.cheap != 0 { cur = seen.cheap; break }
     }
-    k.depth -= 1
+    higher_up(mut k)
     if first != cur { k.merge(first, cur) }
     // Any other value is its own normal form, and in a function type `cheap`
     // is a number of binders.
@@ -307,7 +307,7 @@ priv fn whnf_new(mut k: Machine, s: Store, v: u32) -> u32 fails { Problem } {
         cur = k.force(s, next)?
         tick(mut k)?
     }
-    k.depth -= 1
+    higher_up(mut k)
     k.recs[first.to_u64()].memo.full = cur
     if first != cur { k.merge(first, cur) }
     k.recs[cur.to_u64()].memo.full = cur
@@ -383,7 +383,7 @@ priv fn native_value(mut k: Machine, s: Store, v: u32) -> u32 fails { Problem } 
         }
     }
     let (p, q) = (k.big(s, a), k.big(s, b))
-    k.steps += effort(op, p, q)
+    spend(mut k, effort(op, p, q))
     tick(mut k)?
     let r = compute(op, p, q)?
     if r.bit_len() > MAX_BITS { fail limit("literal size") }

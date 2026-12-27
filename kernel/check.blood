@@ -225,7 +225,7 @@ priv fn work(move j: Job) -> Outcome {
                     let name = w.store.label(task_name(w.store, t))
                     if !w.mode.reference {
                         m.ready = false
-                        let _ = w.wasted.fetch_add(m.steps + 1000000, .Relaxed)
+                        let _ = w.wasted.fetch_add(steps(m).to_u64() + 1000000, .Relaxed)
                         out.left.push(at)
                         if w.mode.notes { out.notes = "${out.notes}$name: $message\n" }
                         continue
