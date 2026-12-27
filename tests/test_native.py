@@ -195,6 +195,19 @@ class NativeTests(unittest.TestCase):
             with self.subTest(right=right):
                 self.check(e.data(), 0 if right else 1, "checked" if right else "block's parameters")
 
+    def test_short_batches_cover_tail_and_report_first_error(self):
+        # At eight workers there are four tasks per batch and a short tail.
+        rows = [META, *ROWS]
+        for i in range(1, 132):
+            if i > 1:
+                rows.append(json.dumps({"in": i, "str": {"pre": 0, "str": f"d{i}"}}, separators=(",", ":")))
+            rows.append(definition(i, 0, 1))
+        self.check(text(rows), 0, "checked 131 declarations")
+        rows[-1] = definition(131, 0, 0)
+        self.check(text(rows), 1, "d131: value has the wrong type")
+        rows[-7] = definition(128, 0, 0)
+        self.check(text(rows), 1, "d128: value has the wrong type")
+
     def test_order_of_declarations(self):
         # Lean's own replay would first add what a declaration needs.
         early = ['{"in":2,"str":{"pre":0,"str":"B"}}', '{"const":{"name":1,"us":[]},"ie":2}', definition(2, 0, 2)]
