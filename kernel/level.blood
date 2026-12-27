@@ -128,6 +128,12 @@ pub fn Levels.imax(mut l: Levels, a: u32, b: u32) -> u32 fails { Problem } {
     if b < SYMBOLIC { return l.max(a, b)? }
     let hit = l.known.get(pair(a, b))
     if hit != NONE { return hit }
+    // The left side always counts if the right one is never 0.
+    if l.positive(b) {
+        let id = l.max(a, b)?
+        l.known.put(pair(a, b), id)
+        return id
+    }
     let left = l.atoms(a)
     let right = l.atoms(b)
     if left.len() * right.len() > 65536 { fail limit("universe product") }
