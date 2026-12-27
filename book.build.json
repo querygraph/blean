@@ -7,7 +7,7 @@
   "css": "guide/book/reader.css",
   "headboardImage": "cover/blean-headboard-transylvania-castle.png",
   "stem": "blean",
-  "version": {"source": "literal", "value": "0.1.0"},
+  "version": {"source": "literal", "value": "0.1.1"},
   "edition": "full",
   "dist": "guide/book/dist",
   "buildDir": "guide/book/build",
@@ -30,6 +30,9 @@
     "imprint": true,
     "titlePage": false
   },
-  "html": {"splitLevel": 1},
-  "hooks": {"prepare": "python3 guide/verify.py"}
+  "html": {"splitLevel": 1, "luaFilter": "guide/book/html.lua"},
+  "hooks": {
+    "prepare": "python3 guide/verify.py",
+    "postBuild": "python3 guide/book/check_readers.py \"${distDir}\""
+  }
 }
