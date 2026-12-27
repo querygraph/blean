@@ -13,6 +13,10 @@ pub struct Work {
     wasted: std.sync.Atomic<u64>,
     // With only the reference, the tasks to check. Otherwise all of them.
     chosen: Vec<u64> = [],
+    // Empty for the ordinary schedule and for the reference pass.
+    order: Vec<u32> = [],
+    ends: Vec<u64> = [],
+    cursors: Vec<std.sync.Atomic<u64>> = [],
     // Opens once the first task is done. What the fast kernel left behind is
     // mostly decided by its first task, so no one starts a later one before.
     first: std.sync.Latch,
@@ -201,19 +205,30 @@ priv fn work(move j: Job) -> Outcome {
         // Neighbours share definitions, so a worker takes a run of tasks.
         // The reference kernel shares nothing and takes them one by one.
         let run: u64 = if w.mode.reference { 1 } else { RUN }
+        let parts = w.ends.len()
+        let part = parts
+        let helping = false
         let i: u64 = 0
         let stop: u64 = 0
         loop {
             i += 1
             if i >= stop {
-                i = w.next.fetch_add(run, .Relaxed)
-                if i >= total { break }
-                stop = std.num.min(i + run, total)
+                if parts == 0 {
+                    i = w.next.fetch_add(run, .Relaxed)
+                    if i >= total { break }
+                    stop = std.num.min(i + run, total)
+                } else {
+                    let (start, end) = take_run(w, mut part, mut helping)
+                    i = start
+                    stop = end
+                    if i == stop { break }
+                }
             }
             if w.mode.reference && i > 0 { w.first.wait() }
-            defer { if i == 0 { w.first.count_down() } }
-            let at = if w.mode.reference { w.chosen[i] } else { i }
-            if at > w.failed.load(.Relaxed) { break }
+            defer { if w.mode.reference && i == 0 { w.first.count_down() } }
+            let at = if w.mode.reference { w.chosen[i] } else if parts == 0 { i } else { w.order[i].to_u64() }
+            // Only the reference pass stops early. Its tasks are sorted by file position.
+            if w.mode.reference && at > w.failed.load(.Relaxed) { break }
             out.tasks += 1
             if !w.mode.reference && w.wasted.load(.Relaxed) > PATIENCE { out.left.push(at); continue }
             let t = w.store.tasks[at]
@@ -284,14 +299,23 @@ priv fn run(move store: Store, workers: u64, mode: Mode, move chosen: Vec<u64>, 
     let t = std.perf.now_ns()
     let ready = admitted(move store)?
     notes.push("built-in types and operations: ${since(t)} ms\n")
+    let wanted = std.num.clamp(workers, 1, std.num.max(tasks, 1))
+    let parts = segments(ready, wanted, mode.reference)
+    let (order, ends) = if parts > 0 { by_names(ready, parts) } else { (Vec<u32>.new(), Vec<u64>.new()) }
+    let cursors: Vec<std.sync.Atomic<u64>> = []
+    let start: u64 = 0
+    for end in ends {
+        cursors.push(std.sync.Atomic.new(start))
+        start = end
+    }
     let shared = Shared.new(Work {
+        order: move order, ends: move ends, cursors: move cursors,
         store: move ready, next: std.sync.Atomic.new(0u64),
         failed: std.sync.Atomic.new(18446744073709551615u64),
         wasted: std.sync.Atomic.new(0u64), first: std.sync.Latch.new(1), mode, chosen: move chosen,
     })
     let threads: Vec<std.sys.Thread<Outcome>> = Vec.new_linear()
     let started: u64 = 0
-    let wanted = std.num.clamp(workers, 1, std.num.max(tasks, 1))
     for _ in 0..wanted {
         let r = std.sys.Thread.spawn(Job { work: shared.share() },
             std.sys.Thread.Options { stack_bytes: .Some(STACK) }, work)
@@ -362,4 +386,82 @@ pub fn check_export(file: str, workers: u64, mode: Mode, mut notes: str) -> u64
     notes.push("reference kernel: ${last.tasks} tasks, ${since(t)} ms\n")
     if last.at != 18446744073709551615 { fail problem(last.message, last.declined) }
     total
+}
+
+// For a large file a worker takes a segment of the name tree. Within
+// it the file order stays, so the session can keep what it has learnt.
+// Crossing to an earlier declaration resets the machine in check_decl.
+priv fn segments(s: Store, workers: u64, reference: bool) -> u64 {
+    let n = s.tasks.len()
+    if reference || workers < 2 || n < 8192 || n > 4294967295 { return 0 }
+    // Keep the serial pass and its scratch space proportional to the tasks.
+    if s.names.len() > 16 * n { return 0 }
+    std.num.clamp(n / 4096, 8, 64)
+}
+
+priv const SHARE: u64 = 4
+
+// Take a fresh segment whenever possible. Once they all have owners,
+// help finish each one in turn. Each cursor only moves forward. A worker
+// never has to wait for the owner, even if fewer threads than requested
+// could be started.
+priv fn take_run(w: Work, mut part: u64, mut helping: bool) -> (u64, u64) {
+    let parts = w.ends.len()
+    let cursors = w.cursors.view_of()
+    loop {
+        if part == parts {
+            if helping { return (0, 0) }
+            part = w.next.fetch_add(1, .Relaxed)
+            if part >= parts { helping = true; part = 0 }
+        }
+        let i = cursors[part].fetch_add(SHARE, .Relaxed)
+        let end = w.ends[part]
+        if i < end { return (i, std.num.min(i + SHARE, end)) }
+        if helping { part += 1 } else { part = parts }
+    }
+}
+
+// Parents precede their children. Count tasks below each name backwards,
+// then reuse each count as the start of its subtree. Each child consumes
+// its whole interval, leaving its parent just after the last child.
+priv fn by_names(s: Store, parts: u64) -> (Vec<u32>, Vec<u64>) {
+    let total = s.tasks.len()
+    let pos: Vec<u32> = Vec.filled(s.names.len(), 0)
+    for t in s.tasks { pos[task_name(s, t).to_u64()] += 1 }
+    let i = pos.len()
+    while i > 1 {
+        i -= 1
+        let size = pos[i]
+        if size != 0 { pos[s.names[i].parent.to_u64()] += size }
+    }
+    pos[0] = 0
+    for j in 1..pos.len() {
+        let size = pos[j]
+        if size == 0 { continue }
+        let parent = s.names[j].parent.to_u64()
+        pos[j] = pos[parent]
+        pos[parent] += size
+    }
+    // Stable counting sort by segment. Every task retains its file index.
+    let each = (total + parts - 1) / parts
+    let which: Vec<u32> = Vec.filled(total, 0)
+    let ends: Vec<u64> = Vec.filled(parts, 0)
+    for j in 0..total {
+        let p = pos[task_name(s, s.tasks[j]).to_u64()].to_u64() / each
+        which[j] = p.to_u32()
+        ends[p] += 1
+    }
+    let next: u64 = 0
+    for p in 0..parts {
+        let size = ends[p]
+        ends[p] = next
+        next += size
+    }
+    let order: Vec<u32> = Vec.filled(total, 0)
+    for j in 0..total {
+        let p = which[j].to_u64()
+        order[ends[p]] = j.to_u32()
+        ends[p] += 1
+    }
+    (move order, move ends)
 }
