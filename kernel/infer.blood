@@ -123,7 +123,7 @@ priv fn constant(mut k: Checker, s: Store, name: u32, us: u32, check: bool) -> u
         return k.extra[name.to_u64() - s.names.len()]
     }
     let d = k.find(s, name)
-    if d == NONE { fail Problem { message: "unknown constant ${s.label(name)}" } }
+    if d == NONE { fail problem("unknown constant ${s.label(name)}", false) }
     let decl = s.decls[d.to_u64()]
     let n = k.list_len(s, us)
     if n != s.lists[decl.params.to_u64()].len() { fail bad("wrong number of universe levels") }

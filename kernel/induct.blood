@@ -317,7 +317,7 @@ priv fn telescope(mut k: Checker, s: Store, t: u32, mut vars: Vec<u32>) -> u32 f
 }
 
 priv fn mismatch(s: Store, what: str, name: u32) -> Problem {
-    Problem { message: "$what ${s.label(name)}" }
+    problem("$what ${s.label(name)}", false)
 }
 
 // Restore the nested occurrences that added families stand for. They
@@ -635,7 +635,7 @@ priv fn suffixed(s: Store, parent: u32, text: str, i: u64) -> u32 { s.child(pare
 priv fn recursors(mut k: Checker, mut g: Group, s: Store, block: Block, count: u32, nested: u32)
     fails { Problem } {
     // Lean adds what an export leaves out. No exporter does that.
-    if block.recs.is_empty() { fail Problem { message: "unsupported inductive block without recursors", declined: true } }
+    if block.recs.is_empty() { fail problem("unsupported inductive block without recursors", true) }
     let m = g.families.len()
     let main = s.decls[g.first.to_u64()]
     let np = g.params.len().to_u32()

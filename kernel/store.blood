@@ -3,17 +3,25 @@ namespace blean.kernel
 // What the reader builds and every worker shares. Nothing here changes
 // once checking starts. Nodes refer to earlier nodes, names are interned
 // component by component, and declarations keep file order.
-pub struct Problem {
+pub struct Problem { why: Box<Reason> }
+
+pub struct Reason {
     message: str,
     declined: bool = false,
 }
 
+// A problem is one pointer wide, so that calls that may fail give back what
+// they find in registers.
+pub fn problem(message: str, declined: bool) -> Problem {
+    Problem { why: Box.new(Reason { message: message.clone(), declined }) }
+}
+
 priv fn limit(what: str) -> Problem {
-    Problem { message: "$what limit reached", declined: true }
+    problem("$what limit reached", true)
 }
 
 priv fn bad(what: str) -> Problem {
-    Problem { message: what.clone() }
+    problem(what.clone(), false)
 }
 
 @derive(Copy, Eq)
@@ -539,7 +547,7 @@ pub fn Store.byte_row(mut s: Store, move t: Vec<u8>) -> u32 {
 
 pub fn Store.declare(mut s: Store, d: Decl) -> u32 fails { Problem } {
     if s.decl_of[d.name.to_u64()] != 0 {
-        fail Problem { message: "duplicate declaration ${s.label(d.name)}" }
+        fail problem("duplicate declaration ${s.label(d.name)}", false)
     }
     let id = s.decls.len().to_u32()
     s.decls.push(d)

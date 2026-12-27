@@ -168,7 +168,7 @@ priv fn object(b: [u8], mut p: u64, keys: [str]) -> Vec<u64> fails { Problem } {
             expect(b, mut p, 58)?
             space(b, mut p)
             let at = for i in 0..keys.len() { if same(b, start, end, keys[i]) { break i } }
-                     else { fail Problem { message: "unknown field in export", declined: true } }
+                     else { fail problem("unknown field in export", true) }
             if out[at] != 0 { fail malformed() }
             out[at] = p
             found += 1
@@ -330,7 +330,7 @@ priv fn header(mut l: Loader, b: [u8], at: u64) fails { Problem } {
         space(b, mut p)
         if same(b, start, end, "format") {
             let q = p
-            if !version.is_empty() { fail Problem { message: "repeated export format", declined: true } }
+            if !version.is_empty() { fail problem("repeated export format", true) }
             let f = object(b, mut q, ["version"])?
             version = text_at(b, f[0])?
         }
@@ -340,7 +340,7 @@ priv fn header(mut l: Loader, b: [u8], at: u64) fails { Problem } {
     }
     if version == "3.2.0" { l.store.legacy = false }
     else if version == "3.1.0" { l.store.legacy = true }
-    else { fail Problem { message: "unsupported export format $version", declined: true } }
+    else { fail problem("unsupported export format $version", true) }
 }
 
 priv fn expression(mut l: Loader, b: [u8], x: u64, y: u64, at: u64) -> u32 fails { Problem } {
@@ -390,7 +390,7 @@ priv fn expression(mut l: Loader, b: [u8], x: u64, y: u64, at: u64) -> u32 fails
         let row: Vec<u8> = []
         for i in 0..d.len() / 2 { row.push(hex(d[2 * i])? * 16 + hex(d[2 * i + 1])?) }
         .Bytes(l.store.byte_row(move row))
-    } else { fail Problem { message: "unknown expression in export", declined: true } }
+    } else { fail problem("unknown expression in export", true) }
     l.store.node(n)?
 }
 
@@ -465,7 +465,7 @@ priv fn declaration(mut l: Loader, b: [u8], x: u64, y: u64, at: u64) fails { Pro
             name: l.names.get(number_at(b, f[0])?)?, kind, params: params(mut l, b, f[1])?, ty: closed(mut l, b, f[2])?,
         }
     } else if same(b, x, y, "inductive") { block(mut l, b, at)?; return }
-    else { fail Problem { message: "unknown record in export", declined: true } }
+    else { fail problem("unknown record in export", true) }
     let id = l.store.declare(d)?
     l.store.tasks.push(.Declare(id))
 }

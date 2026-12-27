@@ -169,9 +169,13 @@ pub fn main() -> u8 {
             let request = parse_args(args)?
             execute(request)?
         } catch {
-            Problem { message, declined } | blean.kernel.Problem { message, declined } => {
+            Problem { message, declined } => {
                 std.sys.Stdio.eprintln("blean: $message")
                 if declined { 2 } else { 1 }
+            },
+            blean.kernel.Problem { why } => {
+                std.sys.Stdio.eprintln("blean: ${why.view().message}")
+                if why.view().declined { 2 } else { 1 }
             },
             std.Malformed {} => { std.sys.Stdio.eprintln("blean: invalid UTF-8"); 2 },
             Usage {} => { std.sys.Stdio.eprintln(USAGE); 2 },
