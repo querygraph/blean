@@ -20,7 +20,7 @@ test "a session leaves closed values and wipes the others" {
     assert k.rank(whole) == 0 && k.rank(open) == k.rank(x) && k.rank(x) == 1
     k.merge(whole, sort)
     renew(mut k, s)
-    assert k.recs.len() == OPEN.to_u64() && k.cells.len() == OPEN_CELLS.to_u64()
+    assert k.recs.len() == OPEN.to_u64() && k.top == OPEN_CELLS.to_u64()
     assert k.intern(.Sort(3))? == sort && k.join_one(f, sort)? == whole && k.root(whole) == sort
     k.tmp = [0, sort]
     assert intern_env(mut k)? == env
