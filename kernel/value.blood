@@ -135,8 +135,11 @@ pub struct Machine {
     slots: Vec<u32> = Vec.filled(65536, 0),
     // Values in `slots`.
     hashed: u64 = 0,
-    // The environments, one after another. See `HEADER`.
+    // The environments, one after another. See `HEADER`. They end at `top`, and
+    // there is room for a short one after that, so that it can be written as a
+    // whole.
     cells: Vec<u32> = [],
+    top: u64 = 0,
     env_slots: Vec<u32> = Vec.filled(65536, 0),
     // Environments in `env_slots`.
     hashed_envs: u64 = 0,
@@ -287,7 +290,9 @@ pub fn Machine.reset(mut k: Machine, s: Store) {
     if k.recs.is_empty() {
         // Value 0 stands for none, and environment 0 is empty.
         k.recs = [Rec {}]
-        k.cells = [1, 0, 0, 0]
+        k.cells = Vec.filled(65536, 0)
+        k.cells[0] = 1
+        k.top = k.open_cells
     } else if k.open == 1 {
         // The first session is over. From here on there is a closed part.
         // With room for as much again, the first open value does not copy it.
@@ -296,7 +301,6 @@ pub fn Machine.reset(mut k: Machine, s: Store) {
         k.recs = Vec.with_capacity(2 * k.open)
         for _ in 0..k.open { k.recs.push(Rec {}) }
         k.cells = Vec.filled(2 * k.open_cells, 0)
-        k.cells.truncate(k.open_cells)
         k.cells[0] = 1
         k.closed_slots = Vec.filled(2 * k.open, 0)
         k.closed_env_slots = Vec.filled(2 * k.open, 0)
@@ -371,7 +375,7 @@ priv fn forget_open(mut k: Machine) {
     k.hashed = 0
     if k.slots.len() > KEPT { k.slots = Vec.filled(65536, 0) } else { wipe(mut k.slots) }
     k.hashed_envs = 0
-    k.cells.truncate(k.open_cells)
+    k.top = k.open_cells
     if k.env_slots.len() > KEPT { k.env_slots = Vec.filled(65536, 0) } else { wipe(mut k.env_slots) }
     for i in 0..RECENT { k.evaluated[i] = Recent {} }
     for i in 0..BROAD { k.broad[i] = (NONE, 0, 0) }
@@ -582,15 +586,16 @@ priv fn intern_env(mut k: Machine) -> u32 fails { Problem } {
     let (i, known) = seek_env(k, k.env_slots, h, n)
     if known != 0 { return known }
     spend(mut k, n / 8)
-    let id = k.cells.len().to_u32()
+    let id = k.top
     let rank: u32 = 0
     for j in 1..n { rank = std.num.max(rank, k.rank(k.tmp[j])) }
-    k.cells.push(n.to_u32())
-    k.cells.push(rank)
-    k.cells.push(0)
-    for j in 0..n { k.cells.push(k.tmp[j]) }
-    open_env(mut k, i, id | tag_of(h))?
-    id
+    let end = id + HEADER.to_u64() + n
+    if end + BLOCK > k.cells.len() { more_cells(mut k, end) }
+    k.cells[id] = n.to_u32()
+    k.cells[id + 1] = rank
+    k.cells[id + 2] = 0
+    for j in 0..n { k.cells[id + HEADER.to_u64() + j] = k.tmp[j] }
+    open_env(mut k, i, id, end, h)?
 }
 
 // Where the environment in `tmp` is in `slots` and its id, or where it
@@ -639,15 +644,18 @@ priv fn short_env(mut k: Machine, xs: [u32; 16], n: u64) -> u32 fails { Problem 
     let (i, known) = seek_short(k, k.env_slots, h, xs, n)
     if known != 0 { return known }
     spend(mut k, n / 8)
-    let id = k.cells.len().to_u32()
+    let id = k.top
     let rank: u32 = 0
     for j in 1..n { rank = std.num.max(rank, k.rank(xs[j])) }
-    k.cells.push(n.to_u32())
-    k.cells.push(rank)
-    k.cells.push(0)
-    for j in 0..n { k.cells.push(xs[j]) }
-    open_env(mut k, i, id | tag_of(h))?
-    id
+    // All sixteen, which costs less than counting them.
+    let row = k.cells.slice_mut(id, id + BLOCK)
+    row[0] = n.to_u32()
+    row[1] = rank
+    row[2] = 0
+    for j in 0u64..16 { row[3 + j] = xs[j] }
+    let end = id + HEADER.to_u64() + n
+    if end + BLOCK > k.cells.len() { more_cells(mut k, end) }
+    open_env(mut k, i, id, end, h)?
 }
 
 @inline(always)
@@ -692,28 +700,40 @@ priv fn closed_env(mut k: Machine, n: u64) -> u32 {
     id
 }
 
-// The open environment just added goes to slot `i`.
+// The open environment that was written from the top on up to `end` goes to
+// slot `i`.
 @inline
-priv fn open_env(mut k: Machine, i: u64, slot: u32) fails { Problem } {
-    if k.cells.len() >= ID.to_u64() {
-        // Only the new row crossed the limit. A caller may catch the failure.
-        k.cells.truncate((slot & ID).to_u64())
-        fail limit("environment arena")
-    }
-    k.env_slots[i] = slot
+priv fn open_env(mut k: Machine, i: u64, at: u64, end: u64, h: u64) -> u32 fails { Problem } {
+    // A caller may catch the failure. Then nothing was added.
+    if end >= ID.to_u64() { fail limit("environment arena") }
+    let id = at.to_u32()
+    k.top = end
+    k.env_slots[i] = id | tag_of(h)
     k.hashed_envs += 1
     if k.hashed_envs * 2 > k.env_slots.len() {
-        k.env_slots = slots_for(k.cells, k.open_cells, HEADER.to_u64(), 2 * k.env_slots.len())
+        k.env_slots = slots_for(k.cells, k.top, k.open_cells, HEADER.to_u64(), 2 * k.env_slots.len())
     }
+    id
 }
 
-// A table of `size` slots for the lists in `cells` from `first` on. Each comes
-// after a header, of which the first cell is its length.
+// A header and sixteen cells, and some to spare.
+priv const BLOCK: u64 = 32
+
+// Make `cells` longer than `end` by a good deal.
 @cold
-priv fn slots_for(cells: Vec<u32>, first: u64, header: u64, size: u64) -> Vec<u32> {
+priv fn more_cells(mut k: Machine, end: u64) {
+    let more = end / 2 + 65536
+    k.cells.reserve(end + more - k.cells.len())
+    while k.cells.len() < end + more { k.cells.push(0) }
+}
+
+// A table of `size` slots for the lists in `cells` from `first` up to `top`. Each
+// comes after a header, of which the first cell is its length.
+@cold
+priv fn slots_for(cells: Vec<u32>, top: u64, first: u64, header: u64, size: u64) -> Vec<u32> {
     let slots: Vec<u32> = Vec.filled(size, 0)
     let id = first
-    while id < cells.len() {
+    while id < top {
         let start = id + header
         let end = start + cells[id].to_u64()
         let h = hash_cells(cells.view_of()[start..end])
@@ -844,7 +864,7 @@ priv fn wide_list(mut k: Machine, at: u64) -> u32 fails { Problem } {
             k.wide_lists += 1
             k.kept_wide += n + 4
             if k.wide_lists * 2 > k.wide_slots.len() {
-                k.wide_slots = slots_for(k.wide_cells, 1, 1, 2 * k.wide_slots.len())
+                k.wide_slots = slots_for(k.wide_cells, k.wide_cells.len(), 1, 1, 2 * k.wide_slots.len())
             }
             return at.to_u32()
         }
@@ -1269,7 +1289,9 @@ priv fn eval_spine(mut k: Machine, s: Store, t: u32, f: Frame, kept: u32) -> u32
     } else {
         let h = k.eval(s, head, f)?
         let base = k.stack.len()
-        for i in 0..n { k.stack.push(xs[i + 1]) }
+        k.stack.reserve(16)
+        k.stack.items.copy_from_slice(base, xs[0..16], 1, 15)
+        k.stack.truncate(base + n)
         r = k.apply(s, h, base, n)?
         k.stack.truncate(base)
     }
@@ -1358,17 +1380,17 @@ priv fn forced(mut k: Machine, s: Store, v: u32) -> u32 fails { Problem } {
 // A value that is no function, applied to `n` values on the stack.
 pub fn Machine.join(mut k: Machine, v: u32, base: u64, n: u64) -> u32 fails { Problem } {
     if n == 0 { return v }
-    if !(k.at(v) is .App(_, _)) { return join_fresh(mut k, v, base, n)? }
-    k.tmp.clear()
-    let h = v
-    if k.at(v) is .App(f, e) {
-        h = f
-        k.tmp.push(h)
-        let at = start_of(e)
-        for i in at + 1..at + size_of(k, e) { k.tmp.push(k.cells[i]) }
-    } else {
-        k.tmp.push(h)
+    let .App(h, e) = k.at(v) else { return join_fresh(mut k, v, base, n)? }
+    let (at, m) = (start_of(e), size_of(k, e))
+    if m + n <= CELLS {
+        let xs: [u32; 16] = [0; 16]
+        for j in 0..m { xs[j] = k.cells[at + j] }
+        for j in 0..n { xs[m + j] = k.stack[base + j] }
+        let args = short_env(mut k, xs, m + n)?
+        return applied(mut k, h, args)?
     }
+    k.tmp.clear()
+    for i in at..at + m { k.tmp.push(k.cells[i]) }
     for i in base..base + n { k.tmp.push(k.stack[i]) }
     let args = intern_env(mut k)?
     applied(mut k, h, args)?
@@ -1424,12 +1446,23 @@ pub fn Machine.head(k: Machine, v: u32) -> u32 { if k.at(v) is .App(f, _) { f } 
 @inline
 pub fn Machine.arity(k: Machine, v: u32) -> u64 { k.recs[v.to_u64()].given.to_u64() }
 
+// Push the first `n` of sixteen cells that start at `from`, all sixteen at once,
+// and then cut the stack to size. That costs less than to push them one by one.
+@inline(always)
+priv fn push_block(mut stack: Vec<u32>, cells: [u32], from: u64, n: u64) {
+    let base = stack.len()
+    stack.reserve(16)
+    stack.items.copy_from_slice(base, cells, from, 16)
+    stack.truncate(base + n)
+}
+
 // Push the arguments of an application, first argument lowest.
 pub fn Machine.unpack(mut k: Machine, v: u32) -> (u32, u64) {
     let .App(f, e) = k.at(v) else { return (v, 0) }
     let at = start_of(e) + 1
     let n = k.arity(v)
-    for i in 0..n { k.stack.push(k.cells[at + i]) }
+    // There are always more cells than that. See `BLOCK`.
+    if n <= 16 { push_block(mut k.stack, k.cells.view_of(), at, n) } else { for i in 0..n { k.stack.push(k.cells[at + i]) } }
     (f, n)
 }
 

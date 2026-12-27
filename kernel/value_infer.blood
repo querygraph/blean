@@ -507,10 +507,22 @@ priv fn infer_application(mut k: Machine, s: Store, t: u32, f: Frame, check: boo
     let base = k.stack.len()
     let terms = k.terms.len()
     let n = s.arguments(t)
-    for _ in 0..n { k.stack.push(0); k.terms.push(0) }
     let h = t
     let at = n
-    while s.rows[h.to_u64()].node is .App(g, _) { at -= 1; k.terms[terms + at] = h; h = g }
+    if n <= 16 {
+        let xs: [u32; 16] = [0; 16]
+        push_block(mut k.stack, xs[0..16], 0, n)
+        while at != 0 {
+            at -= 1
+            xs[at] = h
+            let .App(g, _) = s.rows[h.to_u64()].node else { fail bad("wrong number of arguments") }
+            h = g
+        }
+        push_block(mut k.terms, xs[0..16], 0, n)
+    } else {
+        for _ in 0..n { k.stack.push(0); k.terms.push(0) }
+        while s.rows[h.to_u64()].node is .App(g, _) { at -= 1; k.terms[terms + at] = h; h = g }
+    }
     // The binder being filled is under term `p`, whose own binders took
     // the arguments from `j` on.
     let p: u32 = NONE
