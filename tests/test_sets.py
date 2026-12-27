@@ -204,7 +204,7 @@ def on_proof(e, rule):
     def definition(name, ty, value):
         return e.decl(name, ty, value, "def", abbrev=rule.endswith("Abbrev"))
 
-    if rule in ("elimDef", "elimAbbrev"):
+    if rule in ("elimDef", "elimAbbrev", "proofType", "proofEq"):
         go = definition("go", e.pi(dom, n), e.lam(dom, e.app(go, e.var(0))))
     if rule.startswith(("field", "apply", "rebuild")):
         extra = rule.startswith("apply")
@@ -252,6 +252,17 @@ def on_proof(e, rule):
         lift = e.app(e.const("Quot.lift", 0, u), dom, rel, n, go, respect)
         mk = e.app(e.const("Quot.mk", 0), dom, rel)
         return n, e.app(lift, e.app(mk, h)), e.app(lift, e.app(mk, intro)), z
+    if rule.startswith("proof"):
+        # The two arguments both check at P B. Comparing their inferred types
+        # asks whether P A = P C, a different question.
+        a, b, c = e.app(go, h), e.app(go, intro), z
+        if rule == "proofEq":
+            use = e.decl("use", e.pi(e.eq(n, b, b), n))
+            return n, *(e.app(use, e.refl(n, v)) for v in (a, b, c))
+        pred = e.decl("pred", e.pi(n, e.expr(sort=0)))
+        use = e.decl("use", e.pi(e.app(pred, b), n))
+        return n, *(e.app(use, e.decl(name, e.app(pred, v)))
+                    for name, v in zip(("pA", "pB", "pC"), (a, b, c)))
     a, b = e.app(go, h), e.app(go, intro)
     if rule in ("addLeft", "addRight"):
         add = e.const("Nat.add")
@@ -266,7 +277,7 @@ def on_proof(e, rule):
 
 MORE = ("elimRec", "elimDef", "elimAbbrev", "fieldDef", "fieldAbbrev", "applyDef",
         "applyAbbrev", "rebuildDef", "rebuildAbbrev", "match", "quot", "addLeft",
-        "addRight")
+        "addRight", "proofType", "proofEq")
 
 
 def make(base, rule, mode):
@@ -362,7 +373,7 @@ def rejection(version, rule, mode):
     if rule in MORE and version == "37" and mode != "cold":
         if rule == "match":
             return "second"
-        if rule not in ("elimDef", "fieldDef", "rebuildDef"):
+        if rule not in ("elimDef", "fieldDef", "rebuildDef", "proofType", "proofEq"):
             return "first"
     if mode == "bad":
         return "target"
