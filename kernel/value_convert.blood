@@ -80,10 +80,12 @@ priv fn compare_values(mut k: Machine, s: Store, a: u32, b: u32) -> bool fails {
     if is_value_const(k, b, s.known.yes) && (!k.open_value(a) || k.eager) {
         if k.whnf(s, a)? == b { return true }
     }
-    let p = k.type_of(s, a)?
-    if k.is_prop(s, p)? {
-        let q = k.type_of(s, b)?
-        return k.equal(s, p, q)?
+    if !never_proof(mut k, s, a)? && !never_proof(mut k, s, b)? {
+        let p = k.type_of(s, a)?
+        if k.is_prop(s, p)? {
+            let q = k.type_of(s, b)?
+            return k.equal(s, p, q)?
+        }
     }
     let x = k.core(s, a, true)?
     let y = k.core(s, b, true)?
@@ -325,7 +327,7 @@ priv fn spine_values(mut k: Machine, s: Store, name: u32, a: u32, b: u32, n: u64
         let (u, v) = (k.argument(a, i), k.argument(b, i))
         if u == v { continue }
         if skip == 0 { skip = proof_arguments(mut k, s, name)? }
-        if (i >= 63 || ((skip >> i) & 1) == 0) && !k.equal(s, u, v)? { return false }
+        if (i >= 62 || ((skip >> i) & 1) == 0) && !k.equal(s, u, v)? { return false }
     }
     true
 }
@@ -344,15 +346,31 @@ priv fn proof_arguments(mut k: Machine, s: Store, name: u32) -> u64 fails { Prob
     let ty = instance_value(mut k, s, decl.ty, decl.params, list)?
     let r = one << 63
     let i: u64 = 0
-    while i < 63 && k.at(ty) is .Pi(_, _) {
+    while i < 62 && k.at(ty) is .Pi(_, _) {
         let e = k.domain(s, ty)?
         if k.is_prop(s, e)? { r = r | (one << i) }
         let x = local_for(mut k, s, e, k.rank(ty))?
         ty = k.codomain(s, ty, x)?
         i += 1
     }
+    // With fewer arguments the type is a function type that ends in this result,
+    // with more it is what this result turns out to be a function type to. If
+    // the result is never a proposition, neither are those.
+    let t = k.type_of(s, ty)?
+    let u = k.sort_of(s, t)?
+    if k.levels.positive(u) { r = r | NEVER }
     k.proofs[d.to_u64()] = r
     r
+}
+
+priv const NEVER: u64 = 4611686018427387904
+
+// Is this an application of a constant whose results are never proofs? Most
+// are, and this costs less than to infer a type.
+@inline
+priv fn never_proof(mut k: Machine, s: Store, v: u32) -> bool fails { Problem } {
+    let .Const(name, _) = k.at(k.head(v)) else { return false }
+    (proof_arguments(mut k, s, name)? & NEVER) != 0
 }
 
 priv fn projected_values(mut k: Machine, s: Store, a: u32, b: u32, name: u32, i: u32) -> bool fails { Problem } {

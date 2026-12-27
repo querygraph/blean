@@ -188,10 +188,10 @@ pub struct Machine {
     evaluated: [Recent; 4096] = nothing_evaluated(),
     // Heads and the last application of each that was checked by its value.
     applied: [(u32, u32); 4096] = nothing_applied(),
-    // The same for applications with more variables, which stand apart.
+    // Like `evaluated`, for applications with more variables, which stand apart.
     broad: [(u32, u32, u32); 2048] = nothing_broad(),
     broad_used: Vec<u32> = [],
-    // The same for the types of terms, checked ones apart from the others.
+    // And for the types of terms, checked ones apart from the others.
     proven: [Recent; 2048] = nothing_typed(),
     typed: [Recent; 2048] = nothing_typed(),
     // By key. `same` also has pairs by id.
@@ -241,7 +241,8 @@ pub struct Machine {
     shapes: Vec<u32> = [],
     cases: Vec<Cases> = [],
     branches: Vec<Branch> = [],
-    // By declaration, which arguments are proofs. Bit 63 marks the known.
+    // By declaration, which arguments are proofs, and in bit 62 if a result
+    // never is one. Bit 63 marks the known.
     proofs: Vec<u64> = [],
     copies: Copies = Copies {},
 }
