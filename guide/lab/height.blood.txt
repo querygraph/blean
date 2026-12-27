@@ -1,0 +1,42 @@
+namespace res
+
+pub struct Places {
+    cells: [u32; 262144] = no_places(),
+    height: u64 = 0,
+    full: bool = false,
+}
+
+priv fn no_places() -> [u32; 262144] { [0; 262144] }
+pub struct State { stack: Places = Places {} }
+
+@inline(always)
+pub fn Places.len(p: Places) -> u64 { p.height }
+
+@inline
+priv fn ends(k: State, i: u64) -> bool { k.stack.height == i }
+
+@inline(never)
+priv fn walk(mut k: State, n: u64) -> u64 {
+    let before = k.stack.height
+    if n == 0 { return 0 }
+    if !ends(k, before) { return 1 }
+    k.stack.cells[before] = n.to_u32()
+    k.stack.height += 1
+    let a = walk(mut k, n - 1)
+    k.stack.height = before
+    a + k.stack.cells[before].to_u64()
+}
+
+priv fn exercise(n: u64) -> bool {
+    let k = State {}
+    walk(mut k, n) == n * (n + 1) / 2
+}
+
+test "height under recursion" {
+    provide { std.sys.Threads.Live } {
+        match std.sys.Thread.spawn(256u64, std.sys.Thread.Options { stack_bytes: .Some(67108864) }, { move x => exercise(x) }) {
+            .Ok(t) => { assert t.join() },
+            .Err(e) => { fail e.error },
+        }
+    }
+}

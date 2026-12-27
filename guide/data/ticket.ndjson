@@ -1,0 +1,14 @@
+{"meta":{"exporter":{"name":"blean","version":"0.1.0"},"format":{"version":"3.1.0"},"lean":{"githash":"8ace68f13a4e75a6379035dc8cb6366221ca8c1d","version":"4.37.0"}}}
+{"in":1,"str":{"pre":0,"str":"ticket"}}
+{"ie":0,"sort":0}
+{"bvar":1,"ie":1}
+{"bvar":3,"ie":2}
+{"forallE":{"binderInfo":"default","body":2,"name":0,"type":1},"ie":3}
+{"forallE":{"binderInfo":"default","body":3,"name":0,"type":1},"ie":4}
+{"forallE":{"binderInfo":"default","body":4,"name":0,"type":0},"ie":5}
+{"forallE":{"binderInfo":"default","body":5,"name":0,"type":0},"ie":6}
+{"ie":7,"lam":{"binderInfo":"default","body":1,"name":0,"type":1}}
+{"ie":8,"lam":{"binderInfo":"default","body":7,"name":0,"type":1}}
+{"ie":9,"lam":{"binderInfo":"default","body":8,"name":0,"type":0}}
+{"ie":10,"lam":{"binderInfo":"default","body":9,"name":0,"type":0}}
+{"thm":{"all":[1],"levelParams":[],"name":1,"type":6,"value":10}}

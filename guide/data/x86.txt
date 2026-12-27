@@ -1,0 +1,7 @@
+a-oldpr23.x    mathlib        296.651 G  (libraries 0.290)
+a-trial16.x    mathlib        249.782 G  (libraries 0.218)
+a-fast17.x     mathlib        244.222 G  (libraries 0.218)
+a-closer18.x   mathlib        236.642 G  (libraries 0.217)
+a-paired21.x   mathlib        228.251 G  (libraries 0.218)
+a-envo23.x     mathlib        224.589 G  (libraries 0.217)
+a-ship25.x     mathlib        223.118 G  (libraries 0.213)

@@ -8,6 +8,8 @@ on them for a second opinion.
 
 [Design and references](docs/design.md) · [Measurements](BENCHMARKS.md)
 
+[Read the book and run its lab](guide/README.md) · [Build the First Pair editions](FIRSTPAIR.md)
+
 ## Try it
 
 On Apple Silicon macOS 15+, Linux x86-64 or Linux arm64, install Clang 16+

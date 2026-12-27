@@ -1,0 +1,15 @@
+224 exports (0 not accepted and left out), 10000 trials, seed 2517
+  bad ids  rejected                                      237
+  both     accepted, fast reader, fast kernel            32
+  both     accepted, strict reader, fast kernel          393
+  both     rejected                                      1106
+  corrupt  accepted, fast reader, fast kernel            285
+  corrupt  rejected                                      2774
+  corrupt  unchanged                                     275
+  layout   accepted, fast reader, fast kernel            84
+  layout   accepted, strict reader, fast kernel          1481
+  text     accepted, fast reader, fast kernel            96
+  text     accepted, strict reader, fast kernel          53
+  text     declined                                      224
+  text     rejected                                      2949
+  text     unchanged                                     11

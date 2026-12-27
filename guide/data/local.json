@@ -1,0 +1,3516 @@
+[
+  {
+    "test": "bad-prelude/forged-bool-swapped-beq-false",
+    "expected": "reject",
+    "verdict": "reject",
+    "status": "correct",
+    "retry": false
+  },
+  {
+    "test": "bad-prelude/forged-nat-beq-false",
+    "expected": "reject",
+    "verdict": "reject",
+    "status": "correct",
+    "retry": false
+  },
+  {
+    "test": "bad-prelude/forged-nat-div-false",
+    "expected": "reject",
+    "verdict": "reject",
+    "status": "correct",
+    "retry": false
+  },
+  {
+    "test": "bad-prelude/forged-nat-gcd-false",
+    "expected": "reject",
+    "verdict": "reject",
+    "status": "correct",
+    "retry": false
+  },
+  {
+    "test": "bad-prelude/forged-nat-land-false",
+    "expected": "reject",
+    "verdict": "reject",
+    "status": "correct",
+    "retry": false
+  },
+  {
+    "test": "bad-prelude/forged-nat-mod-false",
+    "expected": "reject",
+    "verdict": "reject",
+    "status": "correct",
+    "retry": false
+  },
+  {
+    "test": "bad-prelude/forged-nat-mul-false",
+    "expected": "reject",
+    "verdict": "reject",
+    "status": "correct",
+    "retry": false
+  },
+  {
+    "test": "bad-prelude/forged-nat-pow-false",
+    "expected": "reject",
+    "verdict": "reject",
+    "status": "correct",
+    "retry": false
+  },
+  {
+    "test": "bad-prelude/forged-nat-shiftleft-false",
+    "expected": "reject",
+    "verdict": "reject",
+    "status": "correct",
+    "retry": false
+  },
+  {
+    "test": "bad-prelude/forged-nat-sub-false",
+    "expected": "reject",
+    "verdict": "reject",
+    "status": "correct",
+    "retry": false
+  },
+  {
+    "test": "bad-prelude/forged-nat-xor-false",
+    "expected": "reject",
+    "verdict": "reject",
+    "status": "correct",
+    "retry": false
+  },
+  {
+    "test": "bad-prelude/forged-quot-def-prereq",
+    "expected": "reject",
+    "verdict": "reject",
+    "status": "correct",
+    "retry": false
+  },
+  {
+    "test": "bad-prelude/forged-quot-mk-axiom-prereq",
+    "expected": "reject",
+    "verdict": "reject",
+    "status": "correct",
+    "retry": false
+  },
+  {
+    "test": "bad-prelude/nat-add-native",
+    "expected": "reject",
+    "verdict": "reject",
+    "status": "correct",
+    "retry": false
+  },
+  {
+    "test": "bad-prelude/nat-as-axiom-lit",
+    "expected": "reject",
+    "verdict": "reject",
+    "status": "correct",
+    "retry": false
+  },
+  {
+    "test": "bad-prelude/nat-as-def-lit",
+    "expected": "reject",
+    "verdict": "reject",
+    "status": "correct",
+    "retry": false
+  },
+  {
+    "test": "bad-prelude/nat-in-prop-lit",
+    "expected": "reject",
+    "verdict": "reject",
+    "status": "correct",
+    "retry": false
+  },
+  {
+    "test": "bad-prelude/nat-lor-sampled",
+    "expected": "reject",
+    "verdict": "reject",
+    "status": "correct",
+    "retry": false
+  },
+  {
+    "test": "bad-prelude/nat-one-ctor-lit",
+    "expected": "reject",
+    "verdict": "reject",
+    "status": "correct",
+    "retry": false
+  },
+  {
+    "test": "bad-prelude/nat-swapped-ctor-order-lit",
+    "expected": "reject",
+    "verdict": "reject",
+    "status": "correct",
+    "retry": false
+  },
+  {
+    "test": "bad-prelude/nat-univ-poly-lit",
+    "expected": "reject",
+    "verdict": "reject",
+    "status": "correct",
+    "retry": false
+  },
+  {
+    "test": "bad-prelude/nat-wrong-ctor-names-lit",
+    "expected": "reject",
+    "verdict": "reject",
+    "status": "correct",
+    "retry": false
+  },
+  {
+    "test": "bad-prelude/nat-zero-ctors-lit",
+    "expected": "reject",
+    "verdict": "reject",
+    "status": "correct",
+    "retry": false
+  },
+  {
+    "test": "bad-prelude/str-empty-type-lit",
+    "expected": "reject",
+    "verdict": "reject",
+    "status": "correct",
+    "retry": false
+  },
+  {
+    "test": "bad-prelude/str-wrong-ctor-lit",
+    "expected": "reject",
+    "verdict": "reject",
+    "status": "correct",
+    "retry": false
+  },
+  {
+    "test": "bad-prelude/unsafe-nat-false",
+    "expected": "reject",
+    "verdict": "reject",
+    "status": "correct",
+    "retry": false
+  },
+  {
+    "test": "bad-prelude/unsafe-string-false",
+    "expected": "reject",
+    "verdict": "reject",
+    "status": "correct",
+    "retry": false
+  },
+  {
+    "test": "bugs/anonymous-name-bool",
+    "expected": "reject",
+    "verdict": "reject",
+    "status": "correct",
+    "retry": false
+  },
+  {
+    "test": "bugs/anonymous-name-nat-ble",
+    "expected": "reject",
+    "verdict": "reject",
+    "status": "correct",
+    "retry": false
+  },
+  {
+    "test": "bugs/anonymous-name-quot-lift",
+    "expected": "reject",
+    "verdict": "reject",
+    "status": "correct",
+    "retry": false
+  },
+  {
+    "test": "bugs/binder-local-reuse",
+    "expected": "reject",
+    "verdict": "reject",
+    "status": "correct",
+    "retry": false
+  },
+  {
+    "test": "bugs/binder-local-reuse-deferred",
+    "expected": "reject",
+    "verdict": "reject",
+    "status": "correct",
+    "retry": false
+  },
+  {
+    "test": "bugs/binder-local-reuse-value",
+    "expected": "reject",
+    "verdict": "reject",
+    "status": "correct",
+    "retry": false
+  },
+  {
+    "test": "bugs/bvar-index-overflow",
+    "expected": "reject",
+    "verdict": "reject",
+    "status": "correct",
+    "retry": false
+  },
+  {
+    "test": "bugs/closure-level-subst",
+    "expected": "reject",
+    "verdict": "reject",
+    "status": "correct",
+    "retry": false
+  },
+  {
+    "test": "bugs/const-level-arity",
+    "expected": "reject",
+    "verdict": "reject",
+    "status": "correct",
+    "retry": false
+  },
+  {
+    "test": "bugs/constlevels",
+    "expected": "reject",
+    "verdict": "reject",
+    "status": "correct",
+    "retry": false
+  },
+  {
+    "test": "bugs/ctor-num-fields",
+    "expected": "reject",
+    "verdict": "reject",
+    "status": "correct",
+    "retry": false
+  },
+  {
+    "test": "bugs/ctor-type-lambda",
+    "expected": "reject",
+    "verdict": "reject",
+    "status": "correct",
+    "retry": false
+  },
+  {
+    "test": "bugs/def-undeclared-universe",
+    "expected": "reject",
+    "verdict": "reject",
+    "status": "correct",
+    "retry": false
+  },
+  {
+    "test": "bugs/def-undeclared-universe-imax",
+    "expected": "reject",
+    "verdict": "reject",
+    "status": "correct",
+    "retry": false
+  },
+  {
+    "test": "bugs/def-undeclared-universe-sort",
+    "expected": "reject",
+    "verdict": "reject",
+    "status": "correct",
+    "retry": false
+  },
+  {
+    "test": "bugs/eta-ctor-alias",
+    "expected": "reject",
+    "verdict": "reject",
+    "status": "correct",
+    "retry": false
+  },
+  {
+    "test": "bugs/host-name-shadow",
+    "expected": "reject",
+    "verdict": "reject",
+    "status": "correct",
+    "retry": false
+  },
+  {
+    "test": "bugs/inductive-forged-all",
+    "expected": "reject",
+    "verdict": "reject",
+    "status": "correct",
+    "retry": false
+  },
+  {
+    "test": "bugs/inductive-split-all",
+    "expected": "reject",
+    "verdict": "reject",
+    "status": "correct",
+    "retry": false
+  },
+  {
+    "test": "bugs/inductive-universe-offset",
+    "expected": "reject",
+    "verdict": "reject",
+    "status": "correct",
+    "retry": false
+  },
+  {
+    "test": "bugs/k-rec-conv",
+    "expected": "reject",
+    "verdict": "reject",
+    "status": "correct",
+    "retry": false
+  },
+  {
+    "test": "bugs/k-rec-nested-type-index",
+    "expected": "reject",
+    "verdict": "reject",
+    "status": "correct",
+    "retry": false
+  },
+  {
+    "test": "bugs/large-elim-index-occurs",
+    "expected": "reject",
+    "verdict": "reject",
+    "status": "correct",
+    "retry": false
+  },
+  {
+    "test": "bugs/large-elim-param",
+    "expected": "reject",
+    "verdict": "reject",
+    "status": "correct",
+    "retry": false
+  },
+  {
+    "test": "bugs/large-elim-prop-bool",
+    "expected": "reject",
+    "verdict": "reject",
+    "status": "correct",
+    "retry": false
+  },
+  {
+    "test": "bugs/level-imax-as-max",
+    "expected": "reject",
+    "verdict": "reject",
+    "status": "correct",
+    "retry": false
+  },
+  {
+    "test": "bugs/level-imax-leq",
+    "expected": "reject",
+    "verdict": "reject",
+    "status": "correct",
+    "retry": false
+  },
+  {
+    "test": "bugs/level-imax-normalization",
+    "expected": "reject",
+    "verdict": "reject",
+    "status": "correct",
+    "retry": false
+  },
+  {
+    "test": "bugs/loose-bvar-value",
+    "expected": "reject",
+    "verdict": "reject",
+    "status": "correct",
+    "retry": false
+  },
+  {
+    "test": "bugs/nat-div-zero",
+    "expected": "reject",
+    "verdict": "reject",
+    "status": "correct",
+    "retry": false
+  },
+  {
+    "test": "bugs/nat-log2-not-native",
+    "expected": "accept",
+    "verdict": "accept",
+    "status": "correct",
+    "retry": false
+  },
+  {
+    "test": "bugs/nat-log2-not-native-bad",
+    "expected": "reject",
+    "verdict": "reject",
+    "status": "correct",
+    "retry": false
+  },
+  {
+    "test": "bugs/nat-pow-huge",
+    "expected": "reject",
+    "verdict": "reject",
+    "status": "correct",
+    "retry": false
+  },
+  {
+    "test": "bugs/nat-pow-size",
+    "expected": "accept",
+    "verdict": "accept",
+    "status": "correct",
+    "retry": false
+  },
+  {
+    "test": "bugs/nat-rec-k-lie",
+    "expected": "reject",
+    "verdict": "reject",
+    "status": "correct",
+    "retry": false
+  },
+  {
+    "test": "bugs/nat-rec-rules",
+    "expected": "reject",
+    "verdict": "reject",
+    "status": "correct",
+    "retry": false
+  },
+  {
+    "test": "bugs/nat-shift-huge",
+    "expected": "accept",
+    "verdict": "accept",
+    "status": "correct",
+    "retry": false
+  },
+  {
+    "test": "bugs/nested-in-nonuniform",
+    "expected": "reject",
+    "verdict": "reject",
+    "status": "correct",
+    "retry": false
+  },
+  {
+    "test": "bugs/nested-in-prop-container",
+    "expected": "reject",
+    "verdict": "reject",
+    "status": "correct",
+    "retry": false
+  },
+  {
+    "test": "bugs/nested-name-capture",
+    "expected": "reject",
+    "verdict": "reject",
+    "status": "correct",
+    "retry": false
+  },
+  {
+    "test": "bugs/nested-negative",
+    "expected": "reject",
+    "verdict": "reject",
+    "status": "correct",
+    "retry": false
+  },
+  {
+    "test": "bugs/nested-rec-hijack",
+    "expected": "reject",
+    "verdict": "reject",
+    "status": "correct",
+    "retry": false
+  },
+  {
+    "test": "bugs/nested-rec-rule-nfields",
+    "expected": "reject",
+    "verdict": "reject",
+    "status": "correct",
+    "retry": false
+  },
+  {
+    "test": "bugs/open-term-cache-context",
+    "expected": "reject",
+    "verdict": "reject",
+    "status": "correct",
+    "retry": false
+  },
+  {
+    "test": "bugs/orphan-ctor-existing",
+    "expected": "reject",
+    "verdict": "reject",
+    "status": "correct",
+    "retry": false
+  },
+  {
+    "test": "bugs/orphan-rec",
+    "expected": "reject",
+    "verdict": "reject",
+    "status": "correct",
+    "retry": false
+  },
+  {
+    "test": "bugs/pi-closure-context",
+    "expected": "reject",
+    "verdict": "reject",
+    "status": "correct",
+    "retry": false
+  },
+  {
+    "test": "bugs/proj-non-structure",
+    "expected": "reject",
+    "verdict": "reject",
+    "status": "correct",
+    "retry": false
+  },
+  {
+    "test": "bugs/proj-of-imax-prop",
+    "expected": "reject",
+    "verdict": "reject",
+    "status": "correct",
+    "retry": false
+  },
+  {
+    "test": "bugs/proj-of-param-prop",
+    "expected": "reject",
+    "verdict": "reject",
+    "status": "correct",
+    "retry": false
+  },
+  {
+    "test": "bugs/proj-type-name-mismatch",
+    "expected": "reject",
+    "verdict": "reject",
+    "status": "correct",
+    "retry": false
+  },
+  {
+    "test": "bugs/quot-bad-type",
+    "expected": "reject",
+    "verdict": "reject",
+    "status": "correct",
+    "retry": false
+  },
+  {
+    "test": "bugs/rec-k-lie",
+    "expected": "reject",
+    "verdict": "reject",
+    "status": "correct",
+    "retry": false
+  },
+  {
+    "test": "bugs/rec-rule-ill-founded",
+    "expected": "reject",
+    "verdict": "reject",
+    "status": "correct",
+    "retry": false
+  },
+  {
+    "test": "bugs/rec-rule-wrong-arg",
+    "expected": "reject",
+    "verdict": "reject",
+    "status": "correct",
+    "retry": false
+  },
+  {
+    "test": "bugs/str-lit-utf8",
+    "expected": "accept",
+    "verdict": "accept",
+    "status": "correct",
+    "retry": false
+  },
+  {
+    "test": "bugs/str-lit-utf8-bad",
+    "expected": "reject",
+    "verdict": "reject",
+    "status": "correct",
+    "retry": false
+  },
+  {
+    "test": "bugs/string-fold-instance",
+    "expected": "reject",
+    "verdict": "reject",
+    "status": "correct",
+    "retry": false
+  },
+  {
+    "test": "bugs/unit-eta-cache-inductive",
+    "expected": "reject",
+    "verdict": "reject",
+    "status": "correct",
+    "retry": false
+  },
+  {
+    "test": "bugs/unit-rec-rule",
+    "expected": "reject",
+    "verdict": "reject",
+    "status": "correct",
+    "retry": false
+  },
+  {
+    "test": "cedar",
+    "expected": "accept",
+    "verdict": "accept",
+    "status": "correct",
+    "retry": false
+  },
+  {
+    "test": "con-leche",
+    "expected": "accept",
+    "verdict": "accept",
+    "status": "correct",
+    "retry": false
+  },
+  {
+    "test": "cslib",
+    "expected": "accept",
+    "verdict": "accept",
+    "status": "correct",
+    "retry": false
+  },
+  {
+    "test": "init",
+    "expected": "accept",
+    "verdict": "accept",
+    "status": "correct",
+    "retry": false
+  },
+  {
+    "test": "init-prelude",
+    "expected": "accept",
+    "verdict": "accept",
+    "status": "correct",
+    "retry": false
+  },
+  {
+    "test": "mathlib",
+    "expected": "accept",
+    "verdict": "accept",
+    "status": "correct",
+    "retry": false
+  },
+  {
+    "test": "navier-stokes-euler",
+    "expected": "accept",
+    "verdict": "accept",
+    "status": "correct",
+    "retry": false
+  },
+  {
+    "test": "other/anonymous-name-def",
+    "expected": "accept",
+    "verdict": "accept",
+    "status": "correct",
+    "retry": false
+  },
+  {
+    "test": "other/extra-rec",
+    "expected": "reject",
+    "verdict": "reject",
+    "status": "correct",
+    "retry": false
+  },
+  {
+    "test": "other/format-version-escaped",
+    "expected": "accept",
+    "verdict": "accept",
+    "status": "correct",
+    "retry": false
+  },
+  {
+    "test": "other/inductive-type-ill-typed",
+    "expected": "reject",
+    "verdict": "reject",
+    "status": "correct",
+    "retry": false
+  },
+  {
+    "test": "other/inductive-undeclared-universe",
+    "expected": "reject",
+    "verdict": "reject",
+    "status": "correct",
+    "retry": false
+  },
+  {
+    "test": "other/mutual-index-member",
+    "expected": "reject",
+    "verdict": "reject",
+    "status": "correct",
+    "retry": false
+  },
+  {
+    "test": "other/mutual-structure-member",
+    "expected": "accept",
+    "verdict": "accept",
+    "status": "correct",
+    "retry": false
+  },
+  {
+    "test": "other/name-invalid-byte",
+    "expected": "reject",
+    "verdict": "reject",
+    "status": "correct",
+    "retry": false
+  },
+  {
+    "test": "other/name-lone-surrogate",
+    "expected": "reject",
+    "verdict": "reject",
+    "status": "correct",
+    "retry": false
+  },
+  {
+    "test": "other/name-utf8-surrogate",
+    "expected": "reject",
+    "verdict": "reject",
+    "status": "correct",
+    "retry": false
+  },
+  {
+    "test": "other/names-same-spelling",
+    "expected": "accept",
+    "verdict": "accept",
+    "status": "correct",
+    "retry": false
+  },
+  {
+    "test": "other/nat-lit-add",
+    "expected": "accept",
+    "verdict": "accept",
+    "status": "correct",
+    "retry": false
+  },
+  {
+    "test": "other/nat-lit-add-bad",
+    "expected": "reject",
+    "verdict": "reject",
+    "status": "correct",
+    "retry": false
+  },
+  {
+    "test": "other/nat-lit-ble",
+    "expected": "accept",
+    "verdict": "accept",
+    "status": "correct",
+    "retry": false
+  },
+  {
+    "test": "other/nat-lit-offset",
+    "expected": "accept",
+    "verdict": "accept",
+    "status": "correct",
+    "retry": false
+  },
+  {
+    "test": "other/nat-lit-offset-whnf",
+    "expected": "accept",
+    "verdict": "accept",
+    "status": "correct",
+    "retry": false
+  },
+  {
+    "test": "other/nat-lit-open-op",
+    "expected": "accept",
+    "verdict": "accept",
+    "status": "correct",
+    "retry": false
+  },
+  {
+    "test": "other/nat-lit-sub",
+    "expected": "accept",
+    "verdict": "accept",
+    "status": "correct",
+    "retry": false
+  },
+  {
+    "test": "other/nat-pow-base-zero-one",
+    "expected": "accept",
+    "verdict": "accept",
+    "status": "correct",
+    "retry": false
+  },
+  {
+    "test": "other/nested-arg-names-ctor-ill-typed",
+    "expected": "reject",
+    "verdict": "reject",
+    "status": "correct",
+    "retry": false
+  },
+  {
+    "test": "other/nested-binder-index",
+    "expected": "accept",
+    "verdict": "accept",
+    "status": "correct",
+    "retry": false
+  },
+  {
+    "test": "other/nested-container-universe",
+    "expected": "reject",
+    "verdict": "reject",
+    "status": "correct",
+    "retry": false
+  },
+  {
+    "test": "other/nested-empty-container",
+    "expected": "accept",
+    "verdict": "accept",
+    "status": "correct",
+    "retry": false
+  },
+  {
+    "test": "other/nested-index-type-param",
+    "expected": "reject",
+    "verdict": "reject",
+    "status": "correct",
+    "retry": false
+  },
+  {
+    "test": "other/nested-phantom-ill-typed",
+    "expected": "reject",
+    "verdict": "reject",
+    "status": "correct",
+    "retry": false
+  },
+  {
+    "test": "other/nested-pi-arg-nested",
+    "expected": "accept",
+    "verdict": "accept",
+    "status": "correct",
+    "retry": false
+  },
+  {
+    "test": "other/nested-via-second-mutual",
+    "expected": "accept",
+    "verdict": "accept",
+    "status": "correct",
+    "retry": false
+  },
+  {
+    "test": "other/opaque-unread-arg",
+    "expected": "reject",
+    "verdict": "reject",
+    "status": "correct",
+    "retry": false
+  },
+  {
+    "test": "other/opaque-unread-arg-def",
+    "expected": "reject",
+    "verdict": "reject",
+    "status": "correct",
+    "retry": false
+  },
+  {
+    "test": "other/orphan-ctor",
+    "expected": "reject",
+    "verdict": "reject",
+    "status": "correct",
+    "retry": false
+  },
+  {
+    "test": "other/proj-of-prop",
+    "expected": "reject",
+    "verdict": "reject",
+    "status": "correct",
+    "retry": false
+  },
+  {
+    "test": "other/proof-param-ok",
+    "expected": "accept",
+    "verdict": "accept",
+    "status": "correct",
+    "retry": false
+  },
+  {
+    "test": "other/rec-duplicate-level-param",
+    "expected": "reject",
+    "verdict": "reject",
+    "status": "correct",
+    "retry": false
+  },
+  {
+    "test": "other/rec-k-partial-eta",
+    "expected": "accept",
+    "verdict": "accept",
+    "status": "correct",
+    "retry": false
+  },
+  {
+    "test": "other/str-cesu8-surrogate-pair",
+    "expected": "reject",
+    "verdict": "reject",
+    "status": "correct",
+    "retry": false
+  },
+  {
+    "test": "other/str-escape-bmp",
+    "expected": "accept",
+    "verdict": "accept",
+    "status": "correct",
+    "retry": false
+  },
+  {
+    "test": "other/str-escape-short",
+    "expected": "accept",
+    "verdict": "accept",
+    "status": "correct",
+    "retry": false
+  },
+  {
+    "test": "other/str-escape-surrogate-pair",
+    "expected": "accept",
+    "verdict": "accept",
+    "status": "correct",
+    "retry": false
+  },
+  {
+    "test": "other/str-invalid-bytes",
+    "expected": "reject",
+    "verdict": "reject",
+    "status": "correct",
+    "retry": false
+  },
+  {
+    "test": "other/str-lone-low-surrogates",
+    "expected": "reject",
+    "verdict": "reject",
+    "status": "correct",
+    "retry": false
+  },
+  {
+    "test": "other/str-lone-surrogate",
+    "expected": "reject",
+    "verdict": "reject",
+    "status": "correct",
+    "retry": false
+  },
+  {
+    "test": "other/str-lone-surrogates",
+    "expected": "reject",
+    "verdict": "reject",
+    "status": "correct",
+    "retry": false
+  },
+  {
+    "test": "other/str-nul",
+    "expected": "reject",
+    "verdict": "reject",
+    "status": "correct",
+    "retry": false
+  },
+  {
+    "test": "other/str-overlong",
+    "expected": "reject",
+    "verdict": "reject",
+    "status": "correct",
+    "retry": false
+  },
+  {
+    "test": "other/str-reversed-surrogate-pair",
+    "expected": "reject",
+    "verdict": "reject",
+    "status": "correct",
+    "retry": false
+  },
+  {
+    "test": "other/str-utf8-surrogates",
+    "expected": "reject",
+    "verdict": "reject",
+    "status": "correct",
+    "retry": false
+  },
+  {
+    "test": "perf/app-lam",
+    "expected": "accept",
+    "verdict": "accept",
+    "status": "correct",
+    "retry": false
+  },
+  {
+    "test": "perf/args-before-unfold",
+    "expected": "accept",
+    "verdict": "accept",
+    "status": "correct",
+    "retry": false
+  },
+  {
+    "test": "perf/args-before-unfold-tree",
+    "expected": "accept",
+    "verdict": "accept",
+    "status": "correct",
+    "retry": false
+  },
+  {
+    "test": "perf/beta-ladder",
+    "expected": "accept",
+    "verdict": "accept",
+    "status": "correct",
+    "retry": false
+  },
+  {
+    "test": "perf/church-numerals",
+    "expected": "accept",
+    "verdict": "accept",
+    "status": "correct",
+    "retry": false
+  },
+  {
+    "test": "perf/discarded-argument",
+    "expected": "accept",
+    "verdict": "accept",
+    "status": "correct",
+    "retry": false
+  },
+  {
+    "test": "perf/discarded-argument-chain",
+    "expected": "accept",
+    "verdict": "accept",
+    "status": "correct",
+    "retry": false
+  },
+  {
+    "test": "perf/discarded-argument-match",
+    "expected": "accept",
+    "verdict": "accept",
+    "status": "correct",
+    "retry": false
+  },
+  {
+    "test": "perf/folded-constant-first",
+    "expected": "accept",
+    "verdict": "accept",
+    "status": "correct",
+    "retry": false
+  },
+  {
+    "test": "perf/folded-constant-last",
+    "expected": "accept",
+    "verdict": "accept",
+    "status": "correct",
+    "retry": false
+  },
+  {
+    "test": "perf/fueled-chain",
+    "expected": "accept",
+    "verdict": "accept",
+    "status": "correct",
+    "retry": false
+  },
+  {
+    "test": "perf/gf3-matrix-product",
+    "expected": "accept",
+    "verdict": "accept",
+    "status": "correct",
+    "retry": false
+  },
+  {
+    "test": "perf/grind-field-kernel-cancel",
+    "expected": "accept",
+    "verdict": "accept",
+    "status": "correct",
+    "retry": false
+  },
+  {
+    "test": "perf/grind-ring-5",
+    "expected": "accept",
+    "verdict": "accept",
+    "status": "correct",
+    "retry": false
+  },
+  {
+    "test": "perf/identical-nesting",
+    "expected": "accept",
+    "verdict": "accept",
+    "status": "correct",
+    "retry": false
+  },
+  {
+    "test": "perf/irrelevance-before-evaluation",
+    "expected": "accept",
+    "verdict": "accept",
+    "status": "correct",
+    "retry": false
+  },
+  {
+    "test": "perf/irrelevance-refutes",
+    "expected": "accept",
+    "verdict": "accept",
+    "status": "correct",
+    "retry": false
+  },
+  {
+    "test": "perf/ite-taken-branch",
+    "expected": "accept",
+    "verdict": "accept",
+    "status": "correct",
+    "retry": false
+  },
+  {
+    "test": "perf/ite-taken-branch-bad",
+    "expected": "reject",
+    "verdict": "reject",
+    "status": "correct",
+    "retry": false
+  },
+  {
+    "test": "perf/let-fold",
+    "expected": "accept",
+    "verdict": "accept",
+    "status": "correct",
+    "retry": false
+  },
+  {
+    "test": "perf/let-ladder",
+    "expected": "accept",
+    "verdict": "accept",
+    "status": "correct",
+    "retry": false
+  },
+  {
+    "test": "perf/level-max-imax",
+    "expected": "accept",
+    "verdict": "accept",
+    "status": "correct",
+    "retry": false
+  },
+  {
+    "test": "perf/loop-unfolded-once",
+    "expected": "accept",
+    "verdict": "accept",
+    "status": "correct",
+    "retry": false
+  },
+  {
+    "test": "perf/loop-unfolded-once-bad",
+    "expected": "reject",
+    "verdict": "reject",
+    "status": "correct",
+    "retry": false
+  },
+  {
+    "test": "perf/magma-list-deep-n21",
+    "expected": "accept",
+    "verdict": "accept",
+    "status": "correct",
+    "retry": false
+  },
+  {
+    "test": "perf/magma-list-deep-n36",
+    "expected": "accept",
+    "verdict": "accept",
+    "status": "correct",
+    "retry": false
+  },
+  {
+    "test": "perf/magma-list-pair-n21",
+    "expected": "accept",
+    "verdict": "accept",
+    "status": "correct",
+    "retry": false
+  },
+  {
+    "test": "perf/magma-list-pair-n7",
+    "expected": "accept",
+    "verdict": "accept",
+    "status": "correct",
+    "retry": false
+  },
+  {
+    "test": "perf/magma-string-n4",
+    "expected": "accept",
+    "verdict": "accept",
+    "status": "correct",
+    "retry": false
+  },
+  {
+    "test": "perf/magma-string-pair-n9",
+    "expected": "accept",
+    "verdict": "accept",
+    "status": "correct",
+    "retry": false
+  },
+  {
+    "test": "perf/many-universe-instances",
+    "expected": "accept",
+    "verdict": "accept",
+    "status": "correct",
+    "retry": false
+  },
+  {
+    "test": "perf/proj-app-lazy-delta",
+    "expected": "accept",
+    "verdict": "accept",
+    "status": "correct",
+    "retry": false
+  },
+  {
+    "test": "perf/proj-applied-struct",
+    "expected": "accept",
+    "verdict": "accept",
+    "status": "correct",
+    "retry": false
+  },
+  {
+    "test": "perf/proj-applied-struct-arg-bad",
+    "expected": "reject",
+    "verdict": "reject",
+    "status": "correct",
+    "retry": false
+  },
+  {
+    "test": "perf/proj-applied-struct-bad",
+    "expected": "reject",
+    "verdict": "reject",
+    "status": "correct",
+    "retry": false
+  },
+  {
+    "test": "perf/proj-cheap-struct",
+    "expected": "accept",
+    "verdict": "accept",
+    "status": "correct",
+    "retry": false
+  },
+  {
+    "test": "perf/proj-lazy-struct",
+    "expected": "accept",
+    "verdict": "accept",
+    "status": "correct",
+    "retry": false
+  },
+  {
+    "test": "perf/proj-stuck-struct",
+    "expected": "accept",
+    "verdict": "accept",
+    "status": "correct",
+    "retry": false
+  },
+  {
+    "test": "perf/prop-struct-projections",
+    "expected": "accept",
+    "verdict": "accept",
+    "status": "correct",
+    "retry": false
+  },
+  {
+    "test": "perf/refute-cheap-first",
+    "expected": "reject",
+    "verdict": "reject",
+    "status": "correct",
+    "retry": false
+  },
+  {
+    "test": "perf/refute-cheap-last",
+    "expected": "reject",
+    "verdict": "reject",
+    "status": "correct",
+    "retry": false
+  },
+  {
+    "test": "perf/repeated-subproblem",
+    "expected": "accept",
+    "verdict": "accept",
+    "status": "correct",
+    "retry": false
+  },
+  {
+    "test": "perf/shared-subterm",
+    "expected": "accept",
+    "verdict": "accept",
+    "status": "correct",
+    "retry": false
+  },
+  {
+    "test": "perf/shared-type-let",
+    "expected": "accept",
+    "verdict": "accept",
+    "status": "correct",
+    "retry": false
+  },
+  {
+    "test": "perf/shared-type-nested",
+    "expected": "accept",
+    "verdict": "accept",
+    "status": "correct",
+    "retry": false
+  },
+  {
+    "test": "perf/shift-cascade",
+    "expected": "accept",
+    "verdict": "accept",
+    "status": "correct",
+    "retry": false
+  },
+  {
+    "test": "perf/short-circuit-and",
+    "expected": "accept",
+    "verdict": "accept",
+    "status": "correct",
+    "retry": false
+  },
+  {
+    "test": "perf/short-circuit-and-bad",
+    "expected": "reject",
+    "verdict": "reject",
+    "status": "correct",
+    "retry": false
+  },
+  {
+    "test": "perf/unfold-before-literal",
+    "expected": "accept",
+    "verdict": "accept",
+    "status": "correct",
+    "retry": false
+  },
+  {
+    "test": "perf/unfold-before-literal-bad",
+    "expected": "reject",
+    "verdict": "reject",
+    "status": "correct",
+    "retry": false
+  },
+  {
+    "test": "perf/unfold-before-literal-fallback",
+    "expected": "accept",
+    "verdict": "accept",
+    "status": "correct",
+    "retry": false
+  },
+  {
+    "test": "perf/unit-like-eta-fail",
+    "expected": "accept",
+    "verdict": "accept",
+    "status": "correct",
+    "retry": false
+  },
+  {
+    "test": "perf/unit-like-eta-nested",
+    "expected": "accept",
+    "verdict": "accept",
+    "status": "correct",
+    "retry": false
+  },
+  {
+    "test": "perf/unroll-versus-evaluate",
+    "expected": "accept",
+    "verdict": "accept",
+    "status": "correct",
+    "retry": false
+  },
+  {
+    "test": "reachability",
+    "expected": "accept",
+    "verdict": "accept",
+    "status": "correct",
+    "retry": false
+  },
+  {
+    "test": "renovation/001_ImpTrue",
+    "expected": "accept",
+    "verdict": "accept",
+    "status": "correct",
+    "retry": false
+  },
+  {
+    "test": "renovation/002_ImpExists",
+    "expected": "accept",
+    "verdict": "accept",
+    "status": "correct",
+    "retry": false
+  },
+  {
+    "test": "renovation/003_PredExists",
+    "expected": "reject",
+    "verdict": "reject",
+    "status": "correct",
+    "retry": false
+  },
+  {
+    "test": "renovation/004_ImpAnySort",
+    "expected": "accept",
+    "verdict": "accept",
+    "status": "correct",
+    "retry": false
+  },
+  {
+    "test": "renovation/005_PredAnySort",
+    "expected": "reject",
+    "verdict": "reject",
+    "status": "correct",
+    "retry": false
+  },
+  {
+    "test": "renovation/006_PredAnd",
+    "expected": "accept",
+    "verdict": "accept",
+    "status": "correct",
+    "retry": false
+  },
+  {
+    "test": "renovation/007_ImpType",
+    "expected": "reject",
+    "verdict": "reject",
+    "status": "correct",
+    "retry": false
+  },
+  {
+    "test": "renovation/008_ImpSort",
+    "expected": "reject",
+    "verdict": "reject",
+    "status": "correct",
+    "retry": false
+  },
+  {
+    "test": "renovation/009_ImpFalseLarge",
+    "expected": "reject",
+    "verdict": "reject",
+    "status": "correct",
+    "retry": false
+  },
+  {
+    "test": "renovation/010_ImpAndProj",
+    "expected": "reject",
+    "verdict": "reject",
+    "status": "correct",
+    "retry": false
+  },
+  {
+    "test": "renovation/011_ImpMutB",
+    "expected": "accept",
+    "verdict": "accept",
+    "status": "correct",
+    "retry": false
+  },
+  {
+    "test": "renovation/012_PredMutB",
+    "expected": "reject",
+    "verdict": "reject",
+    "status": "correct",
+    "retry": false
+  },
+  {
+    "test": "renovation/013_LBool",
+    "expected": "accept",
+    "verdict": "accept",
+    "status": "correct",
+    "retry": false
+  },
+  {
+    "test": "renovation/014_SBool",
+    "expected": "accept",
+    "verdict": "accept",
+    "status": "correct",
+    "retry": false
+  },
+  {
+    "test": "renovation/015_SBoolLargeRec",
+    "expected": "reject",
+    "verdict": "reject",
+    "status": "correct",
+    "retry": false
+  },
+  {
+    "test": "renovation/016_SBoolRules",
+    "expected": "reject",
+    "verdict": "reject",
+    "status": "correct",
+    "retry": false
+  },
+  {
+    "test": "renovation/017_lBoolElim",
+    "expected": "accept",
+    "verdict": "accept",
+    "status": "correct",
+    "retry": false
+  },
+  {
+    "test": "renovation/018_LOr",
+    "expected": "reject",
+    "verdict": "reject",
+    "status": "correct",
+    "retry": false
+  },
+  {
+    "test": "renovation/019_SOr",
+    "expected": "accept",
+    "verdict": "accept",
+    "status": "correct",
+    "retry": false
+  },
+  {
+    "test": "renovation/020_LFalse",
+    "expected": "accept",
+    "verdict": "accept",
+    "status": "correct",
+    "retry": false
+  },
+  {
+    "test": "renovation/021_LTrueK",
+    "expected": "accept",
+    "verdict": "accept",
+    "status": "correct",
+    "retry": false
+  },
+  {
+    "test": "renovation/022_LTrueEta",
+    "expected": "accept",
+    "verdict": "accept",
+    "status": "correct",
+    "retry": false
+  },
+  {
+    "test": "renovation/023_LTrueNone",
+    "expected": "reject",
+    "verdict": "reject",
+    "status": "correct",
+    "retry": false
+  },
+  {
+    "test": "renovation/024_LAnd",
+    "expected": "accept",
+    "verdict": "accept",
+    "status": "correct",
+    "retry": false
+  },
+  {
+    "test": "renovation/025_LAndNoEta",
+    "expected": "reject",
+    "verdict": "reject",
+    "status": "correct",
+    "retry": false
+  },
+  {
+    "test": "renovation/026_LRec",
+    "expected": "reject",
+    "verdict": "reject",
+    "status": "correct",
+    "retry": false
+  },
+  {
+    "test": "renovation/027_LAcc",
+    "expected": "reject",
+    "verdict": "reject",
+    "status": "correct",
+    "retry": false
+  },
+  {
+    "test": "renovation/028_SAcc",
+    "expected": "accept",
+    "verdict": "accept",
+    "status": "correct",
+    "retry": false
+  },
+  {
+    "test": "renovation/029_LMutFalseB",
+    "expected": "reject",
+    "verdict": "reject",
+    "status": "correct",
+    "retry": false
+  },
+  {
+    "test": "renovation/030_LMutB",
+    "expected": "accept",
+    "verdict": "accept",
+    "status": "correct",
+    "retry": false
+  },
+  {
+    "test": "renovation/031_LMixB",
+    "expected": "reject",
+    "verdict": "reject",
+    "status": "correct",
+    "retry": false
+  },
+  {
+    "test": "renovation/032_LPolyTwo",
+    "expected": "reject",
+    "verdict": "reject",
+    "status": "correct",
+    "retry": false
+  },
+  {
+    "test": "renovation/033_SPolyTwo",
+    "expected": "accept",
+    "verdict": "accept",
+    "status": "correct",
+    "retry": false
+  },
+  {
+    "test": "renovation/034_LPolyMax",
+    "expected": "accept",
+    "verdict": "accept",
+    "status": "correct",
+    "retry": false
+  },
+  {
+    "test": "renovation/035_LPolySucc",
+    "expected": "accept",
+    "verdict": "accept",
+    "status": "correct",
+    "retry": false
+  },
+  {
+    "test": "renovation/036_LPolyUnit",
+    "expected": "accept",
+    "verdict": "accept",
+    "status": "correct",
+    "retry": false
+  },
+  {
+    "test": "renovation/037_LNameV",
+    "expected": "accept",
+    "verdict": "accept",
+    "status": "correct",
+    "retry": false
+  },
+  {
+    "test": "renovation/038_LNameU",
+    "expected": "accept",
+    "verdict": "accept",
+    "status": "correct",
+    "retry": false
+  },
+  {
+    "test": "renovation/039_LNameU1",
+    "expected": "accept",
+    "verdict": "accept",
+    "status": "correct",
+    "retry": false
+  },
+  {
+    "test": "renovation/040_KEq",
+    "expected": "accept",
+    "verdict": "accept",
+    "status": "correct",
+    "retry": false
+  },
+  {
+    "test": "renovation/041_kEqK",
+    "expected": "accept",
+    "verdict": "accept",
+    "status": "correct",
+    "retry": false
+  },
+  {
+    "test": "renovation/042_SEq",
+    "expected": "accept",
+    "verdict": "accept",
+    "status": "correct",
+    "retry": false
+  },
+  {
+    "test": "renovation/043_LEqNoK",
+    "expected": "reject",
+    "verdict": "reject",
+    "status": "correct",
+    "retry": false
+  },
+  {
+    "test": "renovation/044_KTrue",
+    "expected": "accept",
+    "verdict": "accept",
+    "status": "correct",
+    "retry": false
+  },
+  {
+    "test": "renovation/045_KType",
+    "expected": "reject",
+    "verdict": "reject",
+    "status": "correct",
+    "retry": false
+  },
+  {
+    "test": "renovation/046_KSort",
+    "expected": "reject",
+    "verdict": "reject",
+    "status": "correct",
+    "retry": false
+  },
+  {
+    "test": "renovation/047_KTwo",
+    "expected": "reject",
+    "verdict": "reject",
+    "status": "correct",
+    "retry": false
+  },
+  {
+    "test": "renovation/048_KEmpty",
+    "expected": "reject",
+    "verdict": "reject",
+    "status": "correct",
+    "retry": false
+  },
+  {
+    "test": "renovation/049_KField",
+    "expected": "reject",
+    "verdict": "reject",
+    "status": "correct",
+    "retry": false
+  },
+  {
+    "test": "renovation/050_KIndexField",
+    "expected": "reject",
+    "verdict": "reject",
+    "status": "correct",
+    "retry": false
+  },
+  {
+    "test": "renovation/051_KMutFirstB",
+    "expected": "reject",
+    "verdict": "reject",
+    "status": "correct",
+    "retry": false
+  },
+  {
+    "test": "renovation/052_KMutSecondB",
+    "expected": "reject",
+    "verdict": "reject",
+    "status": "correct",
+    "retry": false
+  },
+  {
+    "test": "renovation/053_KRecNotK",
+    "expected": "reject",
+    "verdict": "reject",
+    "status": "correct",
+    "retry": false
+  },
+  {
+    "test": "renovation/054_KRecK",
+    "expected": "reject",
+    "verdict": "reject",
+    "status": "correct",
+    "retry": false
+  },
+  {
+    "test": "renovation/055_PPair",
+    "expected": "accept",
+    "verdict": "accept",
+    "status": "correct",
+    "retry": false
+  },
+  {
+    "test": "renovation/056_pPairFst",
+    "expected": "accept",
+    "verdict": "accept",
+    "status": "correct",
+    "retry": false
+  },
+  {
+    "test": "renovation/057_PNoProj",
+    "expected": "accept",
+    "verdict": "accept",
+    "status": "correct",
+    "retry": false
+  },
+  {
+    "test": "renovation/058_pNoProjFst",
+    "expected": "reject",
+    "verdict": "reject",
+    "status": "correct",
+    "retry": false
+  },
+  {
+    "test": "renovation/059_PTwoCtors",
+    "expected": "reject",
+    "verdict": "reject",
+    "status": "correct",
+    "retry": false
+  },
+  {
+    "test": "renovation/060_PNoCtors",
+    "expected": "reject",
+    "verdict": "reject",
+    "status": "correct",
+    "retry": false
+  },
+  {
+    "test": "renovation/061_PIndexed",
+    "expected": "reject",
+    "verdict": "reject",
+    "status": "correct",
+    "retry": false
+  },
+  {
+    "test": "renovation/062_lAndLeft",
+    "expected": "accept",
+    "verdict": "accept",
+    "status": "correct",
+    "retry": false
+  },
+  {
+    "test": "renovation/063_ImpAnd",
+    "expected": "accept",
+    "verdict": "accept",
+    "status": "correct",
+    "retry": false
+  },
+  {
+    "test": "renovation/064_impAndLeft",
+    "expected": "reject",
+    "verdict": "reject",
+    "status": "correct",
+    "retry": false
+  },
+  {
+    "test": "renovation/065_impExistsWit",
+    "expected": "reject",
+    "verdict": "reject",
+    "status": "correct",
+    "retry": false
+  },
+  {
+    "test": "renovation/066_PBox",
+    "expected": "accept",
+    "verdict": "accept",
+    "status": "correct",
+    "retry": false
+  },
+  {
+    "test": "renovation/067_pBoxGet",
+    "expected": "accept",
+    "verdict": "accept",
+    "status": "correct",
+    "retry": false
+  },
+  {
+    "test": "renovation/068_PAndNoEta",
+    "expected": "accept",
+    "verdict": "accept",
+    "status": "correct",
+    "retry": false
+  },
+  {
+    "test": "renovation/069_pAndNoEtaRight",
+    "expected": "accept",
+    "verdict": "accept",
+    "status": "correct",
+    "retry": false
+  },
+  {
+    "test": "renovation/070_pPairEta",
+    "expected": "accept",
+    "verdict": "accept",
+    "status": "correct",
+    "retry": false
+  },
+  {
+    "test": "renovation/071_pBoxEta",
+    "expected": "accept",
+    "verdict": "accept",
+    "status": "correct",
+    "retry": false
+  },
+  {
+    "test": "renovation/072_NEPair",
+    "expected": "accept",
+    "verdict": "accept",
+    "status": "correct",
+    "retry": false
+  },
+  {
+    "test": "renovation/073_nEPairEta",
+    "expected": "reject",
+    "verdict": "reject",
+    "status": "correct",
+    "retry": false
+  },
+  {
+    "test": "renovation/074_ENoProj",
+    "expected": "reject",
+    "verdict": "reject",
+    "status": "correct",
+    "retry": false
+  },
+  {
+    "test": "renovation/075_ERec",
+    "expected": "reject",
+    "verdict": "reject",
+    "status": "correct",
+    "retry": false
+  },
+  {
+    "test": "renovation/076_PRec",
+    "expected": "accept",
+    "verdict": "accept",
+    "status": "correct",
+    "retry": false
+  },
+  {
+    "test": "renovation/077_EUnit",
+    "expected": "accept",
+    "verdict": "accept",
+    "status": "correct",
+    "retry": false
+  },
+  {
+    "test": "renovation/078_eUnitEq",
+    "expected": "accept",
+    "verdict": "accept",
+    "status": "correct",
+    "retry": false
+  },
+  {
+    "test": "renovation/079_eUnitMk",
+    "expected": "accept",
+    "verdict": "accept",
+    "status": "correct",
+    "retry": false
+  },
+  {
+    "test": "renovation/080_NEUnit",
+    "expected": "accept",
+    "verdict": "accept",
+    "status": "correct",
+    "retry": false
+  },
+  {
+    "test": "renovation/081_nEUnitEq",
+    "expected": "reject",
+    "verdict": "reject",
+    "status": "correct",
+    "retry": false
+  },
+  {
+    "test": "renovation/082_nEUnitMk",
+    "expected": "reject",
+    "verdict": "reject",
+    "status": "correct",
+    "retry": false
+  },
+  {
+    "test": "renovation/083_NPUnit",
+    "expected": "accept",
+    "verdict": "accept",
+    "status": "correct",
+    "retry": false
+  },
+  {
+    "test": "renovation/084_nPUnitEq",
+    "expected": "reject",
+    "verdict": "reject",
+    "status": "correct",
+    "retry": false
+  },
+  {
+    "test": "renovation/085_MaybeProp",
+    "expected": "accept",
+    "verdict": "accept",
+    "status": "correct",
+    "retry": false
+  },
+  {
+    "test": "renovation/086_projMaybeProp",
+    "expected": "accept",
+    "verdict": "accept",
+    "status": "correct",
+    "retry": false
+  },
+  {
+    "test": "renovation/087_projMaybePropPast",
+    "expected": "accept",
+    "verdict": "accept",
+    "status": "correct",
+    "retry": false
+  },
+  {
+    "test": "renovation/088_MaybePropBox",
+    "expected": "accept",
+    "verdict": "accept",
+    "status": "correct",
+    "retry": false
+  },
+  {
+    "test": "renovation/089_maybePropBoxGet",
+    "expected": "accept",
+    "verdict": "accept",
+    "status": "correct",
+    "retry": false
+  },
+  {
+    "test": "renovation/090_MaybePropBoxNoEta",
+    "expected": "reject",
+    "verdict": "reject",
+    "status": "correct",
+    "retry": false
+  },
+  {
+    "test": "renovation/091_andMajorEta",
+    "expected": "accept",
+    "verdict": "accept",
+    "status": "correct",
+    "retry": false
+  },
+  {
+    "test": "renovation/092_andMajorNoWhnf",
+    "expected": "accept",
+    "verdict": "accept",
+    "status": "correct",
+    "retry": false
+  },
+  {
+    "test": "renovation/093_pPairMajorEta",
+    "expected": "accept",
+    "verdict": "accept",
+    "status": "correct",
+    "retry": false
+  },
+  {
+    "test": "renovation/094_nEPairMajorEta",
+    "expected": "reject",
+    "verdict": "reject",
+    "status": "correct",
+    "retry": false
+  },
+  {
+    "test": "renovation/095_andMajorEtaIota",
+    "expected": "accept",
+    "verdict": "accept",
+    "status": "correct",
+    "retry": false
+  },
+  {
+    "test": "renovation/096_PSigmaLike",
+    "expected": "accept",
+    "verdict": "accept",
+    "status": "correct",
+    "retry": false
+  },
+  {
+    "test": "renovation/097_pSigmaLikePropMajorEta",
+    "expected": "accept",
+    "verdict": "accept",
+    "status": "correct",
+    "retry": false
+  },
+  {
+    "test": "renovation/098_pSigmaLikeTypeMajorEta",
+    "expected": "accept",
+    "verdict": "accept",
+    "status": "correct",
+    "retry": false
+  },
+  {
+    "test": "renovation/099_NTree",
+    "expected": "accept",
+    "verdict": "accept",
+    "status": "correct",
+    "retry": false
+  },
+  {
+    "test": "renovation/100_NTreeSmall",
+    "expected": "accept",
+    "verdict": "accept",
+    "status": "correct",
+    "retry": false
+  },
+  {
+    "test": "renovation/101_NBTree",
+    "expected": "accept",
+    "verdict": "accept",
+    "status": "correct",
+    "retry": false
+  },
+  {
+    "test": "renovation/102_NBProj",
+    "expected": "accept",
+    "verdict": "accept",
+    "status": "correct",
+    "retry": false
+  },
+  {
+    "test": "renovation/103_NBEta",
+    "expected": "reject",
+    "verdict": "reject",
+    "status": "correct",
+    "retry": false
+  },
+  {
+    "test": "renovation/104_NPTree",
+    "expected": "accept",
+    "verdict": "accept",
+    "status": "correct",
+    "retry": false
+  },
+  {
+    "test": "renovation/106_levelImaxRightOne",
+    "expected": "accept",
+    "verdict": "accept",
+    "status": "correct",
+    "retry": false
+  },
+  {
+    "test": "renovation/107_levelImaxRightSucc",
+    "expected": "accept",
+    "verdict": "accept",
+    "status": "correct",
+    "retry": false
+  },
+  {
+    "test": "renovation/108_levelImaxRightMaxSucc",
+    "expected": "accept",
+    "verdict": "accept",
+    "status": "correct",
+    "retry": false
+  },
+  {
+    "test": "renovation/109_levelImaxAbsorbRight",
+    "expected": "accept",
+    "verdict": "accept",
+    "status": "correct",
+    "retry": false
+  },
+  {
+    "test": "renovation/110_levelImaxAbsorbLeft",
+    "expected": "accept",
+    "verdict": "accept",
+    "status": "correct",
+    "retry": false
+  },
+  {
+    "test": "renovation/111_levelImaxSameRight",
+    "expected": "accept",
+    "verdict": "accept",
+    "status": "correct",
+    "retry": false
+  },
+  {
+    "test": "renovation/112_levelImaxTwice",
+    "expected": "accept",
+    "verdict": "accept",
+    "status": "correct",
+    "retry": false
+  },
+  {
+    "test": "renovation/113_levelImaxDistribLeft",
+    "expected": "accept",
+    "verdict": "accept",
+    "status": "correct",
+    "retry": false
+  },
+  {
+    "test": "renovation/114_levelImaxDistribRight",
+    "expected": "accept",
+    "verdict": "accept",
+    "status": "correct",
+    "retry": false
+  },
+  {
+    "test": "renovation/115_levelImaxNested",
+    "expected": "accept",
+    "verdict": "accept",
+    "status": "correct",
+    "retry": false
+  },
+  {
+    "test": "renovation/116_levelImaxLeMax",
+    "expected": "accept",
+    "verdict": "accept",
+    "status": "correct",
+    "retry": false
+  },
+  {
+    "test": "renovation/117_levelImaxIsNotMax",
+    "expected": "reject",
+    "verdict": "reject",
+    "status": "correct",
+    "retry": false
+  },
+  {
+    "test": "renovation/118_levelImaxNotComm",
+    "expected": "reject",
+    "verdict": "reject",
+    "status": "correct",
+    "retry": false
+  },
+  {
+    "test": "renovation/119_levelImaxNotAssoc",
+    "expected": "reject",
+    "verdict": "reject",
+    "status": "correct",
+    "retry": false
+  },
+  {
+    "test": "renovation/120_levelMaxImaxNotAbsorb",
+    "expected": "reject",
+    "verdict": "reject",
+    "status": "correct",
+    "retry": false
+  },
+  {
+    "test": "renovation/121_levelImaxNotRight",
+    "expected": "reject",
+    "verdict": "reject",
+    "status": "correct",
+    "retry": false
+  },
+  {
+    "test": "renovation/122_levelImaxNotGeLeft",
+    "expected": "reject",
+    "verdict": "reject",
+    "status": "correct",
+    "retry": false
+  },
+  {
+    "test": "renovation/123_levelImaxSuccSelfMaxOne",
+    "expected": "accept",
+    "verdict": "accept",
+    "status": "correct",
+    "retry": false
+  },
+  {
+    "test": "renovation/124_levelBasPair",
+    "expected": "accept",
+    "verdict": "accept",
+    "status": "correct",
+    "retry": false
+  },
+  {
+    "test": "renovation/125_levelBasPairLe",
+    "expected": "accept",
+    "verdict": "accept",
+    "status": "correct",
+    "retry": false
+  },
+  {
+    "test": "renovation/126_levelImaxSuccSelfNot",
+    "expected": "reject",
+    "verdict": "reject",
+    "status": "correct",
+    "retry": false
+  },
+  {
+    "test": "renovation/127_levelBasPairOffByOne",
+    "expected": "reject",
+    "verdict": "reject",
+    "status": "correct",
+    "retry": false
+  },
+  {
+    "test": "renovation/128_unitLikePi",
+    "expected": "accept",
+    "verdict": "accept",
+    "status": "correct",
+    "retry": false
+  },
+  {
+    "test": "renovation/129_unitLikeStruct",
+    "expected": "accept",
+    "verdict": "accept",
+    "status": "correct",
+    "retry": false
+  },
+  {
+    "test": "renovation/130_unitLikeProofField",
+    "expected": "accept",
+    "verdict": "accept",
+    "status": "correct",
+    "retry": false
+  },
+  {
+    "test": "renovation/131_unitLikeNested",
+    "expected": "accept",
+    "verdict": "accept",
+    "status": "correct",
+    "retry": false
+  },
+  {
+    "test": "renovation/132_notUnitLikeStruct",
+    "expected": "reject",
+    "verdict": "reject",
+    "status": "correct",
+    "retry": false
+  },
+  {
+    "test": "renovation/133_notUnitLikePi",
+    "expected": "reject",
+    "verdict": "reject",
+    "status": "correct",
+    "retry": false
+  },
+  {
+    "test": "renovation/134_UnitFieldNoEta",
+    "expected": "accept",
+    "verdict": "accept",
+    "status": "correct",
+    "retry": false
+  },
+  {
+    "test": "renovation/135_notUnitLikeNoEta",
+    "expected": "reject",
+    "verdict": "reject",
+    "status": "correct",
+    "retry": false
+  },
+  {
+    "test": "renovation/136_etaCtor",
+    "expected": "accept",
+    "verdict": "accept",
+    "status": "correct",
+    "retry": false
+  },
+  {
+    "test": "renovation/137_etaRecStruct",
+    "expected": "accept",
+    "verdict": "accept",
+    "status": "correct",
+    "retry": false
+  },
+  {
+    "test": "renovation/138_etaRuleK",
+    "expected": "accept",
+    "verdict": "accept",
+    "status": "correct",
+    "retry": false
+  },
+  {
+    "test": "renovation/139_CtorNoEtaT",
+    "expected": "accept",
+    "verdict": "accept",
+    "status": "correct",
+    "retry": false
+  },
+  {
+    "test": "renovation/140_etaCtorNoEta",
+    "expected": "reject",
+    "verdict": "reject",
+    "status": "correct",
+    "retry": false
+  },
+  {
+    "test": "renovation/141_etaRecNoEta",
+    "expected": "reject",
+    "verdict": "reject",
+    "status": "correct",
+    "retry": false
+  },
+  {
+    "test": "renovation/142_quotOfPropIsType",
+    "expected": "accept",
+    "verdict": "accept",
+    "status": "correct",
+    "retry": false
+  },
+  {
+    "test": "renovation/143_quotOfPropNoProofIrrel",
+    "expected": "reject",
+    "verdict": "reject",
+    "status": "correct",
+    "retry": false
+  },
+  {
+    "test": "renovation/144_quotLiftNoProofIrrel",
+    "expected": "reject",
+    "verdict": "reject",
+    "status": "correct",
+    "retry": false
+  },
+  {
+    "test": "renovation/145_quotLiftDefNoProofIrrel",
+    "expected": "reject",
+    "verdict": "reject",
+    "status": "correct",
+    "retry": false
+  },
+  {
+    "test": "renovation/146_quotLiftMk",
+    "expected": "accept",
+    "verdict": "accept",
+    "status": "correct",
+    "retry": false
+  },
+  {
+    "test": "renovation/147_quotLiftTrans",
+    "expected": "reject",
+    "verdict": "reject",
+    "status": "correct",
+    "retry": false
+  },
+  {
+    "test": "renovation/148_byteArraySize",
+    "expected": "accept",
+    "verdict": "accept",
+    "status": "correct",
+    "retry": false
+  },
+  {
+    "test": "renovation/149_byteArraySizeEmpty",
+    "expected": "accept",
+    "verdict": "accept",
+    "status": "correct",
+    "retry": false
+  },
+  {
+    "test": "renovation/150_byteArrayGet",
+    "expected": "accept",
+    "verdict": "accept",
+    "status": "correct",
+    "retry": false
+  },
+  {
+    "test": "renovation/151_byteArrayGetHex",
+    "expected": "accept",
+    "verdict": "accept",
+    "status": "correct",
+    "retry": false
+  },
+  {
+    "test": "renovation/152_byteArrayGetOutOfBounds",
+    "expected": "accept",
+    "verdict": "accept",
+    "status": "correct",
+    "retry": false
+  },
+  {
+    "test": "renovation/153_byteArraySizeWrong",
+    "expected": "reject",
+    "verdict": "reject",
+    "status": "correct",
+    "retry": false
+  },
+  {
+    "test": "renovation/154_byteArrayGetWrong",
+    "expected": "reject",
+    "verdict": "reject",
+    "status": "correct",
+    "retry": false
+  },
+  {
+    "test": "renovation/155_byteArrayGetOutOfBoundsWrong",
+    "expected": "reject",
+    "verdict": "reject",
+    "status": "correct",
+    "retry": false
+  },
+  {
+    "test": "renovation/156_byteArrayNe",
+    "expected": "reject",
+    "verdict": "reject",
+    "status": "correct",
+    "retry": false
+  },
+  {
+    "test": "renovation/157_byteArrayMk",
+    "expected": "accept",
+    "verdict": "accept",
+    "status": "correct",
+    "retry": false
+  },
+  {
+    "test": "renovation/158_byteArrayData",
+    "expected": "accept",
+    "verdict": "accept",
+    "status": "correct",
+    "retry": false
+  },
+  {
+    "test": "renovation/159_byteArrayCasesOn",
+    "expected": "accept",
+    "verdict": "accept",
+    "status": "correct",
+    "retry": false
+  },
+  {
+    "test": "renovation/160_byteArrayDecide",
+    "expected": "accept",
+    "verdict": "accept",
+    "status": "correct",
+    "retry": false
+  },
+  {
+    "test": "renovation/161_stringToByteArray",
+    "expected": "accept",
+    "verdict": "accept",
+    "status": "correct",
+    "retry": false
+  },
+  {
+    "test": "renovation/162_stringToByteArrayLatin1",
+    "expected": "reject",
+    "verdict": "reject",
+    "status": "correct",
+    "retry": false
+  },
+  {
+    "test": "renovation/163_stringToByteArraySize",
+    "expected": "accept",
+    "verdict": "accept",
+    "status": "correct",
+    "retry": false
+  },
+  {
+    "test": "renovation/164_byteArrayHexEscaped",
+    "expected": "accept",
+    "verdict": "accept",
+    "status": "correct",
+    "retry": false
+  },
+  {
+    "test": "renovation/165_byteArrayHexUpper",
+    "expected": "reject",
+    "verdict": "reject",
+    "status": "correct",
+    "retry": false
+  },
+  {
+    "test": "renovation/166_byteArrayHexOdd",
+    "expected": "reject",
+    "verdict": "reject",
+    "status": "correct",
+    "retry": false
+  },
+  {
+    "test": "renovation/167_byteArrayHexNonHex",
+    "expected": "reject",
+    "verdict": "reject",
+    "status": "correct",
+    "retry": false
+  },
+  {
+    "test": "renovation/168_byteArrayHexPrefix",
+    "expected": "reject",
+    "verdict": "reject",
+    "status": "correct",
+    "retry": false
+  },
+  {
+    "test": "renovation/169_byteArrayNotString",
+    "expected": "reject",
+    "verdict": "reject",
+    "status": "correct",
+    "retry": false
+  },
+  {
+    "test": "std",
+    "expected": "accept",
+    "verdict": "accept",
+    "status": "correct",
+    "retry": false
+  },
+  {
+    "test": "tutorial/001_basicDef",
+    "expected": "accept",
+    "verdict": "accept",
+    "status": "correct",
+    "retry": false
+  },
+  {
+    "test": "tutorial/002_badDef",
+    "expected": "reject",
+    "verdict": "reject",
+    "status": "correct",
+    "retry": false
+  },
+  {
+    "test": "tutorial/003_arrowType",
+    "expected": "accept",
+    "verdict": "accept",
+    "status": "correct",
+    "retry": false
+  },
+  {
+    "test": "tutorial/004_dependentType",
+    "expected": "accept",
+    "verdict": "accept",
+    "status": "correct",
+    "retry": false
+  },
+  {
+    "test": "tutorial/005_constType",
+    "expected": "accept",
+    "verdict": "accept",
+    "status": "correct",
+    "retry": false
+  },
+  {
+    "test": "tutorial/006_betaReduction",
+    "expected": "accept",
+    "verdict": "accept",
+    "status": "correct",
+    "retry": false
+  },
+  {
+    "test": "tutorial/007_betaReduction2",
+    "expected": "accept",
+    "verdict": "accept",
+    "status": "correct",
+    "retry": false
+  },
+  {
+    "test": "tutorial/008_forallSortWhnf",
+    "expected": "accept",
+    "verdict": "accept",
+    "status": "correct",
+    "retry": false
+  },
+  {
+    "test": "tutorial/009_forallSortBad",
+    "expected": "reject",
+    "verdict": "reject",
+    "status": "correct",
+    "retry": false
+  },
+  {
+    "test": "tutorial/010_nonTypeType",
+    "expected": "reject",
+    "verdict": "reject",
+    "status": "correct",
+    "retry": false
+  },
+  {
+    "test": "tutorial/011_nonTypeAxiom",
+    "expected": "reject",
+    "verdict": "reject",
+    "status": "correct",
+    "retry": false
+  },
+  {
+    "test": "tutorial/012_nonPropThm",
+    "expected": "reject",
+    "verdict": "reject",
+    "status": "correct",
+    "retry": false
+  },
+  {
+    "test": "tutorial/013_thmProof",
+    "expected": "accept",
+    "verdict": "accept",
+    "status": "correct",
+    "retry": false
+  },
+  {
+    "test": "tutorial/014_selfProof",
+    "expected": "reject",
+    "verdict": "reject",
+    "status": "correct",
+    "retry": false
+  },
+  {
+    "test": "tutorial/015_levelComp1",
+    "expected": "accept",
+    "verdict": "accept",
+    "status": "correct",
+    "retry": false
+  },
+  {
+    "test": "tutorial/016_levelComp2",
+    "expected": "accept",
+    "verdict": "accept",
+    "status": "correct",
+    "retry": false
+  },
+  {
+    "test": "tutorial/017_levelComp3",
+    "expected": "accept",
+    "verdict": "accept",
+    "status": "correct",
+    "retry": false
+  },
+  {
+    "test": "tutorial/018_levelParams",
+    "expected": "accept",
+    "verdict": "accept",
+    "status": "correct",
+    "retry": false
+  },
+  {
+    "test": "tutorial/019_tut06_bad01",
+    "expected": "reject",
+    "verdict": "reject",
+    "status": "correct",
+    "retry": false
+  },
+  {
+    "test": "tutorial/020_levelComp4",
+    "expected": "accept",
+    "verdict": "accept",
+    "status": "correct",
+    "retry": false
+  },
+  {
+    "test": "tutorial/021_levelComp5",
+    "expected": "accept",
+    "verdict": "accept",
+    "status": "correct",
+    "retry": false
+  },
+  {
+    "test": "tutorial/022_imax1",
+    "expected": "accept",
+    "verdict": "accept",
+    "status": "correct",
+    "retry": false
+  },
+  {
+    "test": "tutorial/023_imax2",
+    "expected": "accept",
+    "verdict": "accept",
+    "status": "correct",
+    "retry": false
+  },
+  {
+    "test": "tutorial/024_levelMaxComm",
+    "expected": "accept",
+    "verdict": "accept",
+    "status": "correct",
+    "retry": false
+  },
+  {
+    "test": "tutorial/025_levelMaxAssoc",
+    "expected": "accept",
+    "verdict": "accept",
+    "status": "correct",
+    "retry": false
+  },
+  {
+    "test": "tutorial/026_levelMaxIdem",
+    "expected": "accept",
+    "verdict": "accept",
+    "status": "correct",
+    "retry": false
+  },
+  {
+    "test": "tutorial/027_levelMaxAbsorb",
+    "expected": "accept",
+    "verdict": "accept",
+    "status": "correct",
+    "retry": false
+  },
+  {
+    "test": "tutorial/028_inferVar",
+    "expected": "accept",
+    "verdict": "accept",
+    "status": "correct",
+    "retry": false
+  },
+  {
+    "test": "tutorial/029_defEqLambda",
+    "expected": "accept",
+    "verdict": "accept",
+    "status": "correct",
+    "retry": false
+  },
+  {
+    "test": "tutorial/030_peano1",
+    "expected": "accept",
+    "verdict": "accept",
+    "status": "correct",
+    "retry": false
+  },
+  {
+    "test": "tutorial/031_peano2",
+    "expected": "accept",
+    "verdict": "accept",
+    "status": "correct",
+    "retry": false
+  },
+  {
+    "test": "tutorial/032_peano3",
+    "expected": "accept",
+    "verdict": "accept",
+    "status": "correct",
+    "retry": false
+  },
+  {
+    "test": "tutorial/033_letType",
+    "expected": "accept",
+    "verdict": "accept",
+    "status": "correct",
+    "retry": false
+  },
+  {
+    "test": "tutorial/034_letTypeDep",
+    "expected": "accept",
+    "verdict": "accept",
+    "status": "correct",
+    "retry": false
+  },
+  {
+    "test": "tutorial/035_letRed",
+    "expected": "accept",
+    "verdict": "accept",
+    "status": "correct",
+    "retry": false
+  },
+  {
+    "test": "tutorial/036_empty",
+    "expected": "accept",
+    "verdict": "accept",
+    "status": "correct",
+    "retry": false
+  },
+  {
+    "test": "tutorial/037_boolType",
+    "expected": "accept",
+    "verdict": "accept",
+    "status": "correct",
+    "retry": false
+  },
+  {
+    "test": "tutorial/038_twoBool",
+    "expected": "accept",
+    "verdict": "accept",
+    "status": "correct",
+    "retry": false
+  },
+  {
+    "test": "tutorial/039_andType",
+    "expected": "accept",
+    "verdict": "accept",
+    "status": "correct",
+    "retry": false
+  },
+  {
+    "test": "tutorial/040_prodType",
+    "expected": "accept",
+    "verdict": "accept",
+    "status": "correct",
+    "retry": false
+  },
+  {
+    "test": "tutorial/041_pprodType",
+    "expected": "accept",
+    "verdict": "accept",
+    "status": "correct",
+    "retry": false
+  },
+  {
+    "test": "tutorial/042_pUnitType",
+    "expected": "accept",
+    "verdict": "accept",
+    "status": "correct",
+    "retry": false
+  },
+  {
+    "test": "tutorial/043_eqType",
+    "expected": "accept",
+    "verdict": "accept",
+    "status": "correct",
+    "retry": false
+  },
+  {
+    "test": "tutorial/044_natDef",
+    "expected": "accept",
+    "verdict": "accept",
+    "status": "correct",
+    "retry": false
+  },
+  {
+    "test": "tutorial/045_rbTreeDef",
+    "expected": "accept",
+    "verdict": "accept",
+    "status": "correct",
+    "retry": false
+  },
+  {
+    "test": "tutorial/046_inductBadNonSort",
+    "expected": "reject",
+    "verdict": "reject",
+    "status": "correct",
+    "retry": false
+  },
+  {
+    "test": "tutorial/047_inductBadNonSort2",
+    "expected": "reject",
+    "verdict": "reject",
+    "status": "correct",
+    "retry": false
+  },
+  {
+    "test": "tutorial/048_inductLevelParam",
+    "expected": "reject",
+    "verdict": "reject",
+    "status": "correct",
+    "retry": false
+  },
+  {
+    "test": "tutorial/049_inductTooFewParams",
+    "expected": "reject",
+    "verdict": "reject",
+    "status": "correct",
+    "retry": false
+  },
+  {
+    "test": "tutorial/050_inductWrongCtorParams",
+    "expected": "reject",
+    "verdict": "reject",
+    "status": "correct",
+    "retry": false
+  },
+  {
+    "test": "tutorial/051_inductWrongCtorResParams",
+    "expected": "reject",
+    "verdict": "reject",
+    "status": "correct",
+    "retry": false
+  },
+  {
+    "test": "tutorial/052_inductWrongCtorResLevel",
+    "expected": "reject",
+    "verdict": "reject",
+    "status": "correct",
+    "retry": false
+  },
+  {
+    "test": "tutorial/053_inductInIndex",
+    "expected": "reject",
+    "verdict": "reject",
+    "status": "correct",
+    "retry": false
+  },
+  {
+    "test": "tutorial/054_indNeg",
+    "expected": "reject",
+    "verdict": "reject",
+    "status": "correct",
+    "retry": false
+  },
+  {
+    "test": "tutorial/055_reduceCtorParam.mk",
+    "expected": "accept",
+    "verdict": "accept",
+    "status": "correct",
+    "retry": false
+  },
+  {
+    "test": "tutorial/056_reduceCtorType.mk",
+    "expected": "reject",
+    "verdict": "reject",
+    "status": "correct",
+    "retry": false
+  },
+  {
+    "test": "tutorial/057_indNegReducible",
+    "expected": "reject",
+    "verdict": "reject",
+    "status": "correct",
+    "retry": false
+  },
+  {
+    "test": "tutorial/058_predWithTypeField",
+    "expected": "accept",
+    "verdict": "accept",
+    "status": "correct",
+    "retry": false
+  },
+  {
+    "test": "tutorial/059_typeWithTypeField",
+    "expected": "accept",
+    "verdict": "accept",
+    "status": "correct",
+    "retry": false
+  },
+  {
+    "test": "tutorial/060_typeWithTypeFieldPoly",
+    "expected": "accept",
+    "verdict": "accept",
+    "status": "correct",
+    "retry": false
+  },
+  {
+    "test": "tutorial/061_typeWithTooHighTypeField.mk",
+    "expected": "reject",
+    "verdict": "reject",
+    "status": "correct",
+    "retry": false
+  },
+  {
+    "test": "tutorial/062_emptyRec",
+    "expected": "accept",
+    "verdict": "accept",
+    "status": "correct",
+    "retry": false
+  },
+  {
+    "test": "tutorial/063_boolRec",
+    "expected": "accept",
+    "verdict": "accept",
+    "status": "correct",
+    "retry": false
+  },
+  {
+    "test": "tutorial/064_twoBoolRec",
+    "expected": "accept",
+    "verdict": "accept",
+    "status": "correct",
+    "retry": false
+  },
+  {
+    "test": "tutorial/065_andRec",
+    "expected": "accept",
+    "verdict": "accept",
+    "status": "correct",
+    "retry": false
+  },
+  {
+    "test": "tutorial/066_prodRec",
+    "expected": "accept",
+    "verdict": "accept",
+    "status": "correct",
+    "retry": false
+  },
+  {
+    "test": "tutorial/067_pprodRec",
+    "expected": "accept",
+    "verdict": "accept",
+    "status": "correct",
+    "retry": false
+  },
+  {
+    "test": "tutorial/068_punitRec",
+    "expected": "accept",
+    "verdict": "accept",
+    "status": "correct",
+    "retry": false
+  },
+  {
+    "test": "tutorial/069_eqRec",
+    "expected": "accept",
+    "verdict": "accept",
+    "status": "correct",
+    "retry": false
+  },
+  {
+    "test": "tutorial/070_nRec",
+    "expected": "accept",
+    "verdict": "accept",
+    "status": "correct",
+    "retry": false
+  },
+  {
+    "test": "tutorial/071_rbTreeRef",
+    "expected": "accept",
+    "verdict": "accept",
+    "status": "correct",
+    "retry": false
+  },
+  {
+    "test": "tutorial/072_boolPropRec",
+    "expected": "accept",
+    "verdict": "accept",
+    "status": "correct",
+    "retry": false
+  },
+  {
+    "test": "tutorial/073_BogusRecursor",
+    "expected": "reject",
+    "verdict": "reject",
+    "status": "correct",
+    "retry": false
+  },
+  {
+    "test": "tutorial/074_existsRec",
+    "expected": "accept",
+    "verdict": "accept",
+    "status": "correct",
+    "retry": false
+  },
+  {
+    "test": "tutorial/075_typeSingletonRecReduction",
+    "expected": "accept",
+    "verdict": "accept",
+    "status": "correct",
+    "retry": false
+  },
+  {
+    "test": "tutorial/076_sortElimPropRec",
+    "expected": "accept",
+    "verdict": "accept",
+    "status": "correct",
+    "retry": false
+  },
+  {
+    "test": "tutorial/077_sortElimProp2Rec",
+    "expected": "accept",
+    "verdict": "accept",
+    "status": "correct",
+    "retry": false
+  },
+  {
+    "test": "tutorial/078_boolRecEqns",
+    "expected": "accept",
+    "verdict": "accept",
+    "status": "correct",
+    "retry": false
+  },
+  {
+    "test": "tutorial/079_prodRecEqns",
+    "expected": "accept",
+    "verdict": "accept",
+    "status": "correct",
+    "retry": false
+  },
+  {
+    "test": "tutorial/080_nRecReduction",
+    "expected": "accept",
+    "verdict": "accept",
+    "status": "correct",
+    "retry": false
+  },
+  {
+    "test": "tutorial/081_listRecReduction",
+    "expected": "accept",
+    "verdict": "accept",
+    "status": "correct",
+    "retry": false
+  },
+  {
+    "test": "tutorial/082_RBTree.id_spec",
+    "expected": "accept",
+    "verdict": "accept",
+    "status": "correct",
+    "retry": false
+  },
+  {
+    "test": "tutorial/083_And.right",
+    "expected": "accept",
+    "verdict": "accept",
+    "status": "correct",
+    "retry": false
+  },
+  {
+    "test": "tutorial/084_Prod.snd",
+    "expected": "accept",
+    "verdict": "accept",
+    "status": "correct",
+    "retry": false
+  },
+  {
+    "test": "tutorial/085_PProd.snd",
+    "expected": "accept",
+    "verdict": "accept",
+    "status": "correct",
+    "retry": false
+  },
+  {
+    "test": "tutorial/086_PSigma.snd",
+    "expected": "accept",
+    "verdict": "accept",
+    "status": "correct",
+    "retry": false
+  },
+  {
+    "test": "tutorial/087_projOutOfRange",
+    "expected": "reject",
+    "verdict": "reject",
+    "status": "correct",
+    "retry": false
+  },
+  {
+    "test": "tutorial/088_projNotStruct",
+    "expected": "reject",
+    "verdict": "reject",
+    "status": "correct",
+    "retry": false
+  },
+  {
+    "test": "tutorial/089_projProp1",
+    "expected": "reject",
+    "verdict": "reject",
+    "status": "correct",
+    "retry": false
+  },
+  {
+    "test": "tutorial/090_projProp2",
+    "expected": "reject",
+    "verdict": "reject",
+    "status": "correct",
+    "retry": false
+  },
+  {
+    "test": "tutorial/091_projProp3",
+    "expected": "reject",
+    "verdict": "reject",
+    "status": "correct",
+    "retry": false
+  },
+  {
+    "test": "tutorial/092_projProp4",
+    "expected": "reject",
+    "verdict": "reject",
+    "status": "correct",
+    "retry": false
+  },
+  {
+    "test": "tutorial/093_projProp5",
+    "expected": "reject",
+    "verdict": "reject",
+    "status": "correct",
+    "retry": false
+  },
+  {
+    "test": "tutorial/094_projProp6",
+    "expected": "reject",
+    "verdict": "reject",
+    "status": "correct",
+    "retry": false
+  },
+  {
+    "test": "tutorial/095_projDataIndexRec",
+    "expected": "accept",
+    "verdict": "accept",
+    "status": "correct",
+    "retry": false
+  },
+  {
+    "test": "tutorial/096_projIndexData",
+    "expected": "reject",
+    "verdict": "reject",
+    "status": "correct",
+    "retry": false
+  },
+  {
+    "test": "tutorial/097_projIndexData2",
+    "expected": "reject",
+    "verdict": "reject",
+    "status": "correct",
+    "retry": false
+  },
+  {
+    "test": "tutorial/098_projRed",
+    "expected": "accept",
+    "verdict": "accept",
+    "status": "correct",
+    "retry": false
+  },
+  {
+    "test": "tutorial/099_ruleK",
+    "expected": "accept",
+    "verdict": "accept",
+    "status": "correct",
+    "retry": false
+  },
+  {
+    "test": "tutorial/100_ruleKbad",
+    "expected": "reject",
+    "verdict": "reject",
+    "status": "correct",
+    "retry": false
+  },
+  {
+    "test": "tutorial/101_aNatLit",
+    "expected": "accept",
+    "verdict": "accept",
+    "status": "correct",
+    "retry": false
+  },
+  {
+    "test": "tutorial/102_natLitEq",
+    "expected": "accept",
+    "verdict": "accept",
+    "status": "correct",
+    "retry": false
+  },
+  {
+    "test": "tutorial/103_proofIrrelevance",
+    "expected": "accept",
+    "verdict": "accept",
+    "status": "correct",
+    "retry": false
+  },
+  {
+    "test": "tutorial/104_proofIrrelevanceBad",
+    "expected": "reject",
+    "verdict": "reject",
+    "status": "correct",
+    "retry": false
+  },
+  {
+    "test": "tutorial/105_proofIrrelevanceWhnf",
+    "expected": "accept",
+    "verdict": "accept",
+    "status": "correct",
+    "retry": false
+  },
+  {
+    "test": "tutorial/106_proofIrrelevanceUnderBinder",
+    "expected": "accept",
+    "verdict": "accept",
+    "status": "correct",
+    "retry": false
+  },
+  {
+    "test": "tutorial/107_unitEta1",
+    "expected": "accept",
+    "verdict": "accept",
+    "status": "correct",
+    "retry": false
+  },
+  {
+    "test": "tutorial/108_unitEta2",
+    "expected": "accept",
+    "verdict": "accept",
+    "status": "correct",
+    "retry": false
+  },
+  {
+    "test": "tutorial/109_unitEta3",
+    "expected": "accept",
+    "verdict": "accept",
+    "status": "correct",
+    "retry": false
+  },
+  {
+    "test": "tutorial/110_indexedUnitEta",
+    "expected": "reject",
+    "verdict": "reject",
+    "status": "correct",
+    "retry": false
+  },
+  {
+    "test": "tutorial/111_structEta",
+    "expected": "accept",
+    "verdict": "accept",
+    "status": "correct",
+    "retry": false
+  },
+  {
+    "test": "tutorial/112_indexedStructEta",
+    "expected": "reject",
+    "verdict": "reject",
+    "status": "correct",
+    "retry": false
+  },
+  {
+    "test": "tutorial/113_funEta",
+    "expected": "accept",
+    "verdict": "accept",
+    "status": "correct",
+    "retry": false
+  },
+  {
+    "test": "tutorial/114_funEtaDep",
+    "expected": "accept",
+    "verdict": "accept",
+    "status": "correct",
+    "retry": false
+  },
+  {
+    "test": "tutorial/115_funEtaBad",
+    "expected": "reject",
+    "verdict": "reject",
+    "status": "correct",
+    "retry": false
+  },
+  {
+    "test": "tutorial/116_reflOccLeft",
+    "expected": "reject",
+    "verdict": "reject",
+    "status": "correct",
+    "retry": false
+  },
+  {
+    "test": "tutorial/117_reflOccInIndex",
+    "expected": "reject",
+    "verdict": "reject",
+    "status": "correct",
+    "retry": false
+  },
+  {
+    "test": "tutorial/118_reduceCtorParamRefl.mk",
+    "expected": "accept",
+    "verdict": "accept",
+    "status": "correct",
+    "retry": false
+  },
+  {
+    "test": "tutorial/119_reduceCtorParamRefl2.mk",
+    "expected": "accept",
+    "verdict": "accept",
+    "status": "correct",
+    "retry": false
+  },
+  {
+    "test": "tutorial/120_rTreeRec",
+    "expected": "accept",
+    "verdict": "accept",
+    "status": "correct",
+    "retry": false
+  },
+  {
+    "test": "tutorial/121_rtreeRecReduction",
+    "expected": "accept",
+    "verdict": "accept",
+    "status": "correct",
+    "retry": false
+  },
+  {
+    "test": "tutorial/122_accRecType",
+    "expected": "accept",
+    "verdict": "accept",
+    "status": "correct",
+    "retry": false
+  },
+  {
+    "test": "tutorial/123_quotMkType",
+    "expected": "accept",
+    "verdict": "accept",
+    "status": "correct",
+    "retry": false
+  },
+  {
+    "test": "tutorial/124_quotIndType",
+    "expected": "accept",
+    "verdict": "accept",
+    "status": "correct",
+    "retry": false
+  },
+  {
+    "test": "tutorial/125_quotLiftType",
+    "expected": "accept",
+    "verdict": "accept",
+    "status": "correct",
+    "retry": false
+  },
+  {
+    "test": "tutorial/126_quotSoundType",
+    "expected": "accept",
+    "verdict": "accept",
+    "status": "correct",
+    "retry": false
+  },
+  {
+    "test": "tutorial/127_quotLiftReduction",
+    "expected": "accept",
+    "verdict": "accept",
+    "status": "correct",
+    "retry": false
+  },
+  {
+    "test": "tutorial/128_quotIndReduction",
+    "expected": "accept",
+    "verdict": "accept",
+    "status": "correct",
+    "retry": false
+  },
+  {
+    "test": "tutorial/129_dup_defs",
+    "expected": "reject",
+    "verdict": "reject",
+    "status": "correct",
+    "retry": false
+  },
+  {
+    "test": "tutorial/130_dup_ind_def",
+    "expected": "reject",
+    "verdict": "reject",
+    "status": "correct",
+    "retry": false
+  },
+  {
+    "test": "tutorial/131_dup_ctor_def",
+    "expected": "reject",
+    "verdict": "reject",
+    "status": "correct",
+    "retry": false
+  },
+  {
+    "test": "tutorial/132_dup_rec_def",
+    "expected": "reject",
+    "verdict": "reject",
+    "status": "correct",
+    "retry": false
+  },
+  {
+    "test": "tutorial/133_misnamed_rec_user",
+    "expected": "reject",
+    "verdict": "reject",
+    "status": "correct",
+    "retry": false
+  },
+  {
+    "test": "tutorial/134_dup_rec_def2",
+    "expected": "reject",
+    "verdict": "reject",
+    "status": "correct",
+    "retry": false
+  },
+  {
+    "test": "tutorial/135_dup_ctor_rec",
+    "expected": "reject",
+    "verdict": "reject",
+    "status": "correct",
+    "retry": false
+  },
+  {
+    "test": "tutorial/136_DupConCon",
+    "expected": "reject",
+    "verdict": "reject",
+    "status": "correct",
+    "retry": false
+  },
+  {
+    "test": "tutorial/137_falseFromUnsafe",
+    "expected": "reject",
+    "verdict": "reject",
+    "status": "correct",
+    "retry": false
+  },
+  {
+    "test": "tutorial/138_falseFromPartial",
+    "expected": "reject",
+    "verdict": "reject",
+    "status": "correct",
+    "retry": false
+  }
+]

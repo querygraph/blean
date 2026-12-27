@@ -1,0 +1,14 @@
+{
+  "book/figures.py": "54e36e3f29d8341b6c00d3994d4186a32072f8ba26b8c5c51807669590fd477c",
+  "book/figures/grid.png": "814d6a4b2ed6aa393d58fe99e05a0ec35b6168a6a6fbbd2ac9156eb90a32269f",
+  "book/figures/levels.png": "70b213254dfef34dbf11cb165e4709e21c13e0d2929e9aa8f63a8a4f18564b5e",
+  "book/figures/race.png": "f1195c3d715470e7b4ab88083ab695a0901e6e3e4b635ec1c9bdcc27b454f1ce",
+  "book/figures/segments.png": "0e6d8c3dc740abdd26b359a8b3017e5123fb19ec2c6c7b8535e29812fc53c352",
+  "book/figures/slots.png": "e43420811d1d560b98592436507066821a212d88f10125658c876f61af8a884d",
+  "book/figures/stack.png": "942a695725baceafb951ce7aec045168d968e464f554b55ca6130ee5130128de",
+  "book/figures/ticket.png": "aae02eef81b95f25ba10a5f5effc61a5e18eca2f4d6531b2e2c83f8fd774d01a",
+  "book/figures/turns.png": "b2de82790a18a20b5d35dcb5896136290902718b69d5dd5251d1f0f04b601e73",
+  "data/board-record-25.json": "da102a7544b59e7d093fd75fb66d95c81650d6bd9d42d55505b573f4519ca7da",
+  "data/linux.json": "ef90a3745207696db55fb1365dbc454392e4e57179d7a99a30538ef1ba2eb9c0",
+  "data/ticket.ndjson": "8edcd9b7ac22145331c8c60114b780e9a3505c8b5fb047441ee11966d1dbdf0e"
+}

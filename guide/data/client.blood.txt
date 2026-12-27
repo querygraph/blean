@@ -1,0 +1,6 @@
+Package {
+    name: "pier"
+    version: "0.1.0"
+    entry: "pier.main"
+    deps: [Dep { name: "brattle_ferry", source: .Git { url: "https://den.blood.fast/brattle_ferry.git", tag: "v0.1.0", hash: "blake3:bcbadd8d82e0eb64a6e86010e224519fb939b73a569171ad202f13d1c7a107f8" } }]
+}

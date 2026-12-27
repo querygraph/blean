@@ -1,0 +1,10 @@
+namespace pier
+pub fn main() needs { std.sys.Stdio } fails { std.sys.IoError } {
+    for f in 0..256 {
+        for p in 0..256 {
+            let left = f.to_u8()
+            let yes = brattle_ferry.board(mut left, p.to_u8())
+            std.sys.Stdio.write_out("$yes $left\n")?
+        }
+    }
+}

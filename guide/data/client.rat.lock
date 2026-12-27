@@ -1,0 +1,13 @@
+# rat writes this file. Commit it, and don't edit it.
+format = 1
+rattle = "3237c1496bb7566637d2bacf51c67d8c984d4e56"
+inputs = "308b13fd776e878d74545c25c4ecc67d"
+den = "71b8749330780d15 36 ff3ecfa547a658116e00d3d3ee364a99a978edbbc6474e0469201a7761fcaccb"
+dependencies = ["brattle_ferry"]
+
+[[package]]
+name = "brattle_ferry"
+version = "0.1.0"
+source = "den"
+sha256 = "ef22769b7fdeea48845e017fa55b5360ec19537cbfd72c554993c0818ea4dd68"
+root = "src/lib.rt"

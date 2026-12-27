@@ -1,0 +1,144 @@
+#![targets("x86_64-linux")]
+
+/// Seats we can offer if the party may split.
+#[total]
+pub fn offer(free: u8, party: u8) -> u8
+    ensures { result ≡ min free party }
+{
+    if party <= free { party } else { free }
+}
+
+/// Seats left after a reservation that fits.
+#[total]
+pub fn reserve(free: u8, party: u8) -> u8
+    requires { party ≤ free }
+    ensures { result + party ≡ free }
+{
+    free - party
+}
+
+/// A party travels together. Zero is not a booking.
+#[total]
+pub fn board(free: &mut u8, party: u8) -> bool
+    ensures yes { result ≡ true ↔ (0 < party × party ≤ free.old) }
+    ensures paid { result ≡ true → free.new + party ≡ free.old }
+    ensures kept { result ≡ false → free.new ≡ free.old }
+{
+    if party == 0 || party > *free {
+        return false;
+    }
+    *free = reserve(*free, party);
+    true
+}
+
+/// Each byte is one party, written as an ASCII digit 1 to 9.
+#[total]
+pub fn decode(byte: u8) -> Option<u8>
+    ensures {
+        result ≡ cond (leb 49 byte && leb byte 57)
+                  (Some (byte - 48)) None
+    }
+{
+    if byte < 49 || byte > 57 { None } else { Some(byte - 48) }
+}
+
+/// Returns (parties boarded, seats left). Never skip a refusal.
+#[total]
+pub fn load(queue: &[u8], capacity: u8) -> (usize, u8)
+    ensures exact { result ≡ specs.manifest 0 capacity queue.now }
+    ensures count { result.0 ≤ length queue.now }
+    ensures seats { result.1 ≤ capacity }
+{
+    let mut free = capacity;
+    let mut i = 0;
+    while i < queue.len() {
+        let party = match decode(queue[i]) {
+            Some(n) => n,
+            None => break,
+        };
+        if !board(&mut free, party) {
+            break;
+        }
+        i += 1;
+    }
+    (i, free)
+}
+
+/// A charter sale is atomic. A bad entry cancels the entire sale.
+#[total]
+pub fn charter(free: &mut u8, queue: &[u8]) -> bool
+    ensures sold {
+        result ≡ true ↔
+        (specs.manifest 0 free.old queue.now).0 ≡ length queue.now
+    }
+    ensures cost {
+        result ≡ true →
+        free.new ≡ (specs.manifest 0 free.old queue.now).1
+    }
+    ensures intact { result ≡ false → free.new ≡ free.old }
+{
+    let (count, left) = load(queue, *free);
+    if count != queue.len() {
+        return false;
+    }
+    *free = left;
+    true
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn split_or_stay() {
+        assert!(offer(2, 3) == 2);
+        assert!(offer(5, 3) == 3);
+        assert!(reserve(5, 5) == 0);
+        assert!(reserve(255, 0) == 255);
+    }
+
+    #[test]
+    fn two_refusals() {
+        let mut free = 5;
+        assert!(board(&mut free, 3));
+        assert!(!board(&mut free, 0));
+        assert!(!board(&mut free, 3));
+        assert!(free == 2);
+        assert!(board(&mut free, 2));
+        assert!(free == 0);
+    }
+
+    #[test]
+    fn gate_bytes() {
+        assert!(decode(48).is_none());
+        assert!(decode(49) == Some(1));
+        assert!(decode(57) == Some(9));
+        assert!(decode(58).is_none());
+        assert!(decode(255).is_none());
+    }
+
+    #[test]
+    fn no_queue_jumping() {
+        let (count, free) = load(b"332", 5);
+        assert!(count == 1 && free == 2);
+        let (count, free) = load(b"32", 5);
+        assert!(count == 2 && free == 0);
+        let (count, free) = load(b"3?2", 5);
+        assert!(count == 1 && free == 2);
+        let (count, free) = load(b"", 5);
+        assert!(count == 0 && free == 5);
+    }
+
+    #[test]
+    fn charter_sale() {
+        let mut free = 5;
+        assert!(!charter(&mut free, b"332"));
+        assert!(free == 5);
+        assert!(!charter(&mut free, b"3?"));
+        assert!(free == 5);
+        assert!(charter(&mut free, b""));
+        assert!(free == 5);
+        assert!(charter(&mut free, b"32"));
+        assert!(free == 0);
+    }
+}

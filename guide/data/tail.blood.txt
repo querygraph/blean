@@ -1,0 +1,7 @@
+@inline(never)
+priv fn Places.push_tail(mut p: Places, xs: [u32], from: u64, n: u64) fails { Problem } {
+    // A short push writes all live slots or none. Keep the same height
+    // on failure so that a caller catching a failed guess sees no prefix.
+    if n > PLACES - p.height { p.full = true; fail limit("value stack") }
+    for j in 0..n { p.push(xs[from + j])? }
+}

@@ -1,0 +1,11 @@
+title: BLean
+subtitle: Building a Lean proof checker in Blood
+title_stem: blean
+author: Alexy Khrabrov
+lang: en-US
+publisher: First Pair Press
+rights: Copyright 2026 Alexy Khrabrov. Example programs under Apache-2.0.
+cover_image: cover/blean-cover-transylvania.png
+headboard_image: cover/blean-headboard-transylvania-castle.png
+headboard_layout: banner
+description: Change one byte in a Lean proof. Follow Opus, Fable and Astra as they try to catch it, race across 838,926 Mathlib declarations and repair a checker that sometimes said yes to a wrong theorem. Run one ferry rule through Lean, Blood and Rattle, then keep a record of what still holds with rat and the Den.

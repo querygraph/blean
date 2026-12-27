@@ -1,0 +1,37 @@
+{
+  "archive": "ef22769b7fdeea48845e017fa55b5360ec19537cbfd72c554993c0818ea4dd68",
+  "executable": "6639d9261ef82adcd41866d5a6f5c443da91df9452b9d6a67ecefeef4b3d0710",
+  "rat": "rat 0.3.0",
+  "record": "9914fbf82256245c317e9a53447d30cab1e8d74dc94f2ee8d76f489b11eeb912",
+  "repeated_failure": {
+    "first": 1798410616,
+    "last": 1798410616,
+    "prover": {
+      "name": "BLean lab / Ferry.receipt + board table only",
+      "version": "008e48dd5b8daa285bb97adf1c531b4e32b5ffcdea8b3bf7b1c24b39845add05"
+    },
+    "result": "failed",
+    "runs": 2,
+    "version": "0.1.0",
+    "why": "Deliberate table control. free=0 party=0 expected false 0, got b'true 0\\n'",
+    "with": {}
+  },
+  "trials": {
+    "changed reason": {
+      "exit": 1,
+      "plain": "The den is sound, with 1 release",
+      "with_base": "error: a check of brattle_ferry 0.1.0 was changed"
+    },
+    "changed result": {
+      "exit": 1,
+      "plain": "The den is sound, with 1 release",
+      "with_base": "error: a check of brattle_ferry 0.1.0 was changed"
+    },
+    "omitted": {
+      "exit": 1,
+      "plain": "The den is sound, with 1 release",
+      "with_base": "error: a check of brattle_ferry 0.1.0 was changed"
+    }
+  },
+  "unchanged": true
+}

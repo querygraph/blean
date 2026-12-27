@@ -1,0 +1,355 @@
+{
+  "checker_sha256": "8f576ab9275f5e33ab194b71d3ef14e038b2817af4cb9546ba3f4a2a3c2107a8",
+  "exports": [
+    {
+      "expected": 0,
+      "failure": "",
+      "name": "ticket",
+      "outcomes": {
+        "normal-1": 0,
+        "normal-2": 0,
+        "normal-8": 0,
+        "official": 0,
+        "reference-1": 0,
+        "reference-2": 0,
+        "reference-8": 0
+      },
+      "sha256": "8edcd9b7ac22145331c8c60114b780e9a3505c8b5fb047441ee11966d1dbdf0e",
+      "target": "37"
+    },
+    {
+      "expected": 1,
+      "failure": "ticket",
+      "name": "changed",
+      "outcomes": {
+        "normal-1": 1,
+        "normal-2": 1,
+        "normal-8": 1,
+        "official": 1,
+        "reference-1": 1,
+        "reference-2": 1,
+        "reference-8": 1
+      },
+      "sha256": "07b1cdaf008aa2f09b182c41e0e6eaf31973f58d941333ebd81de118a47b7551",
+      "target": "37"
+    },
+    {
+      "expected": 0,
+      "failure": "",
+      "name": "passage",
+      "outcomes": {
+        "normal-1": 0,
+        "normal-2": 0,
+        "normal-8": 0,
+        "official": 0,
+        "reference-1": 0,
+        "reference-2": 0,
+        "reference-8": 0
+      },
+      "sha256": "36de10dada05d9bc8a051feb73ccf5a88b90da3247e50c454e39ebfe2385f645",
+      "target": "37"
+    },
+    {
+      "expected": 0,
+      "failure": "",
+      "name": "granted",
+      "outcomes": {
+        "normal-1": 0,
+        "normal-2": 0,
+        "normal-8": 0,
+        "official": 0,
+        "reference-1": 0,
+        "reference-2": 0,
+        "reference-8": 0
+      },
+      "sha256": "18fac766fd3e561d4be205a1bf131be760ab6ddf4d2ff4c965c69ddd387c2046",
+      "target": "37"
+    },
+    {
+      "expected": 0,
+      "failure": "",
+      "name": "eq-37-chain-prefix",
+      "outcomes": {
+        "normal-1": 0,
+        "normal-2": 0,
+        "normal-8": 0,
+        "official": 0,
+        "reference-1": 0,
+        "reference-2": 0,
+        "reference-8": 0
+      },
+      "sha256": "32a5af69acc4ec0cd461148a54769fee89c433018e4d32bd1c4c5f081cecdbe2",
+      "target": "37"
+    },
+    {
+      "expected": 1,
+      "failure": "target",
+      "name": "eq-37-chain",
+      "outcomes": {
+        "normal-1": 1,
+        "normal-2": 1,
+        "normal-8": 1,
+        "official": 1,
+        "reference-1": 1,
+        "reference-2": 1,
+        "reference-8": 1
+      },
+      "sha256": "f8f16e89e33a2db60113a09e5f10e4e94cdcde156221c6874d55686ce48d20cc",
+      "target": "37"
+    },
+    {
+      "expected": 0,
+      "failure": "",
+      "name": "eq-37-bridge",
+      "outcomes": {
+        "normal-1": 0,
+        "normal-2": 0,
+        "normal-8": 0,
+        "official": 0,
+        "reference-1": 0,
+        "reference-2": 0,
+        "reference-8": 0
+      },
+      "sha256": "3705561f25d72622da33d74b9af3c3b3947a3b20ef23aaa9f17ae25c5c96bb6b",
+      "target": "37"
+    },
+    {
+      "expected": 1,
+      "failure": "target",
+      "name": "eq-37-bad",
+      "outcomes": {
+        "normal-1": 1,
+        "normal-2": 1,
+        "normal-8": 1,
+        "official": 1,
+        "reference-1": 1,
+        "reference-2": 1,
+        "reference-8": 1
+      },
+      "sha256": "5acd04a75613f3cf10024e1e76ba283a50bcaf7b8b2b09377a68bfa55cc57ecf",
+      "target": "37"
+    },
+    {
+      "expected": 0,
+      "failure": "",
+      "name": "pick-37",
+      "outcomes": {
+        "normal-1": 0,
+        "normal-2": 0,
+        "normal-8": 0,
+        "official": 0,
+        "reference-1": 0,
+        "reference-2": 0,
+        "reference-8": 0
+      },
+      "sha256": "5727ee0db7bc0d234c946fdbc9b773142a132765ba981507555d1b9f10171caa",
+      "target": "37"
+    },
+    {
+      "expected": 1,
+      "failure": "probe",
+      "name": "dropped-37",
+      "outcomes": {
+        "normal-1": 1,
+        "normal-2": 1,
+        "normal-8": 1,
+        "official": 1,
+        "reference-1": 1,
+        "reference-2": 1,
+        "reference-8": 1
+      },
+      "sha256": "658b5a7308c6d2b42d7af9c6ddfaf4f760ab10bf914b85e2189eca55c166f40d",
+      "target": "37"
+    },
+    {
+      "expected": 0,
+      "failure": "",
+      "name": "eq-38-chain-prefix",
+      "outcomes": {
+        "normal-1": 0,
+        "normal-2": 0,
+        "normal-8": 0,
+        "official": 0,
+        "reference-1": 0,
+        "reference-2": 0,
+        "reference-8": 0
+      },
+      "sha256": "789341761eaf1e4d6f67b85dd1660e1b20d06584c6221b869f7dd6cd9933af2b",
+      "target": "38"
+    },
+    {
+      "expected": 0,
+      "failure": "",
+      "name": "eq-38-chain",
+      "outcomes": {
+        "normal-1": 0,
+        "normal-2": 0,
+        "normal-8": 0,
+        "official": 0,
+        "reference-1": 0,
+        "reference-2": 0,
+        "reference-8": 0
+      },
+      "sha256": "f430e6017f62b391500b2e0d2edf563ce1c83409c0359b4890debb4c39d0cade",
+      "target": "38"
+    },
+    {
+      "expected": 0,
+      "failure": "",
+      "name": "eq-38-bridge",
+      "outcomes": {
+        "normal-1": 0,
+        "normal-2": 0,
+        "normal-8": 0,
+        "official": 0,
+        "reference-1": 0,
+        "reference-2": 0,
+        "reference-8": 0
+      },
+      "sha256": "0a80f7f532f63d221652e101791643561f1148b0415f656e54fb5d5bab7b816d",
+      "target": "38"
+    },
+    {
+      "expected": 1,
+      "failure": "target",
+      "name": "eq-38-bad",
+      "outcomes": {
+        "normal-1": 1,
+        "normal-2": 1,
+        "normal-8": 1,
+        "official": 1,
+        "reference-1": 1,
+        "reference-2": 1,
+        "reference-8": 1
+      },
+      "sha256": "23c23de347ad50ab94e2f0ea30b71159dd24ac93408710bddd5c70c0eb7a4a12",
+      "target": "38"
+    },
+    {
+      "expected": 0,
+      "failure": "",
+      "name": "pick-38",
+      "outcomes": {
+        "normal-1": 0,
+        "normal-2": 0,
+        "normal-8": 0,
+        "official": 0,
+        "reference-1": 0,
+        "reference-2": 0,
+        "reference-8": 0
+      },
+      "sha256": "32b1da3ec0ab6a9a511df82c82cbae0eabde1035f334f0368923139607db0150",
+      "target": "38"
+    },
+    {
+      "expected": 1,
+      "failure": "probe",
+      "name": "dropped-38",
+      "outcomes": {
+        "normal-1": 1,
+        "normal-2": 1,
+        "normal-8": 1,
+        "official": 1,
+        "reference-1": 1,
+        "reference-2": 1,
+        "reference-8": 1
+      },
+      "sha256": "68ecfca1eb3b18e8af44da081018c982a67e122bc0b52bc7339851adf82ab58c",
+      "target": "38"
+    },
+    {
+      "expected": 0,
+      "failure": "",
+      "name": "outer-16-right",
+      "outcomes": {
+        "normal-1": 0,
+        "normal-2": 0,
+        "normal-8": 0,
+        "official": 0,
+        "reference-1": 0,
+        "reference-2": 0,
+        "reference-8": 0
+      },
+      "sha256": "6165276a02e02d28b21f4b47562398248c6a82de9e6b9ffefdb66f319856c821",
+      "target": "38"
+    },
+    {
+      "expected": 1,
+      "failure": "outer",
+      "name": "outer-16-wrong",
+      "outcomes": {
+        "normal-1": 1,
+        "normal-2": 1,
+        "normal-8": 1,
+        "official": 1,
+        "reference-1": 1,
+        "reference-2": 1,
+        "reference-8": 1
+      },
+      "sha256": "290af517383e479d3be8e8befd355f53b2aad2c14b209a4813925fe3b76f88a0",
+      "target": "38"
+    },
+    {
+      "expected": 0,
+      "failure": "",
+      "name": "outer-4096-right",
+      "outcomes": {
+        "normal-1": 0,
+        "normal-2": 0,
+        "normal-8": 0,
+        "official": 0,
+        "reference-1": 0,
+        "reference-2": 0,
+        "reference-8": 0
+      },
+      "sha256": "ca5ad8aa1a36ef6a331d78f636030ae856934e1608f7fded450688e1c63fd901",
+      "target": "38"
+    },
+    {
+      "expected": 1,
+      "failure": "outer",
+      "name": "outer-4096-wrong",
+      "outcomes": {
+        "normal-1": 1,
+        "normal-2": 1,
+        "normal-8": 1,
+        "official": 1,
+        "reference-1": 1,
+        "reference-2": 1,
+        "reference-8": 1
+      },
+      "sha256": "8ae529e1324d8d94f5910a016ae62fe680815919d6ce4c503aa0decbb9695de7",
+      "target": "38"
+    }
+  ],
+  "official": {
+    "37": {
+      "format": "3.1.0",
+      "sha256": "126e8d474af2ce45618018dbdac36cfe1bbd6cb40727a816c48650ad547ccd00",
+      "version": "4.37.0"
+    },
+    "38": {
+      "format": "3.2.0",
+      "sha256": "f284945de42abe95e1d3c0841bb625300e59fab339fd78f29e685e0060fbd57d",
+      "version": "4.38.0-rc1"
+    }
+  },
+  "source": {
+    "Granted": {
+      "sha256": "ea7f015bcbfa637e03caf60c5408a693f1bad424a4e65bb16d4fdea5ec697ece",
+      "status": 0
+    },
+    "Passage": {
+      "sha256": "51030f006f2a6b985174c2199f952469c451a4f5e2e984322257c089b0cb4370",
+      "status": 0
+    },
+    "Ticket": {
+      "sha256": "4a3048d8b4a32278cb9d5d5bb7fbcb0d2667dee0c4ff5c6dbd90d1dc4839c01a",
+      "status": 0
+    },
+    "WrongTicket": {
+      "sha256": "ac90037fa67b7f7bdd09660ae7c96040372b24d5411176ec26a4286335b343d7",
+      "status": 1
+    }
+  }
+}

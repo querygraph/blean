@@ -1,0 +1,35 @@
+{
+  "$schema": "../firstpair/publishing/book.build.schema.json",
+  "schemaVersion": 1,
+  "bookRoot": "guide/book",
+  "manuscript": "guide/book/build/blean.md",
+  "metadata": "guide/book/metadata.yaml",
+  "css": "guide/book/reader.css",
+  "headboardImage": "cover/blean-headboard-transylvania-castle.png",
+  "stem": "blean",
+  "version": {"source": "literal", "value": "0.1.0"},
+  "edition": "full",
+  "dist": "guide/book/dist",
+  "buildDir": "guide/book/build",
+  "primaryFormat": "typst",
+  "mobi": false,
+  "pandoc": {
+    "reader": "markdown+fenced_divs+pipe_tables-smart",
+    "tocDepth": 2,
+    "numberSections": false
+  },
+  "pdf": {
+    "coverImage": "cover/blean-cover-transylvania.png",
+    "coverWidth": "7.5in",
+    "coverHeight": "11.25in",
+    "imprint": "template",
+    "args": ["--template=${repoRoot}/guide/book/layout.typ"]
+  },
+  "epub": {
+    "coverImage": "cover/blean-cover-transylvania.png",
+    "imprint": true,
+    "titlePage": false
+  },
+  "html": {"splitLevel": 1},
+  "hooks": {"prepare": "python3 guide/verify.py"}
+}

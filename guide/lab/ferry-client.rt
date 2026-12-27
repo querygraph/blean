@@ -1,0 +1,14 @@
+#[unconfined]
+fn main() {
+    let mut f: u16 = 0;
+    while f < 256 {
+        let mut p: u16 = 0;
+        while p < 256 {
+            let mut left = f as u8;
+            let yes = brattle_ferry::board(&mut left, p as u8);
+            println!("{} {}", yes, left);
+            p += 1;
+        }
+        f += 1;
+    }
+}

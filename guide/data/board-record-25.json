@@ -1,0 +1,198 @@
+{
+  "events": [
+    {
+      "event": {
+        "at": 1798409557,
+        "name": "brattle_ferry",
+        "prover": {
+          "name": "BLean lab / Ferry.receipt + board table only",
+          "version": "b590e8f3027f7f684e9325c2aeba177c80def42a30937d4bef2931284e294bc8"
+        },
+        "result": "proved",
+        "version": "0.1.0"
+      },
+      "observed": "be3304485f0c728570587082b3c3c4afd8d1a5dc27457bd3a97c308b3ff2589a",
+      "phase": "baseline"
+    },
+    {
+      "event": {
+        "at": 1798409558,
+        "name": "brattle_ferry",
+        "prover": {
+          "name": "BLean lab / Ferry.receipt + board table only",
+          "version": "b590e8f3027f7f684e9325c2aeba177c80def42a30937d4bef2931284e294bc8"
+        },
+        "result": "proved",
+        "version": "0.1.0"
+      },
+      "observed": "be3304485f0c728570587082b3c3c4afd8d1a5dc27457bd3a97c308b3ff2589a",
+      "phase": "repeat"
+    },
+    {
+      "event": {
+        "at": 1798409558,
+        "name": "brattle_ferry",
+        "prover": {
+          "name": "BLean lab / Ferry.receipt + board table only",
+          "version": "b590e8f3027f7f684e9325c2aeba177c80def42a30937d4bef2931284e294bc8"
+        },
+        "result": "failed",
+        "version": "0.1.0",
+        "why": "Deliberate table control. free=0 party=0 expected false 0, got b'true 0\\n'"
+      },
+      "observed": "deaf23a2bce976538d7f9802a65bd5b6f6f9f37226c44e84b786483ec020e07c",
+      "phase": "damage a copy"
+    },
+    {
+      "event": {
+        "at": 1798409559,
+        "name": "brattle_ferry",
+        "prover": {
+          "name": "BLean lab / Ferry.receipt + board table only",
+          "version": "b590e8f3027f7f684e9325c2aeba177c80def42a30937d4bef2931284e294bc8"
+        },
+        "result": "proved",
+        "version": "0.1.0"
+      },
+      "observed": "be3304485f0c728570587082b3c3c4afd8d1a5dc27457bd3a97c308b3ff2589a",
+      "phase": "restore"
+    }
+  ],
+  "experiment": "Local control. Never submit to a public registry.",
+  "history": [
+    {
+      "first": 1798409557,
+      "last": 1798409558,
+      "prover": {
+        "name": "BLean lab / Ferry.receipt + board table only",
+        "version": "b590e8f3027f7f684e9325c2aeba177c80def42a30937d4bef2931284e294bc8"
+      },
+      "result": "proved",
+      "runs": 2,
+      "version": "0.1.0",
+      "with": {}
+    },
+    {
+      "first": 1798409558,
+      "last": 1798409558,
+      "prover": {
+        "name": "BLean lab / Ferry.receipt + board table only",
+        "version": "b590e8f3027f7f684e9325c2aeba177c80def42a30937d4bef2931284e294bc8"
+      },
+      "result": "failed",
+      "runs": 1,
+      "version": "0.1.0",
+      "why": "Deliberate table control. free=0 party=0 expected false 0, got b'true 0\\n'",
+      "with": {}
+    },
+    {
+      "first": 1798409559,
+      "last": 1798409559,
+      "prover": {
+        "name": "BLean lab / Ferry.receipt + board table only",
+        "version": "b590e8f3027f7f684e9325c2aeba177c80def42a30937d4bef2931284e294bc8"
+      },
+      "result": "proved",
+      "runs": 1,
+      "version": "0.1.0",
+      "with": {}
+    }
+  ],
+  "key": "b590e8f3027f7f684e9325c2aeba177c80def42a30937d4bef2931284e294bc8",
+  "manifest": {
+    "drop": "blake3:bcbadd8d82e0eb64a6e86010e224519fb939b73a569171ad202f13d1c7a107f8",
+    "files": {
+      "Ferry.lean": "51a455b57a13bc9c0c2a7766810ee6b1cf8aad70378007f0086015b88bc7f176",
+      "Ferry.ndjson": "804cfabb73ceaa26b8b6e6c20d511ab6719cbc70d54e919d0dab5d12ccd036ec",
+      "client.blood.txt": "2bba9ab2f7355ea5a738f2b6c09a4d7cfe30d8c063310e51005eb04da94cc5d4",
+      "client.rat.lock": "5d19435f2d6c5b818194dd31300797c492e24548868348b3e035889b2877ad97",
+      "continuous.py": "0c88133815ddef6a1e10a0c590ad05907d6adebf24063f3a029d918d9c7eecd2",
+      "ferry-client.blood.txt": "9f0f1b360470661df6c892c8108b283f924e907bd27573d6fbff4764a960c569",
+      "ferry-client.rt": "9ac9bc7cab8fd0a7b42fc1a1506ccb5677fa1cda83252b8dab57837b1d7a3032",
+      "ferry-lean.sh": "d41dcc21e5bcb1f1c0c7ab8c52181e29b749da4099db2807758602b64b3d201b",
+      "ferry-packages.sh": "f44335528e47f8c82b60dd037740f1230fe4eb45279f9e3f3589fd6009e3c01e"
+    },
+    "rows": {
+      "blood": "be3304485f0c728570587082b3c3c4afd8d1a5dc27457bd3a97c308b3ff2589a",
+      "lean": "be3304485f0c728570587082b3c3c4afd8d1a5dc27457bd3a97c308b3ff2589a",
+      "rattle": "be3304485f0c728570587082b3c3c4afd8d1a5dc27457bd3a97c308b3ff2589a"
+    },
+    "runs": {
+      "blood": {
+        "inputs": {
+          "files": {
+            "capture.py": "880a4fb7929c147d2509b464b81e3690571059b5c9340f30e8531e1f56c2df69",
+            "ferry-client.blood.txt": "9f0f1b360470661df6c892c8108b283f924e907bd27573d6fbff4764a960c569",
+            "ferry-packages.sh": "f44335528e47f8c82b60dd037740f1230fe4eb45279f9e3f3589fd6009e3c01e"
+          },
+          "tools": {
+            "blood": "50913458f1b8177e8a094bb49efec55f5c7d13c6fedd06feef828207a2eba1c6"
+          }
+        },
+        "outputs": {
+          "blood.rows": "be3304485f0c728570587082b3c3c4afd8d1a5dc27457bd3a97c308b3ff2589a",
+          "blood.version": "4278a805d510dbd7ac52f876dbec661cc1451a85b130c67f265349d698a828b8",
+          "client.blood.txt": "2bba9ab2f7355ea5a738f2b6c09a4d7cfe30d8c063310e51005eb04da94cc5d4"
+        }
+      },
+      "lean": {
+        "inputs": {
+          "files": {
+            "Ferry.lean": "51a455b57a13bc9c0c2a7766810ee6b1cf8aad70378007f0086015b88bc7f176",
+            "capture.py": "880a4fb7929c147d2509b464b81e3690571059b5c9340f30e8531e1f56c2df69",
+            "ferry-lean.sh": "d41dcc21e5bcb1f1c0c7ab8c52181e29b749da4099db2807758602b64b3d201b"
+          },
+          "tools": {
+            "lean": "c7da4c1b7adf0834e19aff92bf06da80172405a93f54964b4abbe820366a96de",
+            "leanchecker": "126e8d474af2ce45618018dbdac36cfe1bbd6cb40727a816c48650ad547ccd00",
+            "leanexport": "748692e11022c0d73fc0d206631b47520efae6de8cd883c4f4f3ce86b592cd17"
+          }
+        },
+        "outputs": {
+          "Ferry.ndjson": "804cfabb73ceaa26b8b6e6c20d511ab6719cbc70d54e919d0dab5d12ccd036ec",
+          "lean.rows": "be3304485f0c728570587082b3c3c4afd8d1a5dc27457bd3a97c308b3ff2589a",
+          "lean.version": "b043800c1b8121294ee6ffe5ac2730b5037d396956a137fde4f0f0d28cff6bca"
+        }
+      },
+      "rattle": {
+        "inputs": {
+          "files": {
+            "capture.py": "880a4fb7929c147d2509b464b81e3690571059b5c9340f30e8531e1f56c2df69",
+            "ferry-client.rt": "9ac9bc7cab8fd0a7b42fc1a1506ccb5677fa1cda83252b8dab57837b1d7a3032",
+            "ferry-packages.sh": "f44335528e47f8c82b60dd037740f1230fe4eb45279f9e3f3589fd6009e3c01e"
+          },
+          "tools": {
+            "rat": "6639d9261ef82adcd41866d5a6f5c443da91df9452b9d6a67ecefeef4b3d0710"
+          }
+        },
+        "outputs": {
+          "client.rat.lock": "5d19435f2d6c5b818194dd31300797c492e24548868348b3e035889b2877ad97",
+          "rat.version": "ecea02418835a185305bc6224db8d318fd4a04d3dadd5afe4ede3cf619c57814",
+          "rattle.rows": "be3304485f0c728570587082b3c3c4afd8d1a5dc27457bd3a97c308b3ff2589a"
+        }
+      }
+    },
+    "scope": "BLean lab / Ferry.receipt + board table only",
+    "scute": "ef22769b7fdeea48845e017fa55b5360ec19537cbfd72c554993c0818ea4dd68",
+    "tools": {
+      "blean": "8f576ab9275f5e33ab194b71d3ef14e038b2817af4cb9546ba3f4a2a3c2107a8",
+      "blood_version": "blood 0.0.25 (store vintage #e480e909)",
+      "leanchecker": "126e8d474af2ce45618018dbdac36cfe1bbd6cb40727a816c48650ad547ccd00",
+      "rat": "6639d9261ef82adcd41866d5a6f5c443da91df9452b9d6a67ecefeef4b3d0710",
+      "rat_version": "rat 0.3.0",
+      "rattle": "3237c1496bb7566637d2bacf51c67d8c984d4e56"
+    }
+  },
+  "rattle_reproof": {
+    "first": 1798409576,
+    "last": 1798409576,
+    "prover": {
+      "name": "Rattle",
+      "version": "3237c1496bb7566637d2bacf51c67d8c984d4e56"
+    },
+    "result": "proved",
+    "runs": 1,
+    "version": "0.1.0",
+    "with": {}
+  }
+}

@@ -10,3 +10,5 @@
 __pycache__/
 .DS_Store
 /build-core.ndjson
+/guide/book/build/
+/guide/book/dist/

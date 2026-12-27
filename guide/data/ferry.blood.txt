@@ -1,0 +1,53 @@
+namespace brattle_ferry
+
+/// Seats we can offer if the party may split.
+pub fn offer(free: u8, party: u8) -> u8
+    ensures { n => n <= free && n <= party &&
+                   (n == free || n == party) }
+{
+    if party <= free { party } else { free }
+}
+
+/// Seats left after a reservation that fits.
+pub fn reserve(free: u8, party: u8) -> u8
+    requires party <= free
+    ensures { n => n + party == free }
+{
+    free - party
+}
+
+/// A party travels together. Zero is not a booking.
+pub fn board(mut free: u8, party: u8) -> bool {
+    if party == 0 || party > free {
+        return false
+    }
+    free = reserve(free, party)
+    true
+}
+
+/// Each byte is one party, written as an ASCII digit 1 to 9.
+pub fn decode(byte: u8) -> Option<u8> {
+    if byte < 49 || byte > 57 { .None } else { .Some(byte - 48) }
+}
+
+/// Returns (parties boarded, seats left). Never skip a refusal.
+pub fn load(queue: [u8], capacity: u8) -> (u64, u8)
+    ensures { r => r.0 <= queue.len() && r.1 <= capacity }
+{
+    let free = capacity
+    let i: u64 = 0
+    while i < queue.len() {
+        let .Some(party) = decode(queue[i]) else { break }
+        if !board(mut free, party) { break }
+        i += 1
+    }
+    (i, free)
+}
+
+/// A charter sale is atomic. A bad entry cancels the entire sale.
+pub fn charter(mut free: u8, queue: [u8]) -> bool {
+    let (count, left) = load(queue, free)
+    if count != queue.len() { return false }
+    free = left
+    true
+}

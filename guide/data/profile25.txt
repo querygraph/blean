@@ -1,0 +1,15 @@
+prove .
+
+def brattle_ferry.decode (ferry.blood)
+PROVED  int_sub  ferry.blood:30:54
+
+def brattle_ferry.load (ferry.blood)
+[LOOP] PROVED  Index  ferry.blood:40:35
+[LOOP] PROVED  int_add  ferry.blood:42:9
+
+def brattle_ferry.reserve (ferry.blood)
+PROVED  int_sub  ferry.blood:16:5
+PROVED  int_add  ferry.blood:14:20
+
+5 proved, 0 checked (100.0% loop-proved)
+no checked function body for 6 of 12 definitions; they are not in these counts

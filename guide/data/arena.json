@@ -1,0 +1,38 @@
+{
+  "snapshot": {
+    "timestamp": "2026-12-27 18:50:19 UTC",
+    "git_revision": "0f1680bcad10a23170495b412e58374c0470fdc4",
+    "git_revision_short": "0f1680bc",
+    "github_url": "https://github.com/leanprover/lean-kernel-arena/commit/0f1680bcad10a23170495b412e58374c0470fdc4",
+    "github_action_url": "https://github.com/leanprover/lean-kernel-arena/actions/runs/52151763506",
+    "round": null,
+    "doi": null,
+    "zenodo_deposition": null,
+    "github_run_id": "52151763506"
+  },
+  "sha256": "58b82b8e6bc20a3767fc431a36bad77bb5c26babb12f87d970d990c5c303897e",
+  "scored": 502,
+  "either": 12,
+  "wrong": 0,
+  "mathlib": {
+    "checker": "blean",
+    "test": "mathlib",
+    "status": "accepted",
+    "correctness": "correct",
+    "exit_code": 0,
+    "wall_time": 11.062639951705933,
+    "cpu_time": 70.061322996,
+    "max_rss": 5284773888,
+    "instructions": 467826119685,
+    "stdout": "checked 838926 declarations (Blood)\n",
+    "stderr": "",
+    "timeout": 4120,
+    "checker_hash": "1953bb98387f6742",
+    "test_hash": "f436121c567883fc",
+    "date": "2026-12-27 00:44:46 UTC",
+    "github_run_id": "52032793062",
+    "github_run_url": "https://github.com/leanprover/lean-kernel-arena/actions/runs/52032793062",
+    "github_job_url": "https://github.com/leanprover/lean-kernel-arena/actions/runs/52032793062/job/160883575431",
+    "checker_commit_date": "2026-12-26T21:49:43Z"
+  }
+}

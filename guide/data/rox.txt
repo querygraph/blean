@@ -1,0 +1,8 @@
+percent-encoding 2.3.2 (revision 2), with features [alloc, default, std]: 25 functions, 12 proved, 13 partial
+  partial  percent_encode_byte  src/lib.rs:73
+           never panics: open
+           `unwrap` may meet an `Err`
+  proved   percent_encode  src/lib.rs:117
+  proved   utf8_percent_encode  src/lib.rs:136
+  partial  PercentEncode::next  src/lib.rs:150
+           never panics: open

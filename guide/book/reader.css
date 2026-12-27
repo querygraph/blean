@@ -1,0 +1,45 @@
+:root {
+  --ink: #162e3c; --navy: #06314a; --red: #932e20;
+  --gold: #b3731f; --edge: #d6c3a2; --wash: #f6f4ec;
+}
+body { margin: 0 auto; max-width: 43rem; padding: 1.75rem clamp(1rem, 4.8vw, 3.2rem) 5rem;
+       color: var(--ink); font: 1.16rem/1.57 Charter, "Iowan Old Style", Georgia, serif; }
+main,section,article { min-width:0 }
+h1,h2,h3,h4,nav,table,figcaption,.subtitle,.author {font-family: "Avenir Next", system-ui, sans-serif;}
+h1,h2,h3,h4 { text-wrap: balance; break-after: avoid; color:var(--navy); line-height:1.17; }
+h1 { margin: 2.65em 0 .85em; padding: .55em 0 0; border-top: 3px solid var(--gold);
+     font-size: clamp(1.72em, 4.2vw, 2.36em); letter-spacing: -.035em; }
+h2 { font-size: 1.22em; margin-top:1.9em; color:var(--red) }
+h3 {font-size: 1.02em; margin-top:1.6em }
+header h1 {font-size:3.4em;margin:.4em 0 0;color:var(--navy)}
+.subtitle {font-size:1.35em;margin:.3em 0 1em;color:var(--red)}
+.author {font-size: .95em }
+p { orphans: 2; widows: 2; margin:.9em 0; }
+a { color: #075f77; text-underline-offset: .14em; overflow-wrap: anywhere; }
+img,svg { max-width:100%; height:auto; }
+table {font-size:.84em; font-variant-numeric:tabular-nums; border-collapse:collapse; width:100%; margin:1.3em 0; }
+th,td {padding:.47em .53em;vertical-align:top;border-bottom:1px solid var(--edge); overflow-wrap:anywhere; }
+th {color:white;background:var(--navy);}
+tbody tr:nth-child(even) {background: var(--wash);}
+blockquote { margin: 1.6em 0; padding:.3em 1.3em; border-left: 3px solid var(--red); background:var(--wash); }
+pre,code {font: .86em/1.52 "SFMono-Regular",Menlo,Consolas,monospace; color: var(--navy); }
+code {overflow-wrap:anywhere;}
+pre { background:var(--wash); padding:1em 1.12em; border-left: 3px solid var(--gold); overflow-x:auto; white-space:pre-wrap; tab-size:4; }
+pre code { font-size:1em; }
+nav {font-size:.92em;line-height:1.55}
+nav ul {padding-left:1.1rem;}
+nav > ul {list-style:none; padding-left:0;}
+nav > ul > li {margin-top:.6em;}
+li {margin:.25em 0}
+figcaption {font-size:.86em}
+hr {border:0;border-top:1px solid var(--edge);margin:2em auto;width:55%;}
+@media screen and (max-width:500px) { body { font-size:1.08rem; } table {font-size:.77em;} th,td {padding:.4em .24em;} pre {font-size:.76em;} }
+@media (prefers-color-scheme: dark) {
+  :root {--ink:#f0ede6;--navy:#ffd282;--gold:#cf9040;--red:#fca580;--edge:#5f5b52;--wash:#153546;}
+  body {background:#092537;} a {color:#89dce6;} th {background:#24546b;}
+  pre code span {color:inherit !important;}
+}
+
+figure { margin:1.45em 0; break-inside:avoid }
+figure img { display:block; margin:0 auto }
+figcaption { color:var(--navy); font-size:.81em; line-height:1.42; margin:.65em auto; }
