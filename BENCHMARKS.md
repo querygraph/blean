@@ -43,25 +43,23 @@ leanchecker --from-export build/Scale.ndjson
 
 ## Exports checked by BLean's own kernel
 
-December 27, 2026, commit `f2ae0ff`, built with thin link-time optimization and a
+December 27, 2026, commit `d2d84bb`, built with thin link-time optimization and a
 profile of the first 1,738 declarations of Init, as `tools/arena-build.sh` does.
-Eight workers, three runs each, taking turns with Gruszka's release build on a
-machine that had other work too. The table gives the range in seconds, and
+Eight workers, four runs each on Cedar and Mathlib and three on the others, taking
+turns with Gruszka's release build. The machine had other work too, so each run began
+when at least 70% of it was idle. The table gives the range in seconds, and
 instructions in billions as counted by `/usr/bin/time -l`.
 
 | Export | BLean, s | Gruszka, s | BLean, instr. | Gruszka, instr. | BLean, GB | Gruszka, GB |
 | --- | ---: | ---: | ---: | ---: | ---: | ---: |
-| Init 4.38.0-rc1 | 0.39–0.41 | 0.69–0.78 | 16 | 26 | 0.62 | 0.47 |
-| con-leche | 0.74–0.76 | 1.28–1.37 | 33 | 48 | 0.94 | 0.81 |
-| Cedar | 0.87–0.90 | 1.57–1.62 | 37 | 57 | 1.00 | 0.95 |
-| Std | 0.64–0.70 | 1.13–1.20 | 28 | 42 | 0.93 | 0.74 |
-| Mathlib 4.38.0-rc1 | 7.22–7.58 | 11.19–11.74 | 292 | 405 | 5.6 | 4.8 |
+| Init 4.38.0-rc1 | 0.34–0.37 | 0.64–0.66 | 15 | 26 | 0.62 | 0.47 |
+| con-leche | 0.70–0.73 | 1.15–1.25 | 33 | 48 | 0.95 | 0.84 |
+| Cedar | 0.80–0.87 | 1.42–1.68 | 37 | 57 | 1.00 | 0.97 |
+| Std | 0.58–0.63 | 1.04–1.12 | 27 | 42 | 0.96 | 0.74 |
+| Mathlib 4.38.0-rc1 | 7.39–8.74 | 11.28–14.14 | 282 | 406 | 5.6 | 4.9 |
 
-Memory is the highest peak of the three runs. A day earlier, at commit `1155d10`,
-BLean took 483 billion instructions and 9.5 to 10.3 s on Mathlib. Later on
-December 27 commit `618269d` needed 15, 32, 37, 27 and 281 billion instructions for
-the five files, in the order of the table, and 5.6 GB for Mathlib. The machine was
-too busy then to time it.
+Memory is the highest peak of these runs. A day earlier, at commit `1155d10`,
+BLean took 483 billion instructions and 9.5 to 10.3 s on Mathlib.
 
 ## Full export replay
 
