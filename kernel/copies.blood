@@ -63,45 +63,81 @@ pub fn Machine.bind(mut k: Machine, s: Store, v: Val) -> u32 fails { Problem } {
     let (t, e) = match v { .Lam(t, e) | .Pi(t, e) | .PiOf(t, e) => (t, e), _ => { fail bad("no closure of a binder") } }
     if size_of(k, e) < 2 { return k.intern(v)? }
     let u = k.copies.first(t)
-    let w: Val = if u == t { v } else { match v { .Lam(_, _) => .Lam(u, e), .Pi(_, _) => .Pi(u, e), _ => .PiOf(u, e) } }
     // An environment that is also that of an application has no chain.
     let last = k.cells[e.to_u64() + 2]
-    if last != 0 && last < LAST { return bind_loose(mut k, w, e)? }
+    if last != 0 && last < LAST { return bind_loose(mut k, over(v, u), e)? }
+    // All in the chain have this environment, so the kind and the term tell
+    // them apart. Those of this kind with another term may be copies.
+    let (kind, _) = binds(v)
+    let others: [u64; 16] = [0; 16]
+    let m: u64 = 0
+    let oldest: u32 = 0
     let c = last & ID
-    for _ in 0..NEAR {
-        if c == 0 { break }
-        if k.recs[c.to_u64()].val == w { return c }
+    let j: u32 = 0
+    while c != 0 && j < NEAR {
+        let (of, x) = binds(k.recs[c.to_u64()].val)
+        if of == kind {
+            if x == u { return c }
+            others[m & 15] = c.to_u64() | (x.to_u64() << 32)
+            m = m.wrapping_add(1)
+        }
+        oldest = c
         c = k.recs[c.to_u64()].prior
+        j = j.wrapping_add(1)
     }
     // What is no longer among the first of the chain is in the table.
-    let full = c != 0
-    if full { let known = in_table(k, w, e); if known != 0 { return known } }
-    c = last & ID
-    for j in 0..NEAR {
-        if c == 0 { break }
-        let x: u32 = match k.recs[c.to_u64()].val {
-            .Lam(x, _) => if w is .Lam(_, _) { x } else { NONE },
-            .Pi(x, _) => if w is .Pi(_, _) { x } else { NONE },
-            .PiOf(x, _) => if w is .PiOf(_, _) { x } else { NONE },
-            _ => NONE,
-        }
-        if x != NONE && is_copy(mut k, s, u, x) { return c }
-        // The new one takes the first place. Even when the chain
-        // has exactly NEAR entries, the last one now leaves the search.
-        if j == NEAR - 1 { to_table(mut k, c, e) }
-        c = k.recs[c.to_u64()].prior
-    }
+    if c != 0 { let known = in_table(k, over(v, u), e); if known != 0 { return known } }
+    if m != 0 { let known = copy_among(mut k, s, u, others, m); if known != 0 { return known } }
+    // The new one takes the first place. Even when the chain has exactly NEAR
+    // entries, the last one now leaves the search.
+    if j == NEAR { to_table(mut k, oldest, e) }
     let id: u32 = 0
     if e < OPEN_CELLS && !k.crowded {
-        id = closed_value(mut k, w)
+        id = closed_value(mut k, over(v, u))
+        k.recs[id.to_u64()].prior = last & ID
     } else {
         id = k.recs.len().to_u32()
         if id >= ID { fail limit("value arena") }
-        k.recs.push(Rec { val: w, memo: Memo { pool: env_bit(k, e) }, link: id })
+        k.recs.push(Rec { val: over(v, u), memo: Memo { pool: env_bit(k, e) }, link: id, prior: last & ID })
     }
-    k.recs[id.to_u64()].prior = last & ID
     k.cells[e.to_u64() + 2] = id | LAST
     id
+}
+
+// The kind of a closure, and its term.
+@inline(always)
+priv fn binds(v: Val) -> (u32, u32) {
+    match v { .Lam(t, _) => (0, t), .Pi(t, _) => (1, t), .PiOf(t, _) => (2, t), _ => (3, 0) }
+}
+
+// The closure `v` with the term `u`, which is a copy of its own.
+@inline(always)
+priv fn over(v: Val, u: u32) -> Val {
+    match v { .Lam(_, e) => .Lam(u, e), .Pi(_, e) => .Pi(u, e), .PiOf(_, e) => .PiOf(u, e), _ => v }
+}
+
+// The first of `m` closures, each with its term in the upper half, whose term is
+// a copy of `u`, or 0.
+@inline(never)
+priv fn copy_among(mut k: Machine, s: Store, u: u32, others: [u64; 16], m: u64) -> u32 {
+    let own = k.copies.first(u)
+    let p = s.rows[u.to_u64()]
+    let used = s.mask_of(p)
+    for j in 0..m {
+        let x = (others[j & 15] >> 32).to_u32()
+        let at = (u ^ (x << 5)).to_u64() & (APART - 1)
+        if k.copies.apart[at] == (u, x) { continue }
+        let yes = k.copies.first(x) == own
+        if !yes {
+            k.copies.left = PARTS
+            yes = k.copies.look(s, u, p, used, x)
+            // Comparing is work too.
+            spend(mut k, ((PARTS - k.copies.left) / 8).to_u64())
+            if !yes { k.copies.apart[at] = (u, x) }
+        }
+        if yes { return (others[j & 15] & 0xffff_ffff).to_u32() }
+    }
+    0
 }
 
 // The closure `w` over `e` if the table has it, or 0.
@@ -151,29 +187,20 @@ priv fn loosen(mut k: Machine, e: u32) {
 @inline(never)
 priv fn bind_loose(mut k: Machine, w: Val, e: u32) -> u32 fails { Problem } { k.intern(w)? }
 
-// Is `t` a copy of `x`?
-@inline
-priv fn is_copy(mut k: Machine, s: Store, t: u32, x: u32) -> bool {
-    if k.copies.same(t, x) { return true }
-    let at = (t ^ (x << 5)).to_u64() & (APART - 1)
-    if k.copies.apart[at] == (t, x) { return false }
-    k.copies.left = PARTS
-    let yes = k.copies.compare(s, t, x)
-    // Comparing is work too.
-    spend(mut k, ((PARTS - k.copies.left) / 8).to_u64())
-    if !yes { k.copies.apart[at] = (t, x) }
-    yes
-}
-
 // The variables that two terms use, and if they only differ in depth, by how
 // much to move each of them so that they are the same.
 @derive(Copy)
 priv struct Sides { u: u64, v: u64, i: u64, j: u64, even: bool }
 
 pub fn Copies.compare(mut c: Copies, s: Store, t: u32, x: u32) -> bool {
-    if c.same(t, x) { return true }
-    let (p, q) = (s.rows[t.to_u64()], s.rows[x.to_u64()])
-    let (m, n) = (s.mask_of(p), s.mask_of(q))
+    c.same(t, x) || c.look(s, t, s.rows[t.to_u64()], s.mask_of(s.rows[t.to_u64()]), x)
+}
+
+// Is `t` a copy of `x`, which is not known? `p` is the row of `t` and `m` its mask.
+@inline
+priv fn Copies.look(mut c: Copies, s: Store, t: u32, p: Row, m: u64, x: u32) -> bool {
+    let q = s.rows[x.to_u64()]
+    let n = s.mask_of(q)
     if (m | n) >= TOP || m.popcount() != n.popcount() { return false }
     let (a, b) = (m.trailing_zeros(), n.trailing_zeros())
     let (i, j) = if a < b { (b - a, 0u64) } else { (0u64, a - b) }

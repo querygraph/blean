@@ -26,7 +26,7 @@ priv fn slot_of(key: u64, mask: u64) -> u64 {
 
 // The stored value, or NONE.
 pub fn Table.get(t: Table, key: u64) -> u32 {
-    let mask = t.vals.len() - 1
+    let mask = t.vals.len().wrapping_sub(1)
     let i = slot_of(key, mask)
     while t.vals[i] != 0 {
         if t.keys[i] == key { return t.vals[i] - 1 }
@@ -36,7 +36,7 @@ pub fn Table.get(t: Table, key: u64) -> u32 {
 }
 
 pub fn Table.put(mut t: Table, key: u64, value: u32) {
-    let mask = t.vals.len() - 1
+    let mask = t.vals.len().wrapping_sub(1)
     let i = slot_of(key, mask)
     while t.vals[i] != 0 {
         if t.keys[i] == key { t.vals[i] = value + 1; return }

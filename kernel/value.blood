@@ -105,7 +105,7 @@ priv fn bring(mut k: Machine, s: Store, term: u32, env: u32) fails { Problem } {
     let rest = s.mask_of(s.rows[term.to_u64()]) & ON_STACK
     let j = start_of(env) + 1
     while rest != 0 {
-        xs[(n - 1).wrapping_sub(rest.trailing_zeros()) & 15] = k.cells[j]
+        xs[n.wrapping_sub(1).wrapping_sub(rest.trailing_zeros()) & 15] = k.cells[j]
         rest = rest & rest.wrapping_sub(1)
         j += 1
     }
@@ -119,7 +119,7 @@ priv fn bring_many(mut k: Machine, s: Store, term: u32, env: u32) fails { Proble
     let rest = s.mask_of(s.rows[term.to_u64()]) & ON_STACK
     let j = start_of(env) + 1
     while rest != 0 {
-        xs[(n - 1).wrapping_sub(rest.trailing_zeros()) & 63] = k.cells[j]
+        xs[n.wrapping_sub(1).wrapping_sub(rest.trailing_zeros()) & 63] = k.cells[j]
         rest = rest & rest.wrapping_sub(1)
         j += 1
     }
@@ -148,7 +148,7 @@ priv fn enter_again(mut k: Machine, s: Store, term: u32, env: u32, from: u64, n:
         let rest = s.mask_of(s.rows[term.to_u64()]) & ON_STACK
         let j = start_of(env) + 1
         while rest != 0 {
-            xs[(m - 1).wrapping_sub(rest.trailing_zeros()) & 15] = k.cells[j]
+            xs[m.wrapping_sub(1).wrapping_sub(rest.trailing_zeros()) & 15] = k.cells[j]
             rest = rest & rest.wrapping_sub(1)
             j += 1
         }
@@ -237,7 +237,7 @@ priv const HEADER: u32 = 3
 priv const CELLS: u64 = 16
 
 @inline
-priv fn start_of(e: u32) -> u64 { (e + HEADER).to_u64() }
+priv fn start_of(e: u32) -> u64 { e.to_u64() + HEADER.to_u64() }
 
 @inline
 priv fn size_of(k: Machine, e: u32) -> u64 { k.cells[e.to_u64()].to_u64() }
@@ -326,7 +326,7 @@ pub struct Machine {
     // While checking a constructor its own family is still opaque.
     sealed: u32 = NONE,
     recs: Vec<Rec> = [],
-    slots: Vec<u32> = Vec.filled(65536, 0),
+    slots: Vec<u32> = Vec.filled(16384, 0),
     // Values in `slots`.
     hashed: u64 = 0,
     // The environments, one after another. See `HEADER`. They end at `top`, and
@@ -591,7 +591,7 @@ priv fn forget_open(mut k: Machine) {
     k.active.clear()
     k.recs.truncate(k.open)
     k.hashed = 0
-    if k.slots.len() > KEPT { k.slots = Vec.filled(65536, 0) } else { wipe(mut k.slots) }
+    if k.slots.len() > KEPT { k.slots = Vec.filled(16384, 0) } else { wipe(mut k.slots) }
     k.hashed_envs = 0
     k.top = k.open_cells
     if k.env_slots.len() > KEPT { k.env_slots = Vec.filled(65536, 0) } else { wipe(mut k.env_slots) }
@@ -608,9 +608,15 @@ priv fn forget_open(mut k: Machine) {
     k.locals.clear()
     // Keys name variables by number, and the numbers start again.
     k.session += 1
+    // Slot zero in keys is just the sentinel. key_node appends a key
+    // before setting a slot. If none was appended this table stayed clear.
+    if k.key_slots.len() > KEPT {
+        k.key_slots = Vec.filled(65536, 0)
+    } else if k.keys.len() > 1 {
+        wipe(mut k.key_slots)
+    }
     k.keys.clear()
     k.keys.push(.Var(0))
-    if k.key_slots.len() > KEPT { k.key_slots = Vec.filled(65536, 0) } else { wipe(mut k.key_slots) }
     k.fixed_keys.clear()
     k.term_keys.clear()
     k.same.clear()
@@ -621,18 +627,18 @@ priv fn forget_open(mut k: Machine) {
 
 // The steps taken for this declaration.
 @inline(always)
-priv fn steps(k: Machine) -> i64 { k.fence - k.left }
+priv fn steps(k: Machine) -> i64 { k.fence.wrapping_sub(k.left) }
 
 // Let the work stop at another number of steps.
 @inline(always)
 priv fn stop_at(mut k: Machine, fence: i64) {
-    k.left += fence - k.fence
+    k.left = k.left.wrapping_add(fence.wrapping_sub(k.fence))
     k.fence = fence
 }
 
 // Work that is not counted one by one.
 @inline(always)
-priv fn spend(mut k: Machine, steps: u64) { k.left -= std.num.min(steps, MOST).to_i64() }
+priv fn spend(mut k: Machine, steps: u64) { k.left = k.left.wrapping_sub(std.num.min(steps, MOST).to_i64()) }
 
 priv const MOST: u64 = 1099511627776
 
@@ -683,7 +689,7 @@ pub fn Machine.local_bit(k: Machine, v: u32) -> u32 { k.recs[v.to_u64()].memo.po
 // Where `v` is in `slots` and its id, or where it belongs and 0.
 @inline(always)
 priv fn seek(k: Machine, slots: Vec<u32>, h: u64, v: Val) -> (u64, u32) {
-    let mask = slots.len() - 1
+    let mask = slots.len().wrapping_sub(1)
     let i = (h >> 7) & mask
     loop {
         let slot = slots[i]

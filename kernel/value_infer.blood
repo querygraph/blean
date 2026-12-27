@@ -427,14 +427,25 @@ priv fn reads_alike(k: Machine, s: Store, t: u32, f: Frame, g: Frame) -> bool {
 
 // Give frame `g` those of its `n` arguments that `t` uses. They are parts of the
 // terms from `terms` on, seen from frame `f`, and stand from `first` on.
+@inline
 priv fn supply(mut k: Machine, s: Store, t: u32, f: Frame, first: u64, terms: u64, n: u64) fails { Problem } {
     let mask = s.mask_of(s.rows[t.to_u64()])
     if mask == 0 { return }
-    for i in 0..n {
-        let v = n - 1 - i
-        if v < 63 && ((mask >> v) & 1) == 0 { continue }
-        if k.place(first + i) == 0 { let x = k.delay(s, argument_of(s, k.terms[terms + i]), f)?; k.stack.put(first + i, x) }
+    // Bit 63 stands for every variable from there on.
+    if n > 63 && mask > ON_STACK { for i in 0..n - 63 { supply_one(mut k, s, f, first + i, terms + i)? } }
+    // Variable `v` is argument `n - 1 - v`.
+    let rest = mask & (if n > 62 { ON_STACK } else { (1u64 << n).wrapping_sub(1) })
+    while rest != 0 {
+        let i = n.wrapping_sub(1).wrapping_sub(rest.trailing_zeros())
+        supply_one(mut k, s, f, first.wrapping_add(i), terms.wrapping_add(i))?
+        rest = rest & rest.wrapping_sub(1)
     }
+}
+
+// The value of one argument goes to its place, unless it is there.
+@inline
+priv fn supply_one(mut k: Machine, s: Store, f: Frame, at: u64, term: u64) fails { Problem } {
+    if k.place(at) == 0 { let x = k.delay(s, argument_of(s, k.terms[term]), f)?; k.stack.put(at, x) }
 }
 
 // Did checking this lambda find a result type that mentions none of its
@@ -595,9 +606,17 @@ priv fn in_common(k: Machine, h: u32, v: u32, n: u64) -> u64 {
     let .App(_, e) = k.at(u) else { return 0 }
     let (x, y) = (start_of(d) + 1, start_of(e) + 1)
     let most = std.num.min(n, size_of(k, e) - 1)
+    // Eight cells at a time. There are always that many from there on, see
+    // `BLOCK`. What comes after the arguments does not count.
+    let cells = k.cells.view_of()
     let i: u64 = 0
-    while i < most && k.cells[x + i] == k.cells[y + i] { i += 1 }
-    i
+    while i < most {
+        let same = (std.simd.u32x8.load_slice(cells, x + i) == std.simd.u32x8.load_slice(cells, y + i)).bitmask()
+        let j = (~same).trailing_zeros().to_u64()
+        if j < 8 { return std.num.min(i + j, most) }
+        i += 8
+    }
+    most
 }
 
 priv fn verify_application(mut k: Machine, s: Store, v: u32) -> u32 fails { Problem } {
@@ -620,16 +639,23 @@ priv fn verify_application(mut k: Machine, s: Store, v: u32) -> u32 fails { Prob
         push_cells(mut k, from + i, n - i)?
         let b = p
         let tag: Form = if of { .Lam } else { .Pi }
+        while i < known && s.rows[b.to_u64()].tag == tag {
+            b = s.rows[b.to_u64()].second
+            i += 1
+        }
+        // The frame of the next domain. Its argument stands just above.
+        let f = g.with(i - j)
         while i < n {
             let row = s.rows[b.to_u64()]
             if row.tag != tag { break }
             let (dom, rest) = row.parts()
-            if i >= known && !fits(mut k, s, k.cells[from + i], dom, g.with(i - j))? { fail bad("argument has the wrong type") }
+            if !fits(mut k, s, k.place(f.at.wrapping_add(1)), dom, f)? { fail bad("argument has the wrong type") }
             b = rest
             i += 1
+            f.at = f.at.wrapping_add(1)
         }
         if i == j { fail bad("function expected") }
-        ty = if of && ready(k, w, i - j) { k.recs[w.to_u64()].memo.delta } else { result(mut k, s, b, g.with(i - j), of)? }
+        ty = if of && ready(k, w, i - j) { k.recs[w.to_u64()].memo.delta } else { result(mut k, s, b, f, of)? }
         k.stack.truncate(base)
     }
     k.applied[h.to_u64() & (APPLIED - 1)] = (h, v)
