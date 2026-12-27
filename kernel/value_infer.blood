@@ -184,13 +184,15 @@ priv fn infer_arrow(mut k: Machine, s: Store, t: u32, f: Frame, check: bool) -> 
     let base = k.stack.len()
     let env = k.close(s, t, f)?
     let floor = rank_of(k, env)
-    let us: Vec<u32> = []
+    // The levels of the domains wait where argument terms do.
+    let mark = k.terms.len()
     let e = t
     let n: u32 = 0
     while s.rows[e.to_u64()].node is .Pi(a, b) {
         let g = frame(k, s, t, env, base, n)
         let ty = k.infer(s, a, g, check)?
-        us.push(k.sort_of(s, ty)?)
+        let u = k.sort_of(s, ty)?
+        k.terms.push(u)
         let d = k.eval(s, a, g)?
         let x = local_for(mut k, s, d, floor)?
         k.stack.push(x)
@@ -200,8 +202,7 @@ priv fn infer_arrow(mut k: Machine, s: Store, t: u32, f: Frame, check: bool) -> 
     }
     let ty = k.infer(s, e, frame(k, s, t, env, base, n), check)?
     let l = k.sort_of(s, ty)?
-    let i = us.len()
-    while i > 0 { i -= 1; l = k.levels.imax(us[i], l)? }
+    while k.terms.len() > mark { l = k.levels.imax(k.terms.pop() ?? 0, l)? }
     k.intern(.Sort(l))?
 }
 
