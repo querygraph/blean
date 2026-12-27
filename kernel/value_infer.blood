@@ -258,11 +258,16 @@ priv fn check_function(mut k: Machine, s: Store, t: u32, f: Frame, w: u32) -> bo
     while s.rows[e.to_u64()].node is .Lam(a, b) {
         let .Pi(c, d) = s.rows[r.to_u64()].node else { break }
         let g = frame(k, s, t, env, base, n)
-        let ty = k.infer(s, a, g, true)?
-        let _ = k.sort_of(s, ty)?
+        let h = frame(k, s, p, penv, base, n)
         let have = k.eval(s, a, g)?
-        let need = k.eval(s, c, frame(k, s, p, penv, base, n))?
-        if have != need && !k.equal(s, have, need)? { k.stack.truncate(base); higher_up(mut k); return false }
+        // The function's type is known to be one, so a domain that is the
+        // very one there has been checked with it.
+        if a != c || !reads_alike(k, s, a, g, h) {
+            let ty = k.infer(s, a, g, true)?
+            let _ = k.sort_of(s, ty)?
+            let need = k.eval(s, c, h)?
+            if have != need && !k.equal(s, have, need)? { k.stack.truncate(base); higher_up(mut k); return false }
+        }
         let x = local_for(mut k, s, have, floor)?
         k.stack.push(x)
         floor = k.rank(x)
@@ -276,6 +281,22 @@ priv fn check_function(mut k: Machine, s: Store, t: u32, f: Frame, w: u32) -> bo
     higher_up(mut k)
     if ok && keep { let whole = k.bind(s, .PiOf(t, env))?; k.checked.put(key, whole) }
     ok
+}
+
+// Does `t` read the same values in both frames? They have the same ones on the
+// stack.
+@inline
+priv fn reads_alike(k: Machine, s: Store, t: u32, f: Frame, g: Frame) -> bool {
+    if (s.rows[t.to_u64()].loose & HAS_LEVELS) != 0 && frame_context(k, f) != frame_context(k, g) { return false }
+    let mask = s.rows[t.to_u64()].mask
+    if (mask >> 63) != 0 { return false }
+    if f.n < 63 { mask = (mask >> f.n) << f.n } else { return true }
+    while mask != 0 {
+        let v = mask.trailing_zeros().to_u32()
+        if frame_get(k, s, f, v) != frame_get(k, s, g, v) { return false }
+        mask = mask & (mask - 1)
+    }
+    true
 }
 
 // Give the frame the arguments from `from` to `to` that `t` uses.
