@@ -115,6 +115,10 @@ priv const BROAD_USED: u64 = 16
 // are applied to, and the values.
 priv const HEADER: u32 = 3
 
+// Environments of up to this many cells are put together in an array. Its
+// length is written out where it stands, and indices are cut to it.
+priv const CELLS: u64 = 16
+
 @inline
 priv fn start_of(e: u32) -> u64 { (e + HEADER).to_u64() }
 
@@ -592,6 +596,61 @@ priv fn is_env(k: Machine, id: u32, n: u64) -> bool {
     true
 }
 
+// `intern_env` for the first `n` of `xs` instead of `tmp`. Nearly all
+// environments are this short.
+@inline(always)
+priv fn short_env(mut k: Machine, xs: [u32; 16], n: u64) -> u32 fails { Problem } {
+    let h: u64 = n
+    let all: u32 = 0
+    for j in 0..n { let c = xs[j & 15]; h = mix(h, c); all = all | c }
+    if all < OPEN {
+        let (i, known) = seek_short(k, k.closed_env_slots, h, xs, n)
+        if known != 0 { return known }
+        if roomy(mut k, n) {
+            k.steps += n / 8
+            let id = closed_env(mut k, n)
+            let at = start_of(id)
+            for j in 0..n { k.cells[at + j] = xs[j & 15] }
+            k.closed_env_slots[i] = id | tag_of(h)
+            return id
+        }
+    }
+    let (i, known) = seek_short(k, k.env_slots, h, xs, n)
+    if known != 0 { return known }
+    k.steps += n / 8
+    let id = k.cells.len().to_u32()
+    let rank: u32 = 0
+    for j in 1..n { rank = std.num.max(rank, k.rank(xs[j & 15])) }
+    k.cells.push(n.to_u32())
+    k.cells.push(rank)
+    k.cells.push(0)
+    for j in 0..n { k.cells.push(xs[j & 15]) }
+    open_env(mut k, i, id | tag_of(h))?
+    id
+}
+
+@inline(always)
+priv fn seek_short(k: Machine, slots: Vec<u32>, h: u64, xs: [u32; 16], n: u64) -> (u64, u32) {
+    let mask = slots.len() - 1
+    let i = (h >> 7) & mask
+    loop {
+        let slot = slots[i]
+        if slot == 0 { return (i, 0) }
+        let id = slot & ID
+        if (slot ^ id) == tag_of(h) && is_short(k, id, xs, n) { return (i, id) }
+        i = (i + 1) & mask
+    }
+}
+
+@inline(always)
+priv fn is_short(k: Machine, id: u32, xs: [u32; 16], n: u64) -> bool {
+    if size_of(k, id) != n { return false }
+    let at = start_of(id)
+    let kept = k.cells.view_of()[at..at + n]
+    for j in 0..n { if kept[j] != xs[j & 15] { return false } }
+    true
+}
+
 // Is there room for a closed environment of `n` cells?
 @inline
 priv fn roomy(mut k: Machine, n: u64) -> bool {
@@ -818,8 +877,27 @@ pub fn Machine.close(mut k: Machine, s: Store, child: u32, f: Frame) -> u32 fail
     let mask = s.rows[child.to_u64()].mask
     if f.n == 0 && mask == f.mask && loose == f.loose
         && ((mask >> 63) == 0 || wide_of(mut k, s, child)? == wide_of(mut k, s, f.term)?) { return f.env }
+    if (mask >> 63) != 0 || mask.popcount() >= CELLS { return close_long(mut k, s, child, f)? }
+    let xs: [u32; 16] = [0; 16]
+    xs[0] = if (loose & HAS_LEVELS) != 0 { frame_context(k, f) } else { 0 }
+    let n: u64 = 1
+    let rest = mask
+    while rest != 0 {
+        let v = frame_get(k, s, f, rest.trailing_zeros().to_u32())
+        if v == 0 { fail bad("unbound variable") }
+        xs[n & 15] = v
+        n += 1
+        rest = rest & (rest - 1)
+    }
+    if n == 1 && xs[0] == 0 { return 0 }
+    short_env(mut k, xs, n)?
+}
+
+@inline(never)
+priv fn close_long(mut k: Machine, s: Store, child: u32, f: Frame) -> u32 fails { Problem } {
+    let mask = s.rows[child.to_u64()].mask
     k.tmp.clear()
-    k.tmp.push(if (loose & HAS_LEVELS) != 0 { frame_context(k, f) } else { 0 })
+    k.tmp.push(if (s.rows[child.to_u64()].loose & HAS_LEVELS) != 0 { frame_context(k, f) } else { 0 })
     let one: u64 = 1
     let rest = mask & ((one << 63) - 1)
     while rest != 0 {
@@ -1136,39 +1214,85 @@ priv fn eval_application(mut k: Machine, s: Store, t: u32, f: Frame) -> u32 fail
 
 @inline(never)
 priv fn eval_spine(mut k: Machine, s: Store, t: u32, f: Frame, kept: u32) -> u32 fails { Problem } {
+    let n = s.rows[t.to_u64()].args.to_u64()
+    if n >= CELLS { return eval_long(mut k, s, t, f, kept)? }
     deeper(mut k)?
-    // The arguments go on the stack as they are evaluated, the last one first.
+    // The cells of the application: its head, then its arguments. They are
+    // evaluated from the last one to the first.
+    let xs: [u32; 16] = [0; 16]
+    let head = t
+    let j = n
+    while s.rows[head.to_u64()].node is .App(g, a) {
+        xs[j & 15] = argument(mut k, s, a, f)?
+        j = j.wrapping_sub(1)
+        head = g
+    }
+    if j != 0 { fail bad("wrong number of arguments") }
+    let h = head_value(mut k, s, head, f)?
+    let r: u32 = if k.at(h) is .Const(_, _) {
+        xs[0] = h
+        let args = short_env(mut k, xs, n + 1)?
+        applied(mut k, h, args)?
+    } else {
+        let base = k.stack.len()
+        for i in 0..n { k.stack.push(xs[(i + 1) & 15]) }
+        let r = k.apply(s, h, base, n)?
+        k.stack.truncate(base)
+        r
+    }
+    k.depth -= 1
+    keep_value(mut k, s, t, f, kept, r)
+    r
+}
+
+// The same for any number of arguments.
+@inline(never)
+priv fn eval_long(mut k: Machine, s: Store, t: u32, f: Frame, kept: u32) -> u32 fails { Problem } {
+    deeper(mut k)?
     let base = k.stack.len()
     let head = t
     let n: u64 = 0
     while s.rows[head.to_u64()].node is .App(g, a) {
-        // The most common arguments by far, as in `delay`.
-        let x: u32 = match s.rows[a.to_u64()].node {
-            .Var(j) => {
-                let v = frame_get(k, s, f, j)
-                if v == 0 { fail bad("unbound variable") }
-                v
-            },
-            .App(_, _) if s.rows[a.to_u64()].plain <= PLAIN_SIZE || buildable(k, s, a, f) => eval_application(mut k, s, a, f)?,
-            _ => k.delay(s, a, f)?,
-        }
+        let x = argument(mut k, s, a, f)?
         k.stack.push(x)
         n += 1
         head = g
     }
-    let h: u32 = 0
+    let h = head_value(mut k, s, head, f)?
+    turn(mut k, base, n)
+    let r = k.apply(s, h, base, n)?
+    k.stack.truncate(base)
+    k.depth -= 1
+    keep_value(mut k, s, t, f, kept, r)
+    r
+}
+
+// This is `delay`, with the most common arguments first.
+@inline(always)
+priv fn argument(mut k: Machine, s: Store, a: u32, f: Frame) -> u32 fails { Problem } {
+    match s.rows[a.to_u64()].node {
+        .Var(j) => {
+            let v = frame_get(k, s, f, j)
+            if v == 0 { fail bad("unbound variable") }
+            v
+        },
+        .App(_, _) if s.rows[a.to_u64()].plain <= PLAIN_SIZE || buildable(k, s, a, f) => eval_application(mut k, s, a, f)?,
+        _ => k.delay(s, a, f)?,
+    }
+}
+
+@inline(always)
+priv fn head_value(mut k: Machine, s: Store, head: u32, f: Frame) -> u32 fails { Problem } {
     if s.rows[head.to_u64()].node is .Const(_, _) {
         let c: u32 = if (s.rows[head.to_u64()].loose & HAS_LEVELS) != 0 { frame_context(k, f) } else { 0 }
         let (have, v) = k.constants[fixed_slot(head, c)]
-        if have == pair(head, c) { h = v }
+        if have == pair(head, c) && v != 0 { return v }
     }
-    if h == 0 { h = k.eval(s, head, f)? }
-    let r = if k.at(h) is .Const(_, _) { join_back(mut k, h, base, n)? } else {
-        turn(mut k, base, n)
-        k.apply(s, h, base, n)?
-    }
-    k.stack.truncate(base)
-    k.depth -= 1
+    k.eval(s, head, f)?
+}
+
+@inline(always)
+priv fn keep_value(mut k: Machine, s: Store, t: u32, f: Frame, kept: u32, r: u32) {
     match kept {
         KEPT_FIXED => {
             let c: u32 = if s.rows[t.to_u64()].loose != 0 { frame_context(k, f) } else { 0 }
@@ -1178,7 +1302,6 @@ priv fn eval_spine(mut k: Machine, s: Store, t: u32, f: Frame, kept: u32) -> u32
         KEPT_BROAD => { keep_broad(mut k, s, t, f, r) },
         _ => {},
     }
-    r
 }
 
 // Apply to `n` values on the stack, first argument lowest. Nested lambdas
@@ -1231,95 +1354,30 @@ pub fn Machine.join(mut k: Machine, v: u32, base: u64, n: u64) -> u32 fails { Pr
     }
     for i in base..base + n { k.tmp.push(k.stack[i]) }
     let args = intern_env(mut k)?
-    let old = app_of(k, args)
-    if old != 0 { return old }
-    new_application(mut k, h, args)?
+    applied(mut k, h, args)?
 }
 
-// `join` for a head that is no application. The arguments are looked up where
-// they are, on the stack, and copied only if they are new.
+// `join` for a head that is no application.
 priv fn join_fresh(mut k: Machine, h: u32, base: u64, n: u64) -> u32 fails { Problem } {
-    join_stack(mut k, h, base, n, false)?
+    if n >= CELLS {
+        k.tmp.clear()
+        k.tmp.push(h)
+        for i in base..base + n { k.tmp.push(k.stack[i]) }
+        let args = intern_env(mut k)?
+        return applied(mut k, h, args)?
+    }
+    let xs: [u32; 16] = [0; 16]
+    xs[0] = h
+    for i in 0..n { xs[(i + 1) & 15] = k.stack[base + i] }
+    let args = short_env(mut k, xs, n + 1)?
+    applied(mut k, h, args)?
 }
 
-// The same for arguments that stand last one lowest.
-priv fn join_back(mut k: Machine, h: u32, base: u64, n: u64) -> u32 fails { Problem } {
-    join_stack(mut k, h, base, n, true)?
-}
-
-// Argument `j` of `n` in a part of the stack.
+// The application of `h` to the arguments in `args`.
 @inline(always)
-priv fn placed(xs: [u32], n: u64, j: u64, back: bool) -> u32 { if back { xs[n - 1 - j] } else { xs[j] } }
-
-@inline(always)
-priv fn join_stack(mut k: Machine, h: u32, base: u64, n: u64, back: bool) -> u32 fails { Problem } {
-    let z = mix(n + 1, h)
-    let all = h
-    let given = k.stack.view_of()[base..base + n]
-    for j in 0..n { let c = placed(given, n, j, back); z = mix(z, c); all = all | c }
-    let args: u32 = 0
-    if all < OPEN {
-        let (i, known) = seek_call(k, k.closed_env_slots, z, h, base, n, back)
-        args = known
-        if known == 0 && roomy(mut k, n + 1) {
-            // As in `intern_env`.
-            k.steps += (n + 1) / 8
-            args = closed_env(mut k, n + 1)
-            let at = start_of(args)
-            k.cells[at] = h
-            for j in 0..n { k.cells[at + 1 + j] = placed(given, n, j, back) }
-            k.closed_env_slots[i] = args | tag_of(z)
-        }
-    }
-    if args == 0 {
-        let (i, known) = seek_call(k, k.env_slots, z, h, base, n, back)
-        args = known
-        if known == 0 {
-            k.steps += (n + 1) / 8
-            args = k.cells.len().to_u32()
-            let rank: u32 = 0
-            k.cells.push(n.to_u32() + 1)
-            k.cells.push(0)
-            k.cells.push(0)
-            k.cells.push(h)
-            for j in 0..n {
-                let c = placed(given, n, j, back)
-                k.cells.push(c)
-                rank = std.num.max(rank, k.rank(c))
-            }
-            k.cells[args.to_u64() + 1] = rank
-            open_env(mut k, i, args | tag_of(z))?
-        }
-    }
+priv fn applied(mut k: Machine, h: u32, args: u32) -> u32 fails { Problem } {
     let old = app_of(k, args)
-    if old != 0 { return old }
-    new_application(mut k, h, args)?
-}
-
-// Where the arguments of a call are in `slots` and their id, or where they
-// belong and 0.
-@inline(always)
-priv fn seek_call(k: Machine, slots: Vec<u32>, z: u64, h: u32, base: u64, n: u64, back: bool) -> (u64, u32) {
-    let mask = slots.len() - 1
-    let i = (z >> 7) & mask
-    loop {
-        let slot = slots[i]
-        if slot == 0 { return (i, 0) }
-        let id = slot & ID
-        if (slot ^ id) == tag_of(z) && is_call(k, id, h, base, n, back) { return (i, id) }
-        i = (i + 1) & mask
-    }
-}
-
-// Does environment `id` hold `h` and the `n` arguments at `base`?
-@inline(always)
-priv fn is_call(k: Machine, id: u32, h: u32, base: u64, n: u64, back: bool) -> bool {
-    let at = start_of(id)
-    if size_of(k, id) != n + 1 || k.cells[at] != h { return false }
-    let kept = k.cells.view_of()[at + 1..at + 1 + n]
-    let given = k.stack.view_of()[base..base + n]
-    for j in 0..n { if kept[j] != placed(given, n, j, back) { return false } }
-    true
+    if old != 0 { old } else { new_application(mut k, h, args)? }
 }
 
 // Turn `n` values on the stack around.

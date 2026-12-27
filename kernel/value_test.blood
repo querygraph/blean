@@ -168,8 +168,9 @@ test "calls keep their ids and the order of arguments as the tables grow" {
     }
     assert k.env_slots.len() > 65536 && k.slots.len() > 65536
     k.stack = [b, a]
-    assert join_back(mut k, h, 0, 2)? == call
     assert join_fresh(mut k, h, 0, 2)? != call
+    turn(mut k, 0, 2)
+    assert join_fresh(mut k, h, 0, 2)? == call
     let first = k.join_one(h, a)?
     assert k.join_one(first, b)? == call
     k.tmp = [h, a, b]
