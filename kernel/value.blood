@@ -1029,19 +1029,21 @@ pub fn Machine.level(mut k: Machine, s: Store, l: u32, context: u32) -> u32 fail
     r
 }
 
-priv fn constant_value(mut k: Machine, s: Store, name: u32, us: u32, f: Frame) -> u32 fails { Problem } {
-    if us == 0 { return k.intern(.Const(name, 0))? }
-    let c = frame_context(k, f)
-    let key = pair(c, us)
-    let list = k.list_memo.get(key)
-    if list == NONE {
-        k.tmp.clear()
-        for i in 0..s.lists[us.to_u64()].len() { let u = k.level(s, s.lists[us.to_u64()][i], c)?; k.tmp.push(u) }
-        list = k.list_ids.lookup(k.tmp) ?? NONE
-        if list == NONE { list = k.level_list(k.tmp.clone()) }
-        k.list_memo.put(key, list)
-    }
-    k.intern(.Const(name, list))?
+// The levels that a constant is written with, in a context.
+@inline
+priv fn levels_in(mut k: Machine, s: Store, us: u32, c: u32) -> u32 fails { Problem } {
+    let known = k.list_memo.get(pair(c, us))
+    if known != NONE { known } else { new_levels(mut k, s, us, c)? }
+}
+
+@inline(never)
+priv fn new_levels(mut k: Machine, s: Store, us: u32, c: u32) -> u32 fails { Problem } {
+    k.tmp.clear()
+    for i in 0..s.lists[us.to_u64()].len() { let u = k.level(s, s.lists[us.to_u64()][i], c)?; k.tmp.push(u) }
+    let list = k.list_ids.lookup(k.tmp) ?? NONE
+    if list == NONE { list = k.level_list(k.tmp.clone()) }
+    k.list_memo.put(pair(c, us), list)
+    list
 }
 
 // --- Evaluation ------------------------------------------------------
@@ -1148,7 +1150,7 @@ pub fn Machine.delay(mut k: Machine, s: Store, t: u32, f: Frame) -> u32 fails { 
         .Var(i) => variable(k, s, f, i)?,
         .Const(_, _) | .Sort(_) => {
             let v = fixed_value(k, s, t, f)
-            if v != 0 { v } else { eval_other(mut k, s, t, f)? }
+            if v != 0 { v } else { eval_fixed(mut k, s, t, f)? }
         },
         _ => delay_other(mut k, s, t, f)?,
     }
@@ -1179,38 +1181,49 @@ pub fn Machine.eval(mut k: Machine, s: Store, t: u32, f: Frame) -> u32 fails { P
     match s.rows[t.to_u64()].node {
         .Var(i) => { let v = variable(k, s, f, i)?; k.force(s, v)? },
         .App(_, _) => eval_application(mut k, s, t, f)?,
+        .Const(_, _) | .Sort(_) => {
+            let v = fixed_value(k, s, t, f)
+            if v != 0 { v } else { eval_fixed(mut k, s, t, f)? }
+        },
         _ => eval_other(mut k, s, t, f)?,
     }
 }
 
-// `eval` for what is neither a variable nor an application.
+// `eval` for a constant or a sort that `constants` does not have. Most are new
+// there only because their universe context is new.
+@inline(never)
+priv fn eval_fixed(mut k: Machine, s: Store, t: u32, f: Frame) -> u32 fails { Problem } {
+    let c: u32 = if (s.rows[t.to_u64()].loose & HAS_LEVELS) != 0 { frame_context(k, f) } else { 0 }
+    let r: u32 = match s.rows[t.to_u64()].node {
+        .Const(name, us) => {
+            let v = Val.Const(name, if us == 0 { 0 } else { levels_in(mut k, s, us, c)? })
+            // Nearly always the same constant stood somewhere else before.
+            let (_, known) = seek(k, k.closed_slots, hash_val(v), v)
+            if known != 0 { known } else { k.intern(v)? }
+        },
+        .Sort(l) => { let u = k.level(s, l, c)?; k.intern(.Sort(u))? },
+        _ => { fail bad("unreachable term") },
+    }
+    k.constants[fixed_slot(t, c)] = (pair(t, c), r)
+    r
+}
+
+// `eval` for the rest.
 @inline(never)
 priv fn eval_other(mut k: Machine, s: Store, t: u32, f: Frame) -> u32 fails { Problem } {
     match s.rows[t.to_u64()].node {
-        .Var(_) | .App(_, _) => { fail bad("unreachable term") },
-        .Lam(_, _) => { let env = k.close(s, t, f)?; k.bind(s, .Lam(t, env))? },
+        .Var(_) | .App(_, _) | .Const(_, _) | .Sort(_) => { fail bad("unreachable term") },
+        .Lam(_, _) => {
+            // To close one that uses variables costs more than to see that it
+            // is as it was the last time.
+            let again = (s.rows[t.to_u64()].loose & LOOSE) != 0 && s.rows[t.to_u64()].uses > 1 && few(s, t)
+            if again { let v = recall(k, s, t.to_u64() & (RECENT - 1), t, f); if v != 0 { return v } }
+            let env = k.close(s, t, f)?
+            let r = k.bind(s, .Lam(t, env))?
+            if again { keep_value(mut k, s, t, f, KEPT_FEW, r) }
+            r
+        },
         .Pi(_, _) => { let env = k.close(s, t, f)?; k.bind(s, .Pi(t, env))? },
-        .Const(n, us) => {
-            let c: u32 = if (s.rows[t.to_u64()].loose & HAS_LEVELS) != 0 { frame_context(k, f) } else { 0 }
-            let key = pair(t, c)
-            let i = fixed_slot(t, c)
-            let (have, v) = k.constants[i]
-            if have == key && v != 0 { return v }
-            let r = constant_value(mut k, s, n, us, f)?
-            k.constants[i] = (key, r)
-            r
-        },
-        .Sort(l) => {
-            let c: u32 = if (s.rows[t.to_u64()].loose & HAS_LEVELS) != 0 { frame_context(k, f) } else { 0 }
-            let key = pair(t, c)
-            let i = fixed_slot(t, c)
-            let (have, v) = k.constants[i]
-            if have == key && v != 0 { return v }
-            let u = k.level(s, l, c)?
-            let r = k.intern(.Sort(u))?
-            k.constants[i] = (key, r)
-            r
-        },
         .Nat(i) => k.intern(.Nat(i))?,
         .Str(i) => k.intern(.Str(i))?,
         .Bytes(i) => k.intern(.Bytes(i))?,
@@ -1285,7 +1298,7 @@ priv fn eval_spine(mut k: Machine, s: Store, t: u32, f: Frame, kept: u32) -> u32
                 v
             },
             .App(_, _) if s.rows[a.to_u64()].plain <= PLAIN_SIZE || buildable(k, s, a, f) => eval_application(mut k, s, a, f)?,
-            .Const(_, _) | .Sort(_) => { let v = fixed_value(k, s, a, f); if v != 0 { v } else { eval_other(mut k, s, a, f)? } },
+            .Const(_, _) | .Sort(_) => { let v = fixed_value(k, s, a, f); if v != 0 { v } else { eval_fixed(mut k, s, a, f)? } },
             _ => delay_other(mut k, s, a, f)?,
         }
         j -= 1
@@ -1295,7 +1308,7 @@ priv fn eval_spine(mut k: Machine, s: Store, t: u32, f: Frame, kept: u32) -> u32
     if s.rows[head.to_u64()].node is .Const(_, _) {
         // The value of a constant is a constant.
         let h = fixed_value(k, s, head, f)
-        if h == 0 { h = eval_other(mut k, s, head, f)? }
+        if h == 0 { h = eval_fixed(mut k, s, head, f)? }
         xs[0] = h
         let args = short_env(mut k, xs, n + 1)?
         r = app_of(k, args)
