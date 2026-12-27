@@ -378,11 +378,15 @@ priv fn application_at(mut r: Rows, mut next: Next, b: [u8], mut at: u64, shapes
     let commas = (text == std.simd.u8x32.splat(44)).bitmask()
     let shape = shapes[app_index(commas)]
     let delta = std.simd.u8x32.wrapping_sub(text, shape.low)
-    if !(delta <= shape.span).all() || !next.ends(l, shape.f_end) { return false }
-    let a = shape.a_base + ending_at(l, shape.a_end, shape.a_mask)
-    let f = shape.f_base + ending_at(l, shape.f_end, shape.f_mask)
+    // Digit widths are 1..9, so the ends of a and f are in 15..38.
+    // Both eight-byte reads and the 32-byte suffix fit inside SPAN.
+    let ae = ((shape.a_end - 8) & 31) + 8
+    let fe = ((shape.f_end - 8) & 31) + 8
+    if !(delta <= shape.span).all() || !next.ends(l, fe) { return false }
+    let a = shape.a_base + ending_at(l, ae, shape.a_mask)
+    let f = shape.f_base + ending_at(l, fe, shape.f_mask)
     if std.num.max(a, f) >= next.id { return false }
-    at += shape.f_end + next.size
+    at += fe + next.size
     add(mut r, mut next, .App(f.to_u32(), a.to_u32()))
     true
 }

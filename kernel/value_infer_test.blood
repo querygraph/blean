@@ -5,11 +5,11 @@ namespace blean.kernel
 priv fn fits_type(mut k: Machine, s: Store, t: u32, c: u32, xs: [u32], ty: u32, d: u32, ys: [u32]) -> bool
     fails { Problem } {
     k.stack.clear()
-    for y in ys { k.stack.push(y) }
-    let want = k.eval(s, ty, enter_with(mut k, s, ty, d, 0, ys.len()))?
+    for y in ys { k.stack.push(y)? }
+    let want = k.eval(s, ty, enter_with(mut k, s, ty, d, 0, ys.len())?)?
     k.stack.clear()
-    for x in xs { k.stack.push(x) }
-    let ok = k.check(s, t, enter_with(mut k, s, t, c, 0, xs.len()), want)?
+    for x in xs { k.stack.push(x)? }
+    let ok = k.check(s, t, enter_with(mut k, s, t, c, 0, xs.len())?, want)?
     assert k.stack.len() == xs.len() && k.room == MACHINE_DEPTH
     ok
 }

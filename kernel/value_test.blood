@@ -66,12 +66,12 @@ test "a closed function keeps the list of its variables" {
     k.reset(s)
     k.reset(s)
     let (a, b) = (k.intern(.Sort(0))?, k.intern(.Sort(1))?)
-    for _ in 0..64 { k.stack.push(a) }
-    let f = k.eval(s, function, enter_with(mut k, s, function, 0, 0, 64))?
-    k.stack = [b]
+    for _ in 0..64 { k.stack.push(a)? }
+    let f = k.eval(s, function, enter_with(mut k, s, function, 0, 0, 64)?)?
+    k.stack.hold([b])?
     assert f < OPEN && k.apply(s, f, 0, 1)? == a
     renew(mut k, s)
-    k.stack = [b]
+    k.stack.hold([b])?
     assert f < k.closed && k.apply(s, f, 0, 1)? == a
     // More lists than a session may leave. They go, and the function too.
     let long = body
@@ -159,15 +159,15 @@ test "calls keep their ids and the order of arguments as the tables grow" {
     let h = k.intern(.Const(1, 0))?
     let a = k.intern(.Nat(0))?
     let b = k.intern(.Nat(1))?
-    k.stack = [a, b]
+    k.stack.hold([a, b])?
     let call = join_fresh(mut k, h, 0, 2)?
     for i in 2..35002 {
         let v = k.intern(.Nat(i.to_u32()))?
-        k.stack[1] = v
+        k.stack.put(1, v)
         let _ = join_fresh(mut k, h, 0, 2)?
     }
     assert k.env_slots.len() > 65536 && k.slots.len() > 65536
-    k.stack = [b, a]
+    k.stack.hold([b, a])?
     assert join_fresh(mut k, h, 0, 2)? != call
     turn(mut k, 0, 2)
     assert join_fresh(mut k, h, 0, 2)? == call
@@ -197,7 +197,7 @@ test "keys and pairs go with the session, though the same ids come again" {
     renew(mut k, s)
     assert key_known(k, a) == 0 && key_known(k, b) == 0
     assert k.key(s, b)? == ka && k.key(s, a)? == kb
-    assert !known_pair(k, k.unequal, a, b) && !known_pair(k, k.apart, a, b)
+    assert !known_pair(k, k.unequal, a, b, UNLIKE) && !known_pair(k, k.apart, a, b, SPLIT)
     assert !k.matching(s, a, b)?
 }
 
@@ -272,8 +272,8 @@ test "checked lambda result types survive reuse of the local numbers" {
     let k = Machine { fence: MACHINE_FUEL }
     k.reset(s)
     k.reset(s)
-    let ua = k.infer(s, a, enter(mut k, s, a, 0), true)?
-    let ub = k.infer(s, b, enter(mut k, s, b, 0), true)?
+    let ua = k.infer(s, a, enter(mut k, s, a, 0)?, true)?
+    let ub = k.infer(s, b, enter(mut k, s, b, 0)?, true)?
     let p = k.intern(.Sort(0))?
     let q = k.intern(.Sort(1))?
     assert ua < k.closed && ub < k.closed
@@ -287,14 +287,14 @@ test "checked lambda result types survive reuse of the local numbers" {
     assert take_local(mut k, q)? == OPEN && k.locals[0] == q
     let x = take_local(mut k, p)?
     let y = take_local(mut k, x)?
-    k.stack = [x, y]
+    k.stack.hold([x, y])?
     assert type_applied(mut k, s, ub, 0, 2)? == x
-    k.stack[1] = x
+    k.stack.put(1, x)
     assert type_applied(mut k, s, ua, 0, 2)? == p
     let rest = type_applied(mut k, s, ua, 0, 1)?
     assert k.codomain(s, rest, x)? == p
-    assert k.infer(s, a, enter(mut k, s, a, 0), true)? == ua
-    assert k.infer(s, b, enter(mut k, s, b, 0), true)? == ub
+    assert k.infer(s, a, enter(mut k, s, a, 0)?, true)? == ua
+    assert k.infer(s, b, enter(mut k, s, b, 0)?, true)? == ub
     assert !k.matching(s, ua, ub)?
 }
 
@@ -326,8 +326,8 @@ test "one environment serves a wide lambda and a call through renewal" {
     let half = k.join_one(h, a)?
     let call = k.join_one(half, a)?
     let .App(_, e) = k.at(call) else { fail bad("expected call") }
-    k.stack = Vec.filled(64, a)
-    let f = enter_with(mut k, s, term, ctx, 0, 64)
+    k.stack.hold(Vec.filled(64, a))?
+    let f = enter_with(mut k, s, term, ctx, 0, 64)?
     let lam = k.eval(s, term, f)?
     let ty = k.infer(s, term, f, true)?
     assert k.at(lam) == .Lam(term, e) && k.at(ty) == .PiOf(term, e)
@@ -338,7 +338,7 @@ test "one environment serves a wide lambda and a call through renewal" {
     let d = k.domain(s, ty)?
     assert k.at(d) == .Sort(1) && k.type_of(s, call)? == d
     let x = take_local(mut k, d)?
-    k.stack = [x]
+    k.stack.hold([x])?
     assert k.apply(s, lam, 0, 1)? == a
     assert type_applied(mut k, s, ty, 0, 1)? == d
     assert k.codomain(s, ty, x)? == d
@@ -393,7 +393,7 @@ test "failure after opening a binder preserves the enclosing locals" {
         let base = k.stack.len()
         let n = k.terms.len()
         let stop = try {
-            let _ = k.infer(s, t, enter(mut k, s, t, 0), true)?
+            let _ = k.infer(s, t, enter(mut k, s, t, 0)?, true)?
             false
         } catch { Problem { .. } => { true } }
         k.stack.truncate(base)

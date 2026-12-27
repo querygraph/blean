@@ -52,6 +52,26 @@ priv fn grow_keys(mut k: Machine) {
 @inline
 priv fn key_known(k: Machine, v: u32) -> u32 { if k.recs[v.to_u64()].age == k.session { k.recs[v.to_u64()].memo.key } else { 0 } }
 
+// The keys of two values, or zeros unless both are known. Most sessions work
+// out none, and then `keys` has only what stands for none.
+@inline
+priv fn both_keys(k: Machine, a: u32, b: u32) -> (u32, u32) {
+    if k.keys.len() < 2 { return (0, 0) }
+    let (p, q) = (key_known(k, a), key_known(k, b))
+    if p == 0 || q == 0 { (0, 0) } else { (p, q) }
+}
+
+// Do both values have this mark?
+@inline
+priv fn marked(k: Machine, a: u32, b: u32, mark: u32) -> bool {
+    (k.recs[a.to_u64()].memo.flags & k.recs[b.to_u64()].memo.flags & mark) != 0
+}
+
+@inline
+priv fn mark(mut k: Machine, a: u32, b: u32, mark: u32) {
+    for v in [a, b] { k.recs[v.to_u64()].memo.flags = k.recs[v.to_u64()].memo.flags | mark }
+}
+
 pub fn Machine.key(mut k: Machine, s: Store, v: u32) -> u32 fails { Problem } {
     let hit = key_known(k, v)
     if hit != 0 { return hit }
@@ -85,8 +105,8 @@ pub fn Machine.key(mut k: Machine, s: Store, v: u32) -> u32 fails { Problem } {
 }
 
 priv fn key_closure(mut k: Machine, s: Store, t: u32, env: u32, v: u32) -> u32 fails { Problem } {
-    let mark = k.stack.len()
-    let f = enter(mut k, s, t, env)
+    let mark = k.stack.height
+    let f = enter(mut k, s, t, env)?
     let r = key_term(mut k, s, t, f, 0, v)?
     k.stack.truncate(mark)
     r
@@ -119,8 +139,8 @@ priv fn key_term(mut k: Machine, s: Store, t: u32, f: Frame, d: u32, v: u32) -> 
         // It mentions none of the binders passed, so it is a value of its own,
         // and that keeps its key wherever else it turns up.
         let env = close_under(mut k, s, t, f, d)?
-        let mark = k.stack.len()
-        let g = enter(mut k, s, t, env)
+        let mark = k.stack.height
+        let g = enter(mut k, s, t, env)?
         let x = k.delay(s, t, g)?
         k.stack.truncate(mark)
         return k.key(s, x)?
@@ -178,7 +198,7 @@ priv fn close_under(mut k: Machine, s: Store, t: u32, f: Frame, d: u32) -> u32 f
     let rest = s.mask_of(s.rows[t.to_u64()])
     while rest != 0 {
         let v = variable(k, s, f, rest.trailing_zeros().to_u32() - d)?
-        rest = rest & (rest - 1)
+        rest = rest & rest.wrapping_sub(1)
         k.tmp.push(v)
     }
     intern_env(mut k)?
@@ -276,15 +296,17 @@ priv fn outline(k: Machine, s: Store, v: u32) -> (u32, u64) {
     }
 }
 
-// Results about pairs are kept by id, and by key when both keys exist.
-priv fn known_pair(k: Machine, t: Table, a: u32, b: u32) -> bool {
-    t.get(either(a, b)) != NONE || known_keys(k, t, a, b)
+// Results about pairs are kept by id, and by key when both keys exist. Both
+// values are marked, so that few others are looked up.
+@inline
+priv fn known_pair(k: Machine, t: Table, a: u32, b: u32, mark: u32) -> bool {
+    marked(k, a, b, mark) && t.get(either(a, b)) != NONE || known_keys(k, t, a, b)
 }
 
 @inline
 priv fn known_keys(k: Machine, t: Table, a: u32, b: u32) -> bool {
-    let (p, q) = (key_known(k, a), key_known(k, b))
-    p != 0 && q != 0 && t.get(either(p, q) | KEYED) != NONE
+    let (p, q) = both_keys(k, a, b)
+    p != 0 && t.get(either(p, q) | KEYED) != NONE
 }
 
 // Ids stay below 2^28, so this bit is free in a pair.
@@ -292,15 +314,17 @@ priv const KEYED: u64 = 2147483648
 
 priv fn note_apart(mut k: Machine, a: u32, b: u32) {
     k.apart.put(either(a, b), 1)
-    let (p, q) = (key_known(k, a), key_known(k, b))
-    if p != 0 && q != 0 { k.apart.put(either(p, q) | KEYED, 1) }
+    mark(mut k, a, b, SPLIT)
+    let (p, q) = both_keys(k, a, b)
+    if p != 0 { k.apart.put(either(p, q) | KEYED, 1) }
 }
 
 priv fn note_unequal(mut k: Machine, a: u32, b: u32) {
     let (x, y) = (k.root(a), k.root(b))
     k.unequal.put(either(x, y), 1)
-    let (p, q) = (key_known(k, a), key_known(k, b))
-    if p != 0 && q != 0 { k.unequal.put(either(p, q) | KEYED, 1) }
+    mark(mut k, x, y, UNLIKE)
+    let (p, q) = both_keys(k, a, b)
+    if p != 0 { k.unequal.put(either(p, q) | KEYED, 1) }
 }
 
 // Two values that are equal in an odd way form a pair, not a set. Both are
@@ -308,20 +332,19 @@ priv fn note_unequal(mut k: Machine, a: u32, b: u32) {
 priv fn note_same(mut k: Machine, a: u32, b: u32, odd: bool) {
     if odd {
         k.same.put(either(a, b), ODD)
-        for v in [a, b] { k.recs[v.to_u64()].memo.flags = k.recs[v.to_u64()].memo.flags | PAIRED }
+        mark(mut k, a, b, PAIRED)
     } else { k.merge(a, b) }
-    let (p, q) = (key_known(k, a), key_known(k, b))
-    if p != 0 && q != 0 { k.same.put(either(p, q) | KEYED, if odd { ODD } else { 1 }) }
+    let (p, q) = both_keys(k, a, b)
+    if p != 0 { k.same.put(either(p, q) | KEYED, if odd { ODD } else { 1 }) }
 }
 
 // Was this very pair found equal? If that was odd, so is using it.
 @inline
 priv fn found_same(mut k: Machine, a: u32, b: u32) -> bool {
-    let both = k.recs[a.to_u64()].memo.flags & k.recs[b.to_u64()].memo.flags
-    let how = if (both & PAIRED) != 0 { k.same.get(either(a, b)) } else { NONE }
+    let how = if marked(k, a, b, PAIRED) { k.same.get(either(a, b)) } else { NONE }
     if how == NONE {
-        let (p, q) = (key_known(k, a), key_known(k, b))
-        if p == 0 || q == 0 { return false }
+        let (p, q) = both_keys(k, a, b)
+        if p == 0 { return false }
         how = k.same.get(either(p, q) | KEYED)
         if how == NONE { return false }
     }

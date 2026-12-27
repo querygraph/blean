@@ -20,14 +20,14 @@ test "an application and a closure have one id however long they are" {
                 // Closed values in the first two rounds, a local among them later.
                 let v = if turn >= 2 && i == n / 2 { take_local(mut k, ty)? }
                         else { k.intern(.Nat((turn * 1000 + n * 50 + i).to_u32()))? }
-                k.stack.push(v)
+                k.stack.push(v)?
                 t = s.append(.App(t, s.append(.Var((n - 1 - i).to_u32()))?))?
                 body = s.append(.App(body, s.append(.Var((n - i).to_u32()))?))?
             }
-            let f = enter_with(mut k, s, c, 0, 0, n)
+            let f = enter_with(mut k, s, c, 0, 0, n)?
             let lam = s.append(.Lam(sort, body))?
             k.tmp = [h]
-            for v in k.stack { k.tmp.push(v) }
+            for v in k.stack.values() { k.tmp.push(v) }
             let ids: Vec<u32> = []
             let envs: Vec<u32> = []
             let first: u32 = 0
@@ -39,17 +39,17 @@ test "an application and a closure have one id however long they are" {
                 ids = [eval_spine(mut k, s, t, f, KEPT_NOT)?, eval_long(mut k, s, t, f, KEPT_NOT)?, join_fresh(mut k, h, 0, n)?, k.eval(s, t, f)?]
                 envs = [k.close(s, lam, f)?, close_long(mut k, s, lam, f)?]
                 k.tmp = [h]
-                for v in k.stack { k.tmp.push(v) }
+                for v in k.stack.values() { k.tmp.push(v) }
                 first = intern_env(mut k)?
             }
             let app = app_of(k, first)
             assert app != 0 && k.arity(app) == n && k.head(app) == h
-            for i in 0..n { assert k.argument(app, i) == k.stack[i] }
+            for i in 0..n { assert k.argument(app, i) == k.stack.at(i) }
             for id in ids { assert id == app }
             assert envs[0] == envs[1] && size_of(k, envs[0]) == n + 1
             assert k.stack.len() == n && k.room == MACHINE_DEPTH
             // A closure lists its variables from the innermost one.
-            for i in 0..n { assert k.cells[start_of(envs[0]) + 1 + i] == k.stack[n - 1 - i] }
+            for i in 0..n { assert k.cells[start_of(envs[0]) + 1 + i] == k.stack.at(n - 1 - i) }
         }
     }
 }
@@ -61,14 +61,14 @@ test "a function of many binders gives back the right argument" {
     k.reset(s)
     for n in 1u64..24 {
         k.stack.clear()
-        for i in 0..n { let v = k.intern(.Nat((n * 100 + i).to_u32()))?; k.stack.push(v) }
+        for i in 0..n { let v = k.intern(.Nat((n * 100 + i).to_u32()))?; k.stack.push(v)? }
         for j in 0..n {
             let t = s.append(.Var((n - 1 - j).to_u32()))?
             for _ in 0..n { t = s.append(.Lam(sort, t))? }
             for i in 0..n { t = s.append(.App(t, s.append(.Var((n - 1 - i).to_u32()))?))? }
-            let f = enter_with(mut k, s, sort, 0, 0, n)
-            assert k.eval(s, t, f)? == k.stack[j]
-            assert eval_long(mut k, s, t, f, KEPT_NOT)? == k.stack[j]
+            let f = enter_with(mut k, s, sort, 0, 0, n)?
+            assert k.eval(s, t, f)? == k.stack.at(j)
+            assert eval_long(mut k, s, t, f, KEPT_NOT)? == k.stack.at(j)
             assert k.stack.len() == n && k.room == MACHINE_DEPTH
         }
     }

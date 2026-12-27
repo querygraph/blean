@@ -308,3 +308,30 @@ test "an environment can belong to closures and to an application" {
         assert k.bind(s, .Lam(u, e))? == g && k.join_one(head, a)? == app && app_of(k, e) == app
     }
 }
+
+test "a closure still has an id after sixteen newer functions have joined its chain" {
+    let s = Store.new(true)
+    let x = s.node(.Var(1))?
+    for local in [true, false] {
+        let k = Machine { fence: MACHINE_FUEL }
+        k.reset(s)
+        k.reset(s)
+        let ty = k.intern(.Sort(0))?
+        let a = if local { take_local(mut k, ty)? } else { ty }
+        k.tmp = [0, a]
+        let e = intern_env(mut k)?
+        let pairs: Vec<(u32, u32)> = []
+        for i in 0u32..35 {
+            let c = s.node(.Const(i + 1, 0))?
+            let t = s.node(.Lam(c, x))?
+            let v = k.bind(s, .Lam(t, e))?
+            assert k.at(v) == .Lam(t, e)
+            pairs.push((t, v))
+            for pair in pairs {
+                let (old, known) = pair
+                let again = k.bind(s, .Lam(old, e))?
+                assert again == known
+            }
+        }
+    }
+}

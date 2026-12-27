@@ -139,13 +139,13 @@ priv fn choose(mut k: Machine, s: Store, c: Cases, v: u32) -> u32 fails { Proble
         if number != 0 {
             if b.fields != 1 { return NONE }
             let p = predecessor(mut k, s, number)?
-            k.stack.push(p)
+            k.stack.push(p)?
             return b.case
         }
         let have = k.arity(w)
         let nf = b.fields.to_u64()
         if nf > have { return NONE }
-        for j in have - nf..have { k.stack.push(k.argument(w, j)) }
+        for j in have - nf..have { k.stack.push(k.argument(w, j))? }
         return b.case
     }
     NONE
@@ -161,12 +161,12 @@ priv fn by_cases(mut k: Machine, s: Store, d: u32, value: u32, base: u64, n: u64
         let c = k.cases[(shape - FIRST_CASES).to_u64()]
         let arity = c.arity.to_u64()
         if n < arity { return NONE }
-        let mark = k.stack.len()
-        let case = choose(mut k, s, c, k.stack[base + c.major.to_u64()])?
+        let mark = k.stack.height
+        let case = choose(mut k, s, c, k.place(base + c.major.to_u64()))?
         if case == NONE { return NONE }
-        for i in arity..n { k.stack.push(k.stack[base + i]) }
-        let f = k.stack[base + case.to_u64()]
-        return k.apply(s, f, mark, k.stack.len() - mark)?
+        for i in arity..n { k.stack.push(k.place(base + i))? }
+        let f = k.place(base + case.to_u64())
+        return k.apply(s, f, mark, k.stack.height - mark)?
     }
     let .Lam(whole, env) = k.at(value) else { return NONE }
     let t = whole
@@ -176,11 +176,11 @@ priv fn by_cases(mut k: Machine, s: Store, d: u32, value: u32, base: u64, n: u64
     // The frame must end the stack, so arguments after it wait below.
     let start = base
     if n > arity {
-        start = k.stack.len()
-        for i in 0..arity { k.stack.push(k.stack[base + i]) }
+        start = k.stack.height
+        for i in 0..arity { k.stack.push(k.place(base + i))? }
     }
     // A body brings nothing along but its levels.
-    let f = enter_with(mut k, s, whole, env, start, arity)
+    let f = enter_with(mut k, s, whole, env, start, arity)?
     let taken = false
     loop {
         // Here the frame ends the stack.
@@ -193,12 +193,12 @@ priv fn by_cases(mut k: Machine, s: Store, d: u32, value: u32, base: u64, n: u64
         tick(mut k)?
         let look = nth_argument(s, t, q, c.major.to_u64())
         let v = k.delay(s, look, f)?
-        let mark = k.stack.len()
+        let mark = k.stack.height
         let case = choose(mut k, s, c, v)?
         if case == NONE { break }
         taken = true
-        for i in c.arity.to_u64()..q { let x = k.delay(s, nth_argument(s, t, q, i), f)?; k.stack.push(x) }
-        let given = k.stack.len() - mark
+        for i in c.arity.to_u64()..q { let x = k.delay(s, nth_argument(s, t, q, i), f)?; k.stack.push(x)? }
+        let given = k.stack.height - mark
         let e = nth_argument(s, t, q, case.to_u64())
         let b = e
         let bound: u64 = 0

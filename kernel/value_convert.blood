@@ -17,9 +17,9 @@ pub fn Machine.equal(mut k: Machine, s: Store, a: u32, b: u32) -> bool fails { P
     let y = k.force(s, b)?
     let (rx, ry) = (k.root(x), k.root(y))
     if rx == ry || found_same(mut k, x, y) || (steps(k) > SMALL && k.matching(s, x, y)?) { return true }
-    if k.unequal.get(either(rx, ry)) != NONE || known_keys(k, k.unequal, x, y) { return false }
+    if marked(k, rx, ry, UNLIKE) && k.unequal.get(either(rx, ry)) != NONE || known_keys(k, k.unequal, x, y) { return false }
     deeper(mut k)?
-    let base = k.stack.len()
+    let base = k.stack.height
     let before = k.odd
     let r = compare_values(mut k, s, x, y)?
     k.stack.truncate(base)
@@ -64,7 +64,7 @@ priv fn closures(mut k: Machine, s: Store, a: u32, b: u32) -> bool fails { Probl
     let functions = k.at(a) is .Lam(_, _)
     let (t, tenv, tof) = closure(k, a)
     let (u, uenv, uof) = closure(k, b)
-    let base = k.stack.len()
+    let base = k.stack.height
     let n: u64 = 0
     let (x, y) = (t, u)
     while opens(s, x, functions || tof) && opens(s, y, functions || uof) {
@@ -72,7 +72,7 @@ priv fn closures(mut k: Machine, s: Store, a: u32, b: u32) -> bool fails { Probl
         y = binder(s, y).1
         n += 1
     }
-    let (f, g) = enter_both(mut k, s, t, tenv, u, uenv, n)
+    let (f, g) = enter_both(mut k, s, t, tenv, u, uenv, n)?
     x = t
     y = u
     for _ in 0..n {
@@ -84,7 +84,7 @@ priv fn closures(mut k: Machine, s: Store, a: u32, b: u32) -> bool fails { Probl
             if !k.equal(s, left, right)? { k.stack.truncate(base); return false }
         }
         let v = take_local(mut k, left)?
-        bind_both(mut k, f, g, v)
+        bind_both(mut k, f, g, v)?
         f = f.with(1)
         g = g.with(1)
         x = p
@@ -295,7 +295,7 @@ priv fn short_native(mut k: Machine, s: Store, v: u32) -> u32 fails { Problem } 
 @inline(never)
 priv fn limited(mut k: Machine, s: Store, v: u32, full: bool) -> u32 fails { Problem } {
     let (fence, room, eager) = (k.fence, k.room, k.eager)
-    let (base, terms) = (k.stack.len(), k.terms.len())
+    let (base, terms) = (k.stack.height, k.terms.len())
     let mine = steps(k) + SHORT
     if mine >= fence { return if full { k.whnf(s, v)? } else { k.native_step(s, v)? } }
     stop_at(mut k, mine)
@@ -320,7 +320,7 @@ priv fn unfold_first(mut k: Machine, s: Store, a: u32, b: u32) -> bool fails { P
     k.lazy = true
     k.skipped = true
     let (fence, room, eager) = (k.fence, k.room, k.eager)
-    let (base, terms) = (k.stack.len(), k.terms.len())
+    let (base, terms) = (k.stack.height, k.terms.len())
     stop_at(mut k, std.num.min(fence, steps(k) + TRY_FIRST))
     // Failing says as little as a "no": the usual order comes next.
     let r = try { k.equal(s, a, b)? } catch {
@@ -436,7 +436,7 @@ priv fn operates(k: Machine, s: Store, d: u32) -> bool {
 priv fn long_probe(mut k: Machine, s: Store, a: u32, b: u32) -> bool fails { Problem } {
     if k.hasty { return guess(mut k, s, a, b)? }
     let (room, eager) = (k.room, k.eager)
-    let (base, terms) = (k.stack.len(), k.terms.len())
+    let (base, terms) = (k.stack.height, k.terms.len())
     let before = k.odd
     try { probe(mut k, s, a, b)? } catch {
         Problem { why } => {
@@ -458,9 +458,9 @@ priv fn long_probe(mut k: Machine, s: Store, a: u32, b: u32) -> bool fails { Pro
 // guess that runs out leaves no trace, and the usual order takes over.
 // It may use an eighth of the work so far, for long sums compared by term.
 priv fn guess(mut k: Machine, s: Store, a: u32, b: u32) -> bool fails { Problem } {
-    if k.head(a) != k.head(b) || k.cut.get(either(a, b)) != NONE { return false }
+    if k.head(a) != k.head(b) || !k.cut.used.is_empty() && k.cut.get(either(a, b)) != NONE { return false }
     let (fence, room, eager) = (k.fence, k.room, k.eager)
-    let (base, terms) = (k.stack.len(), k.terms.len())
+    let (base, terms) = (k.stack.height, k.terms.len())
     let before = k.odd
     let mine = steps(k) + (if k.hasty { GUESS } else { std.num.clamp(steps(k) / 8, GUESS, LONG_GUESS) })
     if mine >= fence { return probe(mut k, s, a, b)? }
@@ -493,7 +493,7 @@ priv fn probe(mut k: Machine, s: Store, a: u32, b: u32) -> bool fails { Problem 
     let n = k.arity(a)
     if n != k.arity(b) { return false }
     if steps(k) > SMALL && k.key(s, a)? == k.key(s, b)? { return true }
-    if known_pair(k, k.apart, a, b) { return false }
+    if known_pair(k, k.apart, a, b, SPLIT) { return false }
     let before = k.odd
     if spine_values(mut k, s, name, a, b, n)? { return true }
     k.odd = before
@@ -533,7 +533,7 @@ priv fn same_proof_types(mut k: Machine, s: Store, a: u32, b: u32, which: u64) -
     let rest = which
     while rest != 0 {
         let i = rest.trailing_zeros()
-        rest = rest & (rest - 1)
+        rest = rest & rest.wrapping_sub(1)
         let p = k.type_of(s, k.argument(a, i))?
         let q = k.type_of(s, k.argument(b, i))?
         if !k.equal(s, p, q)? { return false }
@@ -646,11 +646,11 @@ priv fn application_values(mut k: Machine, s: Store, a: u32, b: u32) -> bool fai
     // One constant was tried on these arguments already.
     if f == g && k.at(f) is .Const(_, _) { return probe(mut k, s, a, b)? }
     if !k.equal(s, f, g)? { return false }
-    let base = k.stack.len()
-    let _ = k.unpack(a)
-    let _ = k.unpack(b)
+    let base = k.stack.height
+    let _ = k.unpack(a)?
+    let _ = k.unpack(b)?
     for i in 0..n {
-        if !k.equal(s, k.stack[base + i], k.stack[base + n + i])? { k.stack.truncate(base); return false }
+        if !k.equal(s, k.place(base + i), k.place(base + n + i))? { k.stack.truncate(base); return false }
     }
     k.stack.truncate(base)
     true
@@ -691,19 +691,19 @@ priv fn partial_values(mut k: Machine, s: Store, a: u32, b: u32) -> bool fails {
     let inferred = k.type_of(s, b)?
     let ty = k.whnf(s, inferred)?
     let (x, y) = (a, b)
-    let base = k.stack.len()
+    let base = k.stack.height
     for _ in 0..at + 1 - n {
         if !is_pi(k, ty) { return false }
         let e = k.domain(s, ty)?
         let v = take_local(mut k, e)?
-        k.stack.push(v)
-        x = k.apply(s, x, k.stack.len() - 1, 1)?
+        k.stack.push(v)?
+        x = k.apply(s, x, k.stack.height - 1, 1)?
         y = k.join_one(y, v)?
         let rest = k.codomain(s, ty, v)?
         ty = k.whnf(s, rest)?
     }
     k.stack.truncate(base)
-    let (h, m) = k.unpack(y)
+    let (h, m) = k.unpack(y)?
     let out = eliminate_value(mut k, s, h, base, m)?
     k.stack.truncate(base)
     out != NONE && k.equal(s, x, out)?
@@ -724,14 +724,14 @@ priv fn structure_values(mut k: Machine, s: Store, a: u32, b: u32) -> bool fails
     let p = k.type_of(s, x)?
     let q = k.type_of(s, y)?
     if !k.equal(s, p, q)? { return false }
-    let base = k.stack.len()
+    let base = k.stack.height
     while k.arity(y) < total {
         q = k.whnf(s, q)?
         if !is_pi(k, q) { return false }
         let d = k.domain(s, q)?
         let v = take_local(mut k, d)?
-        k.stack.push(v)
-        x = k.apply(s, x, k.stack.len() - 1, 1)?
+        k.stack.push(v)?
+        x = k.apply(s, x, k.stack.height - 1, 1)?
         y = k.join_one(y, v)?
         q = k.codomain(s, q, v)?
     }
@@ -783,8 +783,8 @@ priv fn trivial_family(mut k: Machine, s: Store, v: u32) -> bool fails { Problem
     if s.legacy { return fam.fields == 0 }
     let c = k.intern(.Const(fam.ctors[0], us))?
     let ty = k.type_of(s, c)?
-    let base = k.stack.len()
-    let (_, n) = k.unpack(i)
+    let base = k.stack.height
+    let (_, n) = k.unpack(i)?
     ty = type_applied(mut k, s, ty, base, n)?
     k.stack.truncate(base)
     ty = k.whnf(s, ty)?

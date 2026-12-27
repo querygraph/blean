@@ -9,9 +9,9 @@ test "a part that leaves out a variable from 63 on has its own environment" {
     let k = Machine { fence: MACHINE_FUEL }
     k.reset(s)
     k.reset(s)
-    for i in 0u32..66 { k.stack.push(k.intern(.Nat(i))?) }
-    let env = k.close(s, whole, enter_with(mut k, s, whole, 0, 0, 66))?
-    let f = enter(mut k, s, whole, env)
+    for i in 0u32..66 { k.stack.push(k.intern(.Nat(i))?)? }
+    let env = k.close(s, whole, enter_with(mut k, s, whole, 0, 0, 66)?)?
+    let f = enter(mut k, s, whole, env)?
     assert k.close(s, whole, f)? == env
     let e = k.close(s, part, f)?
     assert e != env
@@ -36,12 +36,12 @@ test "a prefix is known only for the same values in the same universe context" {
     // The last variable is the only one that differs. It is the lowest on the stack.
     for n in [1u64, 2, 62, 63, 64, 65, 80] {
         let t = s.append(.App(s.append(.App(level, s.append(.Var(0))?))?, s.append(.Var((n - 1).to_u32()))?))?
-        k.stack = Vec.filled(n, x)
-        let f = enter_with(mut k, s, t, low, 0, n)
+        k.stack.hold(Vec.filled(n, x))?
+        let f = enter_with(mut k, s, t, low, 0, n)?
         let env = k.close(s, t, f)?
         assert prefix_matches(mut k, s, t, f, env)?
-        assert !prefix_matches(mut k, s, t, enter_with(mut k, s, t, high, 0, n), env)?
-        k.stack[0] = y
+        assert !prefix_matches(mut k, s, t, enter_with(mut k, s, t, high, 0, n)?, env)?
+        k.stack.put(0, y)
         assert !prefix_matches(mut k, s, t, f, env)?
     }
 }
@@ -50,7 +50,7 @@ test "a term with a loose variable does not enter from outside" {
     let s = Store.new(true)
     let k = Machine { fence: MACHINE_FUEL }
     k.reset(s)
-    k.stack = [k.intern(.Sort(0))?]
+    k.stack.hold([k.intern(.Sort(0))?])?
     for i in [0u32, 1, 62, 63, 64, 200] {
         let t = s.append(.Var(i))?
         assert try { let _ = outside(mut k, s, t, 0, 0)?; false } catch { Problem { .. } => true }
@@ -62,8 +62,8 @@ priv fn has_type(mut k: Machine, s: Store, t: u32, ty: u32) -> bool {
     k.stack.clear()
     k.terms.clear()
     try {
-        let want = k.eval(s, ty, enter(mut k, s, ty, 0))?
-        k.check(s, t, enter(mut k, s, t, 0), want)?
+        let want = k.eval(s, ty, enter(mut k, s, ty, 0)?)?
+        k.check(s, t, enter(mut k, s, t, 0)?, want)?
     } catch { Problem { .. } => false }
 }
 

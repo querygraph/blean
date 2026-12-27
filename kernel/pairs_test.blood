@@ -117,7 +117,7 @@ test "two proofs, eta and what rests on them are odd, the rest is not" {
     let x = take_local(mut k, more)?
     let (u, v) = (value_in(mut k, s, p)?, value_in(mut k, s, q)?)
     let (c, d) = (value_in(mut k, s, a)?, value_in(mut k, s, sort)?)
-    k.stack = [u, u, c, u, v, v, d, v]
+    k.stack.hold([u, u, c, u, v, v, d, v])?
     let y = k.join(x, 0, 4)?
     let z = k.join(x, 4, 4)?
     assert !k.equal(s, y, z)? && k.odd == 0

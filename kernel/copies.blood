@@ -64,24 +64,20 @@ pub fn Machine.bind(mut k: Machine, s: Store, v: Val) -> u32 fails { Problem } {
     if size_of(k, e) < 2 { return k.intern(v)? }
     let u = k.copies.first(t)
     let w: Val = if u == t { v } else { match v { .Lam(_, _) => .Lam(u, e), .Pi(_, _) => .Pi(u, e), _ => .PiOf(u, e) } }
-    let h = hash_val(w)
-    let closed = e < OPEN_CELLS
-    let at: u64 = 0
-    if closed {
-        let (i, known) = seek(k, k.closed_slots, h, w)
-        if known != 0 { return known }
-        at = i
-    }
-    if !closed || k.crowded {
-        let (i, known) = seek(k, k.slots, h, w)
-        if known != 0 { return known }
-        at = i
-    }
     // An environment that is also that of an application has no chain.
     let last = k.cells[e.to_u64() + 2]
-    let chained = last == 0 || last >= LAST
-    let c = if chained { last & ID } else { 0 }
+    if last != 0 && last < LAST { return bind_loose(mut k, w, e)? }
+    let c = last & ID
     for _ in 0..NEAR {
+        if c == 0 { break }
+        if k.recs[c.to_u64()].val == w { return c }
+        c = k.recs[c.to_u64()].prior
+    }
+    // What is no longer among the first of the chain is in the table.
+    let full = c != 0
+    if full { let known = in_table(k, w, e); if known != 0 { return known } }
+    c = last & ID
+    for j in 0..NEAR {
         if c == 0 { break }
         let x: u32 = match k.recs[c.to_u64()].val {
             .Lam(x, _) => if w is .Lam(_, _) { x } else { NONE },
@@ -90,21 +86,70 @@ pub fn Machine.bind(mut k: Machine, s: Store, v: Val) -> u32 fails { Problem } {
             _ => NONE,
         }
         if x != NONE && is_copy(mut k, s, u, x) { return c }
+        // The new one takes the first place. Even when the chain
+        // has exactly NEAR entries, the last one now leaves the search.
+        if j == NEAR - 1 { to_table(mut k, c, e) }
         c = k.recs[c.to_u64()].prior
     }
     let id: u32 = 0
-    if closed && !k.crowded {
+    if e < OPEN_CELLS && !k.crowded {
         id = closed_value(mut k, w)
-        k.closed_slots[at] = id | tag_of(h)
     } else {
-        id = open_value(mut k, w, env_bit(k, e), at, h)?
+        id = k.recs.len().to_u32()
+        if id >= ID { fail limit("value arena") }
+        k.recs.push(Rec { val: w, memo: Memo { pool: env_bit(k, e) }, link: id })
     }
-    if chained {
-        k.recs[id.to_u64()].prior = last & ID
-        k.cells[e.to_u64() + 2] = id | LAST
-    }
+    k.recs[id.to_u64()].prior = last & ID
+    k.cells[e.to_u64() + 2] = id | LAST
     id
 }
+
+// The closure `w` over `e` if the table has it, or 0.
+@inline(never)
+priv fn in_table(k: Machine, w: Val, e: u32) -> u32 {
+    let h = hash_val(w)
+    if e < OPEN_CELLS {
+        let (_, known) = seek(k, k.closed_slots, h, w)
+        if known != 0 { return known }
+        if !k.crowded { return 0 }
+    }
+    let (_, known) = seek(k, k.slots, h, w)
+    known
+}
+
+// Give the closure `c` over `e` a place in the table.
+@inline(never)
+priv fn to_table(mut k: Machine, c: u32, e: u32) {
+    let w = k.recs[c.to_u64()].val
+    let h = hash_val(w)
+    if e < OPEN_CELLS {
+        let (i, known) = seek(k, k.closed_slots, h, w)
+        if known != 0 { return }
+        if !k.crowded { k.closed_slots[i] = c | tag_of(h); return }
+    }
+    let (i, known) = seek(k, k.slots, h, w)
+    if known != 0 { return }
+    k.slots[i] = c | tag_of(h)
+    k.hashed += 1
+    if k.hashed * 2 > k.slots.len() { grow_values(mut k) }
+}
+
+// The environment `e` becomes that of an application as well, whose head has
+// the number of its universe context. Nothing leads to its closures then, so
+// those that are not in the table yet go there.
+@cold
+priv fn loosen(mut k: Machine, e: u32) {
+    let c = k.cells[e.to_u64() + 2] & ID
+    for _ in 0..NEAR {
+        if c == 0 { return }
+        to_table(mut k, c, e)
+        c = k.recs[c.to_u64()].prior
+    }
+}
+
+// A closure over an environment that has no chain. The table finds it.
+@inline(never)
+priv fn bind_loose(mut k: Machine, w: Val, e: u32) -> u32 fails { Problem } { k.intern(w)? }
 
 // Is `t` a copy of `x`?
 @inline
@@ -236,10 +281,10 @@ priv fn moves(w: Sides, a: u64, b: u64, deep: u32) -> bool {
     if w.even { return (x << w.i) == (y << w.j) }
     while x != 0 && y != 0 {
         // The numbers below the lowest one left.
-        let (i, j) = (~x & (x - 1), ~y & (y - 1))
+        let (i, j) = (~x & x.wrapping_sub(1), ~y & y.wrapping_sub(1))
         if (w.u & i).popcount() != (w.v & j).popcount() { return false }
-        x = x & (x - 1)
-        y = y & (y - 1)
+        x = x & x.wrapping_sub(1)
+        y = y & y.wrapping_sub(1)
     }
     x == y
 }

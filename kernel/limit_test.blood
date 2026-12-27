@@ -40,7 +40,7 @@ priv fn give_up(which: u64) fails { Problem } {
     let a = k.join_one(h, arg)?
     let b = k.join_one(h, prop)?
     let saved = if which >= 6 { 2 } else { MACHINE_DEPTH }
-    k.stack = [h, prop]
+    k.stack.hold([h, prop])?
     k.terms = [p, t]
     k.eager = true
     k.fence = 80000
@@ -63,7 +63,7 @@ priv fn give_up(which: u64) fails { Problem } {
     }
     let spent = if which >= 6 { 2 } else { size }
     assert k.fence == 80000 && k.left == 79983 - spent && steps(k) == 17 + spent
-    assert k.stack == [h, prop] && k.terms == [p, t] && k.eager && k.room == saved
+    assert k.stack.values() == [h, prop] && k.terms == [p, t] && k.eager && k.room == saved
     if which < 6 { assert k.force(s, arg)? == prop }
 }
 
@@ -104,7 +104,7 @@ test "short rows closed and open while tables grow and sessions end" {
             let xs: [u32; 16] = [4294967295; 16]
             xs[0] = head
             k.tmp = [head]
-            k.stack = [ty, head]
+            k.stack.hold([ty, head])?
             let bit: u32 = 0
             for i in 1..n {
                 let c = if wide && i == n / 2 { take_local(mut k, ty)? }
@@ -112,7 +112,7 @@ test "short rows closed and open while tables grow and sessions end" {
                 bit = bit | k.local_bit(c)
                 xs[i] = c
                 k.tmp.push(c)
-                k.stack.push(c)
+                k.stack.push(c)?
             }
             let e = if (j + epoch) % 2 == 0 { short_env(mut k, xs, n)? } else { intern_env(mut k)? }
             for i in n..16 { xs[i] = ty }
@@ -125,7 +125,7 @@ test "short rows closed and open while tables grow and sessions end" {
                 assert app_of(k,e) == app && k.arity(app) == n - 1 && k.head(app) == head
                 for i in 1..n { assert k.argument(app, i - 1) == xs[i] }
             }
-            assert k.stack.len() == n + 1 && k.stack[0] == ty && k.stack[1] == head
+            assert k.stack.len() == n + 1 && k.stack.at(0) == ty && k.stack.at(1) == head
         }
         assert k.env_slots.len() >= 256 && !k.crowded
     }
@@ -139,7 +139,7 @@ test "a reset gives back the depth that a declined evaluation used" {
     let k = Machine { fence: MACHINE_FUEL }
     k.reset(s)
     k.room = 0
-    let f = enter(mut k, s, t, 0)
+    let f = enter(mut k, s, t, 0)?
     let first = try { let _ = k.eval(s,t,f)?; true } catch { Problem { .. } => false }
     assert !first
     k.reset(s)
@@ -160,11 +160,11 @@ test "a domain is checked before it is evaluated" {
     let pi = s.append(.Pi(p, p))?
     let k = Machine { fence: 16, left: 16 }
     k.reset(s)
-    let w = k.eval(s, pi, enter(mut k, s, pi, 0))?
+    let w = k.eval(s, pi, enter(mut k, s, pi, 0)?)?
     let normal = false
     let limited = false
     try {
-        let _ = k.check(s,lam,enter(mut k, s, lam, 0),w)?
+        let _ = k.check(s,lam,enter(mut k, s, lam, 0)?,w)?
     } catch {
         Problem { why } => { normal = !why.view().declined && why.view().message == "let value has the wrong type"; limited = why.view().declined }
     }
