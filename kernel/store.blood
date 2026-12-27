@@ -147,7 +147,7 @@ pub const IF_STUCK: u32 = 32768
 
 @inline
 priv fn plain_together(a: u32, b: u32) -> u16 {
-    if a == NOT_PLAIN || b == NOT_PLAIN { return NOT_PLAIN.to_u16() }
+    // NOT_PLAIN has the greatest size, so it stays what it is.
     let size = (a & (IF_STUCK - 1)) + (b & (IF_STUCK - 1))
     if size >= IF_STUCK - 1 { return NOT_PLAIN.to_u16() }
     (size | ((a | b) & IF_STUCK)).to_u16()
@@ -432,23 +432,7 @@ pub fn Store.append(mut s: Store, n: Node) -> u32 fails { Problem } {
 // Add a node without counting it as a use of its children.
 pub fn Store.append_counted(mut s: Store, n: Node, uses: u8) -> u32 fails { Problem } {
     if s.rows.len() >= 2147483648 { fail limit("expression") }
-    // Most nodes are applications, so all their facts are found at once.
-    if n is .App(a, b) {
-        let f = s.rows[a.to_u64()]
-        let x = s.rows[b.to_u64()]
-        let head: u32 = match f.node {
-            .Const(_, _) | .App(_, _) => f.plain.to_u32(),
-            .Var(_) => IF_STUCK + 1,
-            _ => NOT_PLAIN,
-        }
-        let id = s.rows.len().to_u32()
-        s.rows.push(Row {
-            node: n, mask: f.mask | x.mask, loose: flags_of(n, f.loose, x.loose, 0), uses,
-            plain: plain_together(head, x.plain.to_u32()),
-            args: if f.args == 255 { f.args } else { f.args + 1 },
-        })
-        return id
-    }
+    if n is .App(a, b) { let id = s.rows.len().to_u32(); s.append_app(a, b, uses); return id }
     let flags: u32 = 0
     let mask: u64 = 0
     let one: u64 = 1
@@ -484,6 +468,25 @@ pub fn Store.append_counted(mut s: Store, n: Node, uses: u8) -> u32 fails { Prob
     let id = s.rows.len().to_u32()
     s.rows.push(Row { node: n, mask, loose: flags, uses, plain, args: 0 })
     id
+}
+
+// The same for an application, which most terms are. The caller sees to it
+// that there is an id left.
+@inline(always)
+pub fn Store.append_app(mut s: Store, a: u32, b: u32, uses: u8) {
+    let f = s.rows[a.to_u64()]
+    let x = s.rows[b.to_u64()]
+    let head: u32 = match f.node {
+        .Const(_, _) | .App(_, _) => f.plain.to_u32(),
+        .Var(_) => IF_STUCK + 1,
+        _ => NOT_PLAIN,
+    }
+    s.rows.push(Row {
+        node: .App(a, b), mask: f.mask | x.mask,
+        loose: ((f.loose | x.loose) & ~LOOSE) | std.num.max(f.loose & LOOSE, x.loose & LOOSE), uses,
+        plain: plain_together(head, x.plain.to_u32()),
+        args: if f.args == 255 { f.args } else { f.args + 1 },
+    })
 }
 
 // How many arguments a term is applied to.
