@@ -170,6 +170,8 @@ pub struct Machine {
     constants: [(u64, u32); 65536] = no_constants(),
     contexts: Vec<(u32, u32)> = [],
     context_ids: Table = Table {},
+    // The environment of each context, by its parameters and their levels.
+    context_envs: Table = Table {},
     level_memo: Table = Table {},
     list_memo: Table = Table {},
     nats: Vec<std.bigint.BigInt> = [],
@@ -328,6 +330,7 @@ pub fn Machine.reset(mut k: Machine, s: Store) {
     k.bytes_ids = Map.new()
     k.types.clear()
     k.checked.clear()
+    k.context_envs.clear()
     if k.ops.is_empty() || worn(k) {
         k.levels = Levels {}
         k.lists = [[]]
@@ -974,6 +977,8 @@ pub fn Machine.level_list(mut k: Machine, move us: Vec<u32>) -> u32 {
 pub fn Machine.context(mut k: Machine, params: u32, us: u32) -> u32 fails { Problem } {
     if params == 0 { return 0 }
     let key = pair(params, us)
+    let known = k.context_envs.get(key)
+    if known != NONE { return known }
     let id = k.context_ids.get(key)
     if id == NONE {
         id = k.contexts.len().to_u32()
@@ -982,7 +987,9 @@ pub fn Machine.context(mut k: Machine, params: u32, us: u32) -> u32 fails { Prob
     }
     k.tmp.clear()
     k.tmp.push(id)
-    intern_env(mut k)?
+    let env = intern_env(mut k)?
+    k.context_envs.put(key, env)
+    env
 }
 
 // The canonical form of a stored level.
@@ -1023,9 +1030,10 @@ priv fn constant_value(mut k: Machine, s: Store, name: u32, us: u32, f: Frame) -
     let key = pair(c, us)
     let list = k.list_memo.get(key)
     if list == NONE {
-        let out: Vec<u32> = []
-        for i in 0..s.lists[us.to_u64()].len() { out.push(k.level(s, s.lists[us.to_u64()][i], c)?) }
-        list = k.level_list(move out)
+        k.tmp.clear()
+        for i in 0..s.lists[us.to_u64()].len() { let u = k.level(s, s.lists[us.to_u64()][i], c)?; k.tmp.push(u) }
+        list = k.list_ids.lookup(k.tmp) ?? NONE
+        if list == NONE { list = k.level_list(k.tmp.clone()) }
         k.list_memo.put(key, list)
     }
     k.intern(.Const(name, list))?

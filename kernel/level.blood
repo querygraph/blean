@@ -22,9 +22,14 @@ pub struct Atom {
 pub struct Levels {
     forms: Vec<Vec<Atom>> = [],
     ids: Map<Vec<Atom>, u32> = Map.new(),
-    // What `imax` said about two levels.
+    // What `imax` came to, by its two levels, and the other operations, which
+    // have a number on one side that is no level. See `OTHER`.
     known: Table = Table {},
 }
+
+// Every level is below this. `max` adds it to the lower of its two levels,
+// `succ` has it in place of the second, and `parameter` one more than it.
+priv const OTHER: u32 = 2147483648
 
 priv fn guarded(a: Atom, by: Atom) -> bool {
     (a.lo & by.lo) == by.lo && (a.hi & by.hi) == by.hi
@@ -69,10 +74,14 @@ pub fn Levels.intern(mut l: Levels, move parts: Vec<Atom>) -> u32 fails { Proble
 
 pub fn Levels.parameter(mut l: Levels, index: u32) -> u32 fails { Problem } {
     if index >= 128 { fail limit("universe parameter") }
+    let hit = l.known.get(pair(index, OTHER + 1))
+    if hit != NONE { return hit }
     let bit: u64 = 1
     let a = if index < 64 { Atom { lo: bit << index.to_u64(), param: index + 1 } }
             else { Atom { hi: bit << (index - 64).to_u64(), param: index + 1 } }
-    l.intern([a])?
+    let id = l.intern([a])?
+    l.known.put(pair(index, OTHER + 1), id)
+    id
 }
 
 priv fn Levels.atoms(l: Levels, id: u32) -> Vec<Atom> {
@@ -86,6 +95,8 @@ pub fn Levels.succ(mut l: Levels, id: u32) -> u32 fails { Problem } {
         if id + 1 >= SYMBOLIC { fail limit("universe successor") }
         return id + 1
     }
+    let hit = l.known.get(pair(id, OTHER))
+    if hit != NONE { return hit }
     let parts = l.atoms(id)
     for x in mut parts {
         if x.offset + 1 >= SYMBOLIC { fail limit("universe successor") }
@@ -93,16 +104,23 @@ pub fn Levels.succ(mut l: Levels, id: u32) -> u32 fails { Problem } {
     }
     // If every atom vanishes the successor is still 1.
     add_atom(mut parts, Atom { offset: 1 })?
-    l.intern(move parts)?
+    let next = l.intern(move parts)?
+    l.known.put(pair(id, OTHER), next)
+    next
 }
 
 pub fn Levels.max(mut l: Levels, a: u32, b: u32) -> u32 fails { Problem } {
     if a == 0 || a == b { return b }
     if b == 0 { return a }
     if a < SYMBOLIC && b < SYMBOLIC { return if a < b { b } else { a } }
+    let key = if a < b { pair(OTHER + a, b) } else { pair(OTHER + b, a) }
+    let hit = l.known.get(key)
+    if hit != NONE { return hit }
     let parts = l.atoms(b)
     for x in l.atoms(a) { add_atom(mut parts, x)? }
-    l.intern(move parts)?
+    let id = l.intern(move parts)?
+    l.known.put(key, id)
+    id
 }
 
 pub fn Levels.imax(mut l: Levels, a: u32, b: u32) -> u32 fails { Problem } {
