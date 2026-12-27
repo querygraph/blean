@@ -47,6 +47,27 @@ priv struct Job { work: Shared<Work> }
 
 pub const STACK: u64 = 2147483648
 
+// In a wrong proof two applications often differ in one argument, and
+// comparing another one may never end: `x - 4294967296` unfolds that often.
+// So a short attempt compares arguments last first. Both orders decide the
+// same relation, and what the attempt does not settle starts over.
+priv const ATTEMPT: u64 = 1000000
+priv const SHALLOW: u32 = 10000
+
+pub fn Checker.decide(mut k: Checker, s: Store, t: Task) fails { Problem } {
+    k.back = true
+    k.fuel = ATTEMPT
+    k.deepest = SHALLOW
+    let settled = try { k.check_task(s, t)?; true } catch {
+        Problem { message, declined } => { if !declined { fail Problem { message, declined } }; false },
+    }
+    if settled { return }
+    k.back = false
+    k.fuel = FUEL
+    k.deepest = DEPTH
+    k.check_task(s, t)?
+}
+
 pub fn Checker.check_task(mut k: Checker, s: Store, t: Task) fails { Problem } {
     match t {
         .Declare(d) => k.check_decl(s, d)?,
@@ -197,7 +218,7 @@ priv fn work(move j: Job) -> Outcome {
             if !w.mode.reference && w.wasted.load(.Relaxed) > PATIENCE { out.left.push(at); continue }
             let t = w.store.tasks[at]
             try {
-                if w.mode.reference || !accepts(mut m, w.store, t)? { k.check_task(w.store, t)? }
+                if w.mode.reference || !accepts(mut m, w.store, t)? { k.decide(w.store, t)? }
             } catch {
                 Problem { message, declined } => {
                     let name = w.store.label(task_name(w.store, t))

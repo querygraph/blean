@@ -127,10 +127,13 @@ pub struct Checker {
     depth: u32 = 0,
     steps: u64 = 0,
     fuel: u64 = FUEL,
+    deepest: u32 = DEPTH,
+    // Compare the arguments of an application last first.
+    back: bool = false,
 }
 
 pub const FUEL: u64 = 4000000000
-priv const DEPTH: u32 = 600000
+pub const DEPTH: u32 = 600000
 
 pub fn Checker.begin(mut k: Checker, s: Store, params: u32, limit: u32) {
     k.base = s.rows.len().to_u32()
@@ -193,7 +196,7 @@ pub fn Checker.reveal(mut k: Checker, limit: u32, sealed: u32) {
 pub fn Checker.enter(mut k: Checker) fails { Problem } {
     k.depth += 1
     k.steps += 1
-    if k.depth > DEPTH { fail limit("recursion") }
+    if k.depth > k.deepest { fail limit("recursion") }
     if k.steps > k.fuel { fail limit("declaration work") }
 }
 
