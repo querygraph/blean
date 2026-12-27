@@ -12,34 +12,35 @@ repository or its history, so the target is "Remaining work" in `design.md`.
 `blean native FILE.ndjson` uses this kernel. On the 492 small Arena cases it
 gets all 492 right at one and at eight workers. It accepts every large
 export tried, from Lean 4.34.0-rc2 to 4.38.0-rc1. On x86 Linux commit
-`e2930e8` got all 502 scored tests of the Arena right and declined none. The
+`d2d84bb` got all 502 scored tests of the Arena right and declined none. The
 Arena's own tool ran 513 of its 514 tests, and `init-prelude`, which our copy of
 the set lacks, was run by hand with the same program. With eight workers on a
-shared virtual machine Mathlib took 21.0 s and 5.4 GB, `cslib` 7.5 s
-and `navier-stokes-euler` 6.5 s.
+shared virtual machine Mathlib took 23.4 s and 5.2 GB there, `cslib` 9.1 s
+and `navier-stokes-euler` 6.3 s. In four more runs of Mathlib, taking turns with
+commit `8f64aa0`, it took 18.8 to 19.5 s and the other 23.6 to 24.4 s.
 
 Seconds on an Apple M-series Mac with eight
 workers, including reading the file:
 
 | Export | Declarations | BLean | Gruszka |
 |---|---:|---:|---:|
-| Init 4.38.0-rc1 | 69,956 | 0.39 | 0.69 |
-| con-leche | 48,612 | 0.74 | 1.28 |
-| Cedar | 151,772 | 0.87 | 1.57 |
-| Std | 123,818 | 0.64 | 1.13 |
-| Mathlib | 838,926 | 7.22 | 11.19 |
+| Init 4.38.0-rc1 | 69,956 | 0.34 | 0.64 |
+| con-leche | 48,612 | 0.70 | 1.15 |
+| Cedar | 151,772 | 0.80 | 1.42 |
+| Std | 123,818 | 0.58 | 1.04 |
+| Mathlib | 838,926 | 7.39 | 11.28 |
 
-Each is the best of three runs, with the two programs run in turn, on December 27
-at commit `f2ae0ff`. BLean is built as for the Arena, with thin link-time
+Each is the best of three or four runs, with the two programs run in turn, on
+December 27 at commit `d2d84bb`. BLean is built as for the Arena, with thin link-time
 optimization and a profile of the first 1,738 declarations of Init
 (`tools/arena-build.sh`). `make pgo` does the same with all of Init.
 Gruszka is its own release build, which uses link-time optimization and no
 profile; it has not been tried with one.
 
-BLean took 35% less time on Mathlib and 42% to 45% less on the others. It also
-executes fewer instructions, and the Arena ranks by those: the kernel described
-here needs 281 billion on Mathlib and Gruszka 410 billion. BLean uses more memory,
-5.6 GB against 4.8 GB on Mathlib. [BENCHMARKS.md](../BENCHMARKS.md) has the ranges.
+BLean took 34% less time on Mathlib and 39% to 47% less on the others. It also
+executes fewer instructions, and the Arena ranks by those: 282 billion on Mathlib
+against 406 billion for Gruszka. BLean uses more memory, 5.6 GB against 4.9 GB
+on Mathlib. [BENCHMARKS.md](../BENCHMARKS.md) has the ranges.
 
 The reference for every rule is the C++ kernel of Lean 4.38.0-rc1. Exports in
 format 3.1 use the 4.37 rules where the two differ.
