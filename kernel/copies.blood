@@ -122,7 +122,6 @@ priv fn over(v: Val, u: u32) -> Val {
 priv fn copy_among(mut k: Machine, s: Store, u: u32, others: [u64; 16], m: u64) -> u32 {
     let own = k.copies.first(u)
     let p = s.rows[u.to_u64()]
-    let used = s.mask_of(p)
     for j in 0..m {
         let x = (others[j & 15] >> 32).to_u32()
         let at = (u ^ (x << 5)).to_u64() & (APART - 1)
@@ -130,7 +129,7 @@ priv fn copy_among(mut k: Machine, s: Store, u: u32, others: [u64; 16], m: u64) 
         let yes = k.copies.first(x) == own
         if !yes {
             k.copies.left = PARTS
-            yes = k.copies.look(s, u, p, used, x)
+            yes = k.copies.look(s, u, p, x)
             // Comparing is work too.
             spend(mut k, ((PARTS - k.copies.left) / 8).to_u64())
             if !yes { k.copies.apart[at] = (u, x) }
@@ -192,98 +191,103 @@ priv fn bind_loose(mut k: Machine, w: Val, e: u32) -> u32 fails { Problem } { k.
 @derive(Copy)
 priv struct Sides { u: u64, v: u64, i: u64, j: u64, even: bool }
 
-pub fn Copies.compare(mut c: Copies, s: Store, t: u32, x: u32) -> bool {
-    c.same(t, x) || c.look(s, t, s.rows[t.to_u64()], s.mask_of(s.rows[t.to_u64()]), x)
-}
+pub fn Copies.compare(mut c: Copies, s: Store, t: u32, x: u32) -> bool { c.same(t, x) || c.look(s, t, s.rows[t.to_u64()], x) }
 
-// Is `t` a copy of `x`, which is not known? `p` is the row of `t` and `m` its mask.
+// Is `t` a copy of `x`, which is not known? `p` is the row of `t`.
 @inline
-priv fn Copies.look(mut c: Copies, s: Store, t: u32, p: Row, m: u64, x: u32) -> bool {
+priv fn Copies.look(mut c: Copies, s: Store, t: u32, p: Row, x: u32) -> bool {
     let q = s.rows[x.to_u64()]
-    let n = s.mask_of(q)
+    let binder = p.tag is .Lam | .Pi
+    if !same_form(p, q) || !(binder || p.tag == .App) { return false }
+    if binder && !(may_match(s, p.first, q.first) && may_match(s, p.second, q.second)) { return false }
+    let (m, n) = (s.mask_of(p), s.mask_of(q))
     if (m | n) >= TOP || m.popcount() != n.popcount() { return false }
     let (a, b) = (m.trailing_zeros(), n.trailing_zeros())
     let (i, j) = if a < b { (b - a, 0u64) } else { (0u64, a - b) }
     let w = Sides { u: m, v: n, i, j, even: (m << i) == (n << j) }
-    if p.tag != q.tag { return false }
-    let (a, b, d, e) = (p.first, p.second, q.first, q.second)
-    let yes = match p.tag {
-        .Lam | .Pi => c.bound_alike(s, w, a, d, b, e, 0),
-        .App => c.applied_alike(s, w, a, d, b, e, 0) && c.alike(s, w, b, e, 0),
-        _ => false,
-    }
+    let yes = if binder {
+        c.alike(s, w, p.first, q.first, 0) && c.alike(s, w, p.second, q.second, 1)
+    } else { c.spines_alike(s, w, t, x, 0) }
     if yes { c.found[t.to_u64() & (FOUND - 1)] = (t, c.first(x)) }
     yes
 }
 
-// A first look at two parts. Their sizes and how many arguments they have do
-// not depend on numbers, and an export writes a closed term only once. Every
-// level of a term gets this look before the ones below are compared, because
-// most differences are near the top.
+// A first look at two parts. Their kind, their size and how many arguments they
+// have do not depend on numbers, and an export writes a closed term only once.
+// Every level of a term gets this look before the ones below are compared,
+// because most differences are near the top.
 @inline(always)
 priv fn may_match(s: Store, a: u32, b: u32) -> bool {
     let (p, q) = (s.rows[a.to_u64()], s.rows[b.to_u64()])
-    if p.bits == 0 || q.bits == 0 { a == b } else { p.size() == q.size() && p.args == q.args }
+    if p.bits == 0 || q.bits == 0 { a == b } else { same_form(p, q) }
 }
 
-@inline
-priv fn Copies.bound_alike(mut c: Copies, s: Store, w: Sides, a: u32, d: u32, b: u32, e: u32, deep: u32) -> bool {
-    may_match(s, a, d) && may_match(s, b, e) && c.alike(s, w, a, d, deep) && c.alike(s, w, b, e, deep + 1)
-}
+@inline(always)
+priv fn same_form(p: Row, q: Row) -> bool { p.tag == q.tag && p.size() == q.size() && p.args == q.args }
 
-// Two applications, of `f` to `y` and of `g` to `z`: all but those arguments.
-priv fn Copies.applied_alike(mut c: Copies, s: Store, w: Sides, f: u32, g: u32, y: u32, z: u32, deep: u32) -> bool {
-    if !may_match(s, f, g) || !may_match(s, y, z) || c.left == 0 { return false }
-    let p = s.rows[f.to_u64()]
-    if p.bits == 0 { return true }
-    c.left -= 1
-    if p.tag != .App { return c.alike(s, w, f, g, deep) }
-    let (a, b) = p.parts()
-    if s.rows[g.to_u64()].tag != .App { return false }
-    let (d, e) = s.rows[g.to_u64()].parts()
-    c.applied_alike(s, w, a, d, b, e, deep) && c.alike(s, w, b, e, deep)
+// Two applications to as many arguments. The arguments get their first look
+// from the last one on, and variables are settled with it. After the head come
+// the others, the first one first.
+priv fn Copies.spines_alike(mut c: Copies, s: Store, w: Sides, t: u32, x: u32, deep: u32) -> bool {
+    let n = std.num.min(s.rows[t.to_u64()].args.to_u32(), 16)
+    if c.left <= n { c.left = 0; return false }
+    c.left = c.left.wrapping_sub(n)
+    let others: [u64; 16] = [0; 16]
+    let m: u64 = 0
+    let (f, g) = (t, x)
+    for _ in 0..n {
+        let (y, z) = (s.rows[f.to_u64()].second, s.rows[g.to_u64()].second)
+        f = s.rows[f.to_u64()].first
+        g = s.rows[g.to_u64()].first
+        let (p, q) = (s.rows[y.to_u64()], s.rows[z.to_u64()])
+        if p.bits == 0 || q.bits == 0 {
+            if y != z { return false }
+        } else if !same_form(p, q) { return false } else if p.tag == .Var {
+            if !same_place(w, p.first, q.first, deep) { return false }
+        } else {
+            others[m & 15] = pair(y, z)
+            m = m.wrapping_add(1)
+        }
+    }
+    // The head, or an application if there are more than sixteen arguments.
+    if (f != g || s.rows[f.to_u64()].bits != 0) && !(may_match(s, f, g) && c.alike(s, w, f, g, deep)) { return false }
+    while m != 0 {
+        m = m.wrapping_sub(1)
+        let two = others[m & 15]
+        if !c.alike(s, w, (two >> 32).to_u32(), (two & 0xffff_ffff).to_u32(), deep) { return false }
+    }
+    true
 }
 
 // Are `t` and `x`, parts of the two terms under `deep` more binders, the same
-// apart from numbers?
+// apart from numbers? They had their first look.
 priv fn Copies.alike(mut c: Copies, s: Store, w: Sides, t: u32, x: u32, deep: u32) -> bool {
     let (a, b, d) = (t, x, deep)
     loop {
         let (p, q) = (s.rows[a.to_u64()], s.rows[b.to_u64()])
-        let (m, n) = (s.mask_of(p), s.mask_of(q))
-        if m == 0 || n == 0 { return a == b }
-        if (m | n) >= TOP || c.left == 0 { return false }
-        c.left -= 1
-        if a == b { return moves(w, m, m, d) }
+        if p.bits == 0 || q.bits == 0 { return a == b }
+        if c.left == 0 || p.tag != q.tag { return false }
+        c.left = c.left.wrapping_sub(1)
         match p.tag {
-            .Var => { return q.tag == .Var && moves(w, m, n, d) },
+            .Var => { return same_place(w, p.first, q.first, d) },
             // Copies on their own, and the same variables.
-            .Lam | .Pi => { return moves(w, m, n, d) && c.compare(s, a, b) },
+            .Lam | .Pi => { return c.apart_alike(s, w, a, b, d) },
             .App => {
-                let (f, y) = (p.first, p.second)
-                if q.tag != .App { return false }
-                let (g, z) = (q.first, q.second)
-                if p.size() >= LARGE { return moves(w, m, n, d) && c.compare(s, a, b) }
-                if !c.applied_alike(s, w, f, g, y, z, d) { return false }
-                a = y
-                b = z
+                if a == b || p.size() >= LARGE { return c.apart_alike(s, w, a, b, d) }
+                return c.spines_alike(s, w, a, b, d)
             },
             .Proj => {
-                let (k, i) = s.details[p.first.to_u64()]
-                let y = p.second
-                if q.tag != .Proj { return false }
-                let (l, j) = s.details[q.first.to_u64()]
-                let z = q.second
-                if k != l || i != j || !may_match(s, y, z) { return false }
+                if a == b { return c.apart_alike(s, w, a, b, d) }
+                let (y, z) = (p.second, q.second)
+                if s.details[p.first.to_u64()] != s.details[q.first.to_u64()] || !may_match(s, y, z) { return false }
                 a = y
                 b = z
             },
             .Let | .Have => {
+                if a == b { return c.apart_alike(s, w, a, b, d) }
                 let (y, z) = s.details[p.first.to_u64()]
-                let r = p.second
-                if q.tag != p.tag { return false }
                 let (k, l) = s.details[q.first.to_u64()]
-                let o = q.second
+                let (r, o) = (p.second, q.second)
                 if !may_match(s, r, o) || !may_match(s, y, k) || !may_match(s, z, l) { return false }
                 if !c.alike(s, w, y, k, d) || !c.alike(s, w, z, l, d) { return false }
                 a = r
@@ -293,6 +297,28 @@ priv fn Copies.alike(mut c: Copies, s: Store, w: Sides, t: u32, x: u32, deep: u3
             _ => { return false },
         }
     }
+}
+
+// Are two parts copies on their own that stand for the same variables?
+@inline
+priv fn Copies.apart_alike(mut c: Copies, s: Store, w: Sides, t: u32, x: u32, deep: u32) -> bool {
+    let (m, n) = (s.mask_of(s.rows[t.to_u64()]), s.mask_of(s.rows[x.to_u64()]))
+    (m | n) < TOP && moves(w, m, n, deep) && c.compare(s, t, x)
+}
+
+// Is the variable `i` in one term, under `deep` binders, the variable `j` in the
+// other? No whole term here uses one from 63 on.
+@inline
+priv fn same_place(w: Sides, i: u32, j: u32, deep: u32) -> bool {
+    if i < deep || j < deep { return i == j }
+    ranks(w.u, i.wrapping_sub(deep)) == ranks(w.v, j.wrapping_sub(deep))
+}
+
+// How many bits of `u` are below bit `i`?
+@inline(always)
+priv fn ranks(u: u64, i: u32) -> u64 {
+    let one: u64 = 1
+    (u & (one << (i & 63).to_u64()).wrapping_sub(1)).popcount()
 }
 
 // A part that uses the variables `a` stands in one term under `deep` binders,

@@ -800,23 +800,26 @@ priv fn grow_values(mut k: Machine) {
     k.slots = move slots
 }
 
-// Two cells at a time. An odd one goes with a zero.
+// Fold the list in reverse, the order used when evaluating arguments.
+// Every probe still compares the length and all live cells.
 priv fn hash_cells(cells: [u32]) -> u64 {
-    let n = cells.len()
-    let h: u64 = n
-    let j: u64 = 0
-    while j + 1 < n { h = mix_two(h, two(cells[j], cells[j + 1])); j += 2 }
-    if j < n { mix_two(h, cells[j].to_u64()) } else { h }
+    let i = cells.len()
+    let h = start_hash(i)
+    while i != 0 {
+        i = i.wrapping_sub(1)
+        h = fold_cell(h, cells[i])
+    }
+    end_hash(h)
 }
 
 @inline(always)
-priv fn two(a: u32, b: u32) -> u64 { a.to_u64() | (b.to_u64() << 32) }
+priv fn start_hash(n: u64) -> u32 { n.to_u32() ^ 0xc5c5_c5c5 }
 
 @inline(always)
-priv fn mix_two(h: u64, x: u64) -> u64 {
-    let y = (h ^ x).wrapping_mul(0x9e37_79b9_7f4a_7c15)
-    y ^ (y >> 32)
-}
+priv fn fold_cell(h: u32, x: u32) -> u32 { (h ^ x).wrapping_mul(0x9e37_79b1) }
+
+@inline(always)
+priv fn end_hash(h: u32) -> u64 { h.to_u64().wrapping_mul(0x9e37_79b9_7f4a_7c15) }
 
 // Intern the environment in `tmp`. It is closed if its values are.
 priv fn intern_env(mut k: Machine) -> u32 fails { Problem } {
@@ -887,26 +890,27 @@ priv fn is_env(k: Machine, id: u32, n: u64) -> bool {
 // environments are this short.
 @inline(always)
 // At most CELLS items, and the destination starts below ID. Neither
-// the pair loop nor the writes of the fixed-size block can wrap.
+// the reverse loop nor the writes of the fixed-size block can wrap.
 @overflow(wrap)
 priv fn short_env(mut k: Machine, xs: [u32; 16], n: u64) -> u32 fails { Problem } {
-    // Pair only live cells, just as in hash_cells. The tail of xs may
-    // have arbitrary contents, including numbers of locals.
-    let h: u64 = n
-    let both: u64 = 0
-    let j: u64 = 0
-    while j + 1 < n {
-        let x = two(xs[j & 15], xs[(j + 1) & 15])
-        h = mix_two(h, x)
-        both = both | x
-        j += 2
+    let j = n
+    let h = start_hash(n)
+    let all: u32 = 0
+    while j != 0 {
+        j = j.wrapping_sub(1)
+        let x = xs[j & 15]
+        h = fold_cell(h, x)
+        all = all | x
     }
-    if j < n {
-        let x = xs[j & 15].to_u64()
-        h = mix_two(h, x)
-        both = both | x
-    }
-    if ((both | (both >> 32)) & 0xffff_ffff) < OPEN.to_u64() {
+    hashed_env(mut k, xs, n, end_hash(h), all)?
+}
+
+// Here n is in 1..=16, all covers exactly the live cells and h agrees
+// with hash_cells. Identical environments have the same id on both paths.
+@inline(always)
+@overflow(wrap)
+priv fn hashed_env(mut k: Machine, xs: [u32; 16], n: u64, h: u64, all: u32) -> u32 fails { Problem } {
+    if all < OPEN {
         let (i, known) = seek_short(k, k.closed_env_slots, h, xs, n)
         if known != 0 { return known }
         if roomy(mut k, n) {
@@ -1581,13 +1585,13 @@ priv fn eval_application(mut k: Machine, s: Store, t: u32, f: Frame) -> u32 fail
         if have == pair(t, c) && v != 0 { return v }
         return eval_spine(mut k, s, t, f, KEPT_FIXED)?
     }
+    let bits = s.rows[t.to_u64()].bits
+    if together(bits) {
+        let v = recall(k, t, f, bits)
+        if v != 0 { return v }
+        return eval_spine(mut k, s, t, f, KEPT_NEAR)?
+    }
     if s.rows[t.to_u64()].repeated() {
-        let bits = s.rows[t.to_u64()].bits
-        if together(bits) {
-            let v = recall(k, t, f, bits)
-            if v != 0 { return v }
-            return eval_spine(mut k, s, t, f, KEPT_NEAR)?
-        }
         let v = recall_remote(k, s, t, f)
         if v != 0 { return v }
         return eval_spine(mut k, s, t, f, KEPT_REMOTE)?
@@ -1604,6 +1608,8 @@ priv fn eval_spine(mut k: Machine, s: Store, t: u32, f: Frame, kept: u32) -> u32
     // evaluated from the last one to the first.
     let xs: [u32; 16] = [0; 16]
     let head = t
+    let hash = start_hash(n.wrapping_add(1))
+    let all: u32 = 0
     let j = n
     while j != 0 {
         // n is exact here. Only append_app increments args, so each
@@ -1611,7 +1617,7 @@ priv fn eval_spine(mut k: Machine, s: Store, t: u32, f: Frame, kept: u32) -> u32
         let (g, a) = s.rows[head.to_u64()].parts()
         // A small application is ready. For a larger one delay_other
         // makes the remaining buildable test before choosing a thunk.
-        xs[j] = match s.rows[a.to_u64()].tag {
+        let x = match s.rows[a.to_u64()].tag {
             .Var => {
                 let i = s.rows[a.to_u64()].first
                 let v = frame_get(k, s, f, i)
@@ -1622,6 +1628,9 @@ priv fn eval_spine(mut k: Machine, s: Store, t: u32, f: Frame, kept: u32) -> u32
             .Const | .Sort => { let v = fixed_value(k, s, a, f); if v != 0 { v } else { eval_fixed(mut k, s, a, f)? } },
             _ => delay_other(mut k, s, a, f)?,
         }
+        xs[j & 15] = x
+        all = all | x
+        hash = fold_cell(hash, x)
         j = j.wrapping_sub(1)
         head = g
     }
@@ -1631,7 +1640,8 @@ priv fn eval_spine(mut k: Machine, s: Store, t: u32, f: Frame, kept: u32) -> u32
         let h = fixed_value(k, s, head, f)
         if h == 0 { h = eval_fixed(mut k, s, head, f)? }
         xs[0] = h
-        let args = short_env(mut k, xs, n + 1)?
+        let code = end_hash(fold_cell(hash, h))
+        let args = hashed_env(mut k, xs, n.wrapping_add(1), code, all | h)?
         r = application_over(mut k, h, args)?
     } else { r = complex_head(mut k, s, head, f, xs, n)? }
     higher_up(mut k)
