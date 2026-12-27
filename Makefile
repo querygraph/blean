@@ -18,6 +18,7 @@ test: blean
 	python3 tests/test_copies.py
 	python3 tests/test_sets.py
 	python3 tests/test_stuck.py
+	python3 tests/test_domains.py
 
 oracle: blean
 	python3 tools/oracle.py
