@@ -139,7 +139,7 @@ test "a reset gives back the depth that a declined evaluation used" {
     let k = Machine { fence: MACHINE_FUEL }
     k.reset(s)
     k.room = 0
-    let f = frame(k, s, t, 0, 0, 0)
+    let f = enter(mut k, s, t, 0)
     let first = try { let _ = k.eval(s,t,f)?; true } catch { Problem { .. } => false }
     assert !first
     k.reset(s)
@@ -160,11 +160,11 @@ test "a domain is checked before it is evaluated" {
     let pi = s.append(.Pi(p, p))?
     let k = Machine { fence: 16, left: 16 }
     k.reset(s)
-    let w = k.eval(s, pi, frame(k,s,pi,0,0,0))?
+    let w = k.eval(s, pi, enter(mut k, s, pi, 0))?
     let normal = false
     let limited = false
     try {
-        let _ = k.check(s,lam,frame(k,s,lam,0,0,0),w)?
+        let _ = k.check(s,lam,enter(mut k, s, lam, 0),w)?
     } catch {
         Problem { why } => { normal = !why.view().declined && why.view().message == "let value has the wrong type"; limited = why.view().declined }
     }

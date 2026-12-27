@@ -238,7 +238,8 @@ priv fn project_body(mut k: Machine, s: Store, name: u32, i: u32, x: u32) -> u32
     deeper(mut k)?
     let env = if (s.rows[root.to_u64()].loose & HAS_LEVELS) == 0 { 0 } else { k.context(decl.params, us)? }
     let _ = k.unpack(x)
-    k.delay(s, field, frame(k, s, root, env, base, n.to_u32()))?
+    let f = enter_with(mut k, s, root, env, base, n)
+    k.delay(s, field, f)?
 }
 
 // One projection or recursor step at the head, or NONE.

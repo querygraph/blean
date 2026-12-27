@@ -30,7 +30,7 @@ priv fn a_machine(s: Store) -> Machine {
     k
 }
 
-priv fn value_in(mut k: Machine, s: Store, t: u32) -> u32 fails { Problem } { k.eval(s, t, frame(k, s, t, 0, 0, 0))? }
+priv fn value_in(mut k: Machine, s: Store, t: u32) -> u32 fails { Problem } { k.eval(s, t, enter(mut k, s, t, 0))? }
 
 test "an odd equality is kept for its pair, a regular one joins sets" {
     let s = Store.new(true)

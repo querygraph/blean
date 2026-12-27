@@ -98,7 +98,7 @@ test "projected lambdas and suspended fields keep the producer frame" {
         let fun = k.force(s, field)?
         let .Lam(t, e) = k.at(fun) else { fail bad("lambda expected") }
         let (dom, _) = binder(s, t)
-        let ty = k.eval(s, dom, frame(k, s, t, e, 0, 0))?
+        let ty = k.eval(s, dom, enter(mut k, s, t, e))?
         assert k.at(ty) == .Sort(level)
         assert k.apply(s, fun, 1, 1)? == x
         let i: u32 = if k.at(field) is .Thunk(_, _) { 1 } else { 0 }
