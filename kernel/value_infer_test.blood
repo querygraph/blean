@@ -1,0 +1,87 @@
+namespace blean.kernel
+
+// Check `t`, a function with values for its outer variables, against the
+// function type `ty` with other ones.
+priv fn fits_type(mut k: Machine, s: Store, t: u32, c: u32, xs: [u32], ty: u32, d: u32, ys: [u32]) -> bool
+    fails { Problem } {
+    k.stack.clear()
+    for y in ys { k.stack.push(y) }
+    let want = k.eval(s, ty, frame(k, s, ty, d, 0, ys.len().to_u32()))?
+    k.stack.clear()
+    for x in xs { k.stack.push(x) }
+    let ok = k.check(s, t, frame(k, s, t, c, 0, xs.len().to_u32()), want)?
+    assert k.stack.len() == xs.len() && k.room == MACHINE_DEPTH
+    ok
+}
+
+// The body never mentions the binder, so nothing but the domain can be wrong.
+test "a domain is compared unless the type has the same term with the same values" {
+    let s = Store.new(true)
+    let u = s.name(Component { parent: 0, text: "u", number: .None })?
+    let params = s.list([u])
+    let prop = s.append(.Sort(0))?
+    let pair_ty = s.append(.Pi(prop, s.append(.Pi(prop, prop))?))?
+    let names: Vec<u32> = []
+    for text in ["A", "B", "F", "c"] {
+        let name = s.name(Component { parent: 0, text: text.clone(), number: .None })?
+        names.push(name)
+        let ty = if text == "F" { pair_ty } else if text == "c" { s.append(.Const(names[0], 0))? } else { prop }
+        let _ = s.declare(Decl { name, kind: .Axiom, params: 0, ty })?
+    }
+    let a = s.append(.Const(names[0], 0))?
+    let c = s.append(.Const(names[3], 0))?
+    let level = s.append(.Sort(s.level(.Param(u))))?
+    let k = Machine { fence: MACHINE_FUEL }
+    k.reset(s)
+    k.reset(s)
+    k.limit = 4
+    let x = k.intern(.Const(names[0], 0))?
+    let y = k.intern(.Const(names[1], 0))?
+    let low = k.context(params, k.level_list([0]))?
+    let high = k.context(params, k.level_list([1]))?
+
+    // An outer variable, near and far.
+    for n in [1u64, 2, 62, 63, 64, 65, 100] {
+        let v = s.append(.Var((n - 1).to_u32()))?
+        let t = s.append(.Lam(v, c))?
+        let ty = s.append(.Pi(v, a))?
+        let xs = Vec.filled(n, x)
+        let ys = Vec.filled(n, x)
+        assert fits_type(mut k, s, t, 0, xs, ty, 0, ys)?
+        ys[0] = y
+        assert !fits_type(mut k, s, t, 0, xs, ty, 0, ys)?
+        xs[0] = y
+        assert fits_type(mut k, s, t, 0, xs, ty, 0, ys)?
+    }
+
+    // One of the binders before it and an outer variable.
+    let f = s.append(.Const(names[2], 0))?
+    let both = s.append(.App(s.append(.App(f, s.append(.Var(0))?))?, s.append(.Var(1))?))?
+    let t = s.append(.Lam(prop, s.append(.Lam(both, c))?))?
+    let ty = s.append(.Pi(prop, s.append(.Pi(both, a))?))?
+    assert fits_type(mut k, s, t, 0, [x], ty, 0, [x])?
+    assert !fits_type(mut k, s, t, 0, [x], ty, 0, [y])?
+
+    // Two outer variables, of which either may be the one that differs.
+    t = s.append(.Lam(both, c))?
+    ty = s.append(.Pi(both, a))?
+    assert fits_type(mut k, s, t, 0, [x, y], ty, 0, [x, y])?
+    assert !fits_type(mut k, s, t, 0, [x, y], ty, 0, [x, x])?
+    assert !fits_type(mut k, s, t, 0, [x, y], ty, 0, [y, y])?
+
+    // Universe levels.
+    t = s.append(.Lam(level, c))?
+    ty = s.append(.Pi(level, a))?
+    assert fits_type(mut k, s, t, low, [], ty, low, [])?
+    assert fits_type(mut k, s, t, high, [], ty, high, [])?
+    assert !fits_type(mut k, s, t, low, [], ty, high, [])?
+    assert !fits_type(mut k, s, t, high, [], ty, low, [])?
+
+    // A domain with the right value that is no type by itself: the function
+    // in it wants a proof of A and gets a proposition.
+    let odd = s.append(.App(s.append(.Lam(a, prop))?, a))?
+    t = s.append(.Lam(odd, c))?
+    ty = s.append(.Pi(prop, a))?
+    let refused = try { !fits_type(mut k, s, t, 0, [], ty, 0, [])? } catch { Problem { .. } => true }
+    assert refused
+}
