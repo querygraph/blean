@@ -161,7 +161,7 @@ pub struct Machine {
     list_ids: Map<Vec<u32>, u32> = Map.new(),
     // The last value of a sort, constant or closed application by term and context,
     // at a slot of its own.
-    constants: Vec<(u64, u32)> = [],
+    constants: [(u64, u32); 8192] = no_constants(),
     contexts: Vec<(u32, u32)> = [],
     context_ids: Table = Table {},
     level_memo: Table = Table {},
@@ -175,14 +175,14 @@ pub struct Machine {
     types: Table = Table {},
     checked: Table = Table {},
     // Checked applications that others continue, each at a slot of its own.
-    prefixes: Vec<Prefix> = [],
-    evaluated: Vec<Recent> = [],
+    prefixes: [Prefix; 4096] = no_prefixes(),
+    evaluated: [Recent; 4096] = nothing_evaluated(),
     // The same for applications with more variables, which stand apart.
-    broad: Vec<(u32, u32, u32)> = [],
+    broad: [(u32, u32, u32); 2048] = nothing_broad(),
     broad_used: Vec<u32> = [],
     // The same for the types of terms, checked ones apart from the others.
-    proven: Vec<Recent> = [],
-    typed: Vec<Recent> = [],
+    proven: [Recent; 2048] = nothing_typed(),
+    typed: [Recent; 2048] = nothing_typed(),
     // By key. `same` also has pairs by id.
     same: Table = Table {},
     apart: Table = Table {},
@@ -232,6 +232,12 @@ pub struct Machine {
     proofs: Vec<u64> = [],
     copies: Copies = Copies {},
 }
+
+priv fn no_constants() -> [(u64, u32); 8192] { [(0, 0); 8192] }
+priv fn nothing_broad() -> [(u32, u32, u32); 2048] { [(NONE, 0, 0); 2048] }
+priv fn no_prefixes() -> [Prefix; 4096] { [Prefix {}; 4096] }
+priv fn nothing_evaluated() -> [Recent; 4096] { [Recent {}; 4096] }
+priv fn nothing_typed() -> [Recent; 2048] { [Recent {}; 2048] }
 
 priv const PLAIN_SIZE: u16 = 1000
 priv const MACHINE_FUEL: u64 = 100000000
@@ -298,8 +304,7 @@ pub fn Machine.reset(mut k: Machine, s: Store) {
         k.closed_envs = 1
         k.crowded = false
     }
-    k.constants.clear()
-    for _ in 0..FIXED { k.constants.push((0, 0)) }
+    for i in 0..FIXED { k.constants[i] = (0, 0) }
     if k.kept_wide > KEPT_WORDS {
         k.wide.clear()
         k.wide_cells = [0]
@@ -363,16 +368,11 @@ priv fn forget_open(mut k: Machine) {
     k.hashed_envs = 0
     k.cells.truncate(k.open_cells)
     if k.env_slots.len() > KEPT { k.env_slots = Vec.filled(65536, 0) } else { wipe(mut k.env_slots) }
-    k.evaluated.clear()
-    for _ in 0..RECENT { k.evaluated.push(Recent {}) }
-    k.broad.clear()
-    for _ in 0..BROAD { k.broad.push((NONE, 0, 0)) }
+    for i in 0..RECENT { k.evaluated[i] = Recent {} }
+    for i in 0..BROAD { k.broad[i] = (NONE, 0, 0) }
     if k.broad_used.is_empty() { k.broad_used = Vec.filled(BROAD * BROAD_USED, 0) }
-    k.proven.clear()
-    k.typed.clear()
-    for _ in 0..PROVEN { k.proven.push(Recent {}); k.typed.push(Recent {}) }
-    k.prefixes.clear()
-    for _ in 0..PREFIXES { k.prefixes.push(Prefix {}) }
+    for i in 0..PROVEN { k.proven[i] = Recent {}; k.typed[i] = Recent {} }
+    for i in 0..PREFIXES { k.prefixes[i] = Prefix {} }
     k.stack.clear()
     k.terms.clear()
     k.locals.clear()
@@ -392,13 +392,13 @@ priv fn forget_open(mut k: Machine) {
     k.depth = 0
 }
 
-@inline
+@inline(always)
 priv fn tick(mut k: Machine) fails { Problem } {
     k.steps += 1
     if k.steps > k.fence { fail limit("declaration work") }
 }
 
-@inline
+@inline(always)
 priv fn deeper(mut k: Machine) fails { Problem } {
     k.depth += 1
     if k.depth > MACHINE_DEPTH { fail limit("recursion") }
@@ -1010,14 +1010,23 @@ priv fn buildable(k: Machine, s: Store, t: u32, f: Frame) -> bool {
 // A subterm as an argument. What may reduce, or is large, waits in a
 // thunk, which every equal instance shares. The rest is built now: most
 // arguments are looked at sooner or later.
+@inline(always)
 pub fn Machine.delay(mut k: Machine, s: Store, t: u32, f: Frame) -> u32 fails { Problem } {
     match s.rows[t.to_u64()].node {
         .Var(i) => variable(k, s, f, i)?,
         .Const(_, _) | .Sort(_) => {
             let c: u32 = if (s.rows[t.to_u64()].loose & HAS_LEVELS) != 0 { frame_context(k, f) } else { 0 }
             let (have, v) = k.constants[fixed_slot(t, c)]
-            if have == pair(t, c) && v != 0 { v } else { k.eval(s, t, f)? }
+            if have == pair(t, c) && v != 0 { v } else { eval_other(mut k, s, t, f)? }
         },
+        _ => delay_other(mut k, s, t, f)?,
+    }
+}
+
+// `delay` for what is neither a variable, a constant nor a sort.
+@inline(never)
+priv fn delay_other(mut k: Machine, s: Store, t: u32, f: Frame) -> u32 fails { Problem } {
+    match s.rows[t.to_u64()].node {
         .App(_, _) if buildable(k, s, t, f) => eval_application(mut k, s, t, f)?,
         .App(_, _) | .Let(_, _, _) | .Proj(_, _, _) => {
             let env = k.close(s, t, f)?

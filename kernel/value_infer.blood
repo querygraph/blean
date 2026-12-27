@@ -377,12 +377,13 @@ priv fn keep_prefix(mut k: Machine, s: Store, t: u32, f: Frame, x: Prefix) fails
 // the term itself with the frame's values in place of variables, and those
 // are variables or were checked. Its parts are values already, so nothing is
 // evaluated again, and a part found checked is checked wherever it stands.
-@inline
+@inline(always)
 priv fn verify(mut k: Machine, s: Store, v: u32) -> u32 fails { Problem } {
     let m = k.recs[v.to_u64()].memo
     if (m.flags & CHECKED) != 0 { m.ty } else { verify_new(mut k, s, v)? }
 }
 
+@inline(never)
 priv fn verify_new(mut k: Machine, s: Store, v: u32) -> u32 fails { Problem } {
     let node = k.at(v)
     match node {
