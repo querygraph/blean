@@ -103,6 +103,7 @@ pub struct Recent { term: u32 = 4294967295, context: u32 = 0, value: u32 = 0, us
 
 priv const RECENT_USED: u64 = 5
 priv const RECENT: u64 = 4096
+priv const APPLIED: u64 = 4096
 priv const PROVEN: u64 = 2048
 priv const BROAD: u64 = 2048
 priv const BROAD_USED: u64 = 16
@@ -185,6 +186,8 @@ pub struct Machine {
     // Checked applications that others continue, each at a slot of its own.
     prefixes: [Prefix; 4096] = no_prefixes(),
     evaluated: [Recent; 4096] = nothing_evaluated(),
+    // Heads and the last application of each that was checked by its value.
+    applied: [(u32, u32); 4096] = nothing_applied(),
     // The same for applications with more variables, which stand apart.
     broad: [(u32, u32, u32); 2048] = nothing_broad(),
     broad_used: Vec<u32> = [],
@@ -247,6 +250,7 @@ priv fn no_constants() -> [(u64, u32); 65536] { [(0, 0); 65536] }
 priv fn nothing_broad() -> [(u32, u32, u32); 2048] { [(NONE, 0, 0); 2048] }
 priv fn no_prefixes() -> [Prefix; 4096] { [Prefix {}; 4096] }
 priv fn nothing_evaluated() -> [Recent; 4096] { [Recent {}; 4096] }
+priv fn nothing_applied() -> [(u32, u32); 4096] { [(0, 0); 4096] }
 priv fn nothing_typed() -> [Recent; 2048] { [Recent {}; 2048] }
 
 priv const PLAIN_SIZE: u16 = 1000
@@ -381,6 +385,7 @@ priv fn forget_open(mut k: Machine) {
     k.top = k.open_cells
     if k.env_slots.len() > KEPT { k.env_slots = Vec.filled(65536, 0) } else { wipe(mut k.env_slots) }
     for i in 0..RECENT { k.evaluated[i] = Recent {} }
+    for i in 0..APPLIED { k.applied[i] = (0, 0) }
     for i in 0..BROAD { k.broad[i] = (NONE, 0, 0) }
     if k.broad_used.is_empty() { k.broad_used = Vec.filled(BROAD * BROAD_USED, 0) }
     for i in 0..PROVEN { k.proven[i] = Recent {}; k.typed[i] = Recent {} }

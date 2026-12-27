@@ -437,10 +437,28 @@ priv fn checked_as(mut k: Machine, v: u32, ty: u32) -> u32 {
     ty
 }
 
+// How many arguments from the first on `v` has in common with the last checked
+// application of the same head. Each of them was checked against the same
+// domain then, since that depends on nothing but the head and the arguments
+// before it.
+@inline
+priv fn in_common(k: Machine, h: u32, v: u32, n: u64) -> u64 {
+    let (g, u) = k.applied[h.to_u64() & (APPLIED - 1)]
+    if g != h { return 0 }
+    let .App(_, d) = k.at(v) else { return 0 }
+    let .App(_, e) = k.at(u) else { return 0 }
+    let (x, y) = (start_of(d) + 1, start_of(e) + 1)
+    let most = std.num.min(n, size_of(k, e) - 1)
+    let i: u64 = 0
+    while i < most && k.cells[x + i] == k.cells[y + i] { i += 1 }
+    i
+}
+
 priv fn verify_application(mut k: Machine, s: Store, v: u32) -> u32 fails { Problem } {
     let base = k.stack.len()
     let (h, n) = k.unpack(v)
     let ty = verify(mut k, s, h)?
+    let known = in_common(k, h, v, n)
     // The binder being filled is under term `p`, whose own binders took the
     // arguments from `j` on.
     let (p, penv, of) = (NONE, 0u32, false)
@@ -469,12 +487,15 @@ priv fn verify_application(mut k: Machine, s: Store, v: u32) -> u32 fails { Prob
             g = frame(k, s, p, penv, base + j, 0)
         }
         let (dom, rest) = binder(s, b)
-        g.n = (i - j).to_u32()
-        if !fits(mut k, s, k.stack[base + i], dom, g)? { fail bad("argument has the wrong type") }
+        if i >= known {
+            g.n = (i - j).to_u32()
+            if !fits(mut k, s, k.stack[base + i], dom, g)? { fail bad("argument has the wrong type") }
+        }
         b = rest
     }
     g.n = (n - j).to_u32()
     let r = if ready(k, w, n - j) { k.recs[w.to_u64()].memo.delta } else { result(mut k, s, b, g, of)? }
+    k.applied[h.to_u64() & (APPLIED - 1)] = (h, v)
     k.stack.truncate(base)
     r
 }
