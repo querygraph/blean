@@ -133,3 +133,34 @@ test "a shared upper entry must have both the right bound and the right universe
     assert s.mask_of(s.rows[wider.to_u64()]) == ((1u64 << 63) | 1)
     assert s.mask_of(s.rows[fresh.to_u64()]) == (1u64 << 63)
 }
+
+test "every head cuts the run of arguments on its left" {
+    let s = Store.new(false)
+    let a = s.append(.Sort(0))?
+    let v = s.append(.Var(0))?
+    let right = v
+    for _ in 0..17 { right = s.append(.App(right, v))? }
+    // Where a head has children, include an application among them.
+    // A cached count never crosses one of these heads.
+    for n in [Node.Var(31), .Const(1, 0), .Sort(0), .Lam(right, right),
+              .Pi(right, right), .Let(a, right, right), .Have(a, right, right),
+              .Proj(1, 0, right), .Nat(7), .Str(0), .Bytes(0)] {
+        let head = s.append(n)?
+        assert s.rows[head.to_u64()].args == 0
+        let t = head
+        for count in 1u64..260 {
+            t = s.append(.App(t, right))?
+            let size = s.rows[t.to_u64()].args.to_u64()
+            assert size == std.num.min(count, 255)
+            if size <= 16 || size >= 254 {
+                let h = t
+                for _ in 0..s.arguments(t) {
+                    let .App(g, x) = s.term(h) else { assert false; break }
+                    assert x == right
+                    h = g
+                }
+                assert h == head
+            }
+        }
+    }
+}

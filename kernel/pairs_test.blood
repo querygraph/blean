@@ -114,7 +114,7 @@ test "two proofs, eta and what rests on them are odd, the rest is not" {
     // The same with a variable for the function, whose arguments are all compared.
     let both = s.append(.Pi(claim, two))?
     let more = value_in(mut k, s, s.append(.Pi(claim, both))?)?
-    let x = local_for(mut k, s, more, 0)?
+    let x = take_local(mut k, more)?
     let (u, v) = (value_in(mut k, s, p)?, value_in(mut k, s, q)?)
     let (c, d) = (value_in(mut k, s, a)?, value_in(mut k, s, sort)?)
     k.stack = [u, u, c, u, v, v, d, v]
@@ -193,7 +193,7 @@ test "odd arguments are enough where Lean compares them or finds the same" {
     let b2 = k.join_one(b, y)?
     assert !in_order(mut k, s, a2, b2)?
     // A variable is no constant that Lean would look at before reducing.
-    let local = local_for(mut k, s, value_in(mut k, s, of_proof)?, 0)?
+    let local = take_local(mut k, value_in(mut k, s, of_proof)?)?
     let c = k.join_one(local, x)?
     let d = k.join_one(local, y)?
     assert !in_order(mut k, s, c, d)?
@@ -223,7 +223,7 @@ test "of closed numbers Lean computes the result before it compares arguments" {
     // With a variable among the arguments there is nothing to compute, unless
     // the declaration wants its variables reduced as well.
     let h = value_in(mut k, s, op)?
-    let x = local_for(mut k, s, value_in(mut k, s, n)?, 0)?
+    let x = take_local(mut k, value_in(mut k, s, n)?)?
     let y = value_in(mut k, s, a)?
     let (u, v) = (k.join_one(h, x)?, k.join_one(h, y)?)
     assert in_order(mut k, s, u, v)? && in_order(mut k, s, v, u)?

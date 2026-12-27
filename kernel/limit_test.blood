@@ -105,11 +105,11 @@ test "short rows closed and open while tables grow and sessions end" {
             xs[0] = head
             k.tmp = [head]
             k.stack = [ty, head]
-            let rank: u32 = 0
+            let bit: u32 = 0
             for i in 1..n {
-                let c = if wide && i == n / 2 { local_for(mut k, s, ty, (j + epoch).to_u32())? }
+                let c = if wide && i == n / 2 { take_local(mut k, ty)? }
                         else { k.intern(.Nat((j * 16 + i).to_u32()))? }
-                rank = std.num.max(rank, k.rank(c))
+                bit = bit | k.local_bit(c)
                 xs[i] = c
                 k.tmp.push(c)
                 k.stack.push(c)
@@ -117,7 +117,7 @@ test "short rows closed and open while tables grow and sessions end" {
             let e = if (j + epoch) % 2 == 0 { short_env(mut k, xs, n)? } else { intern_env(mut k)? }
             for i in n..16 { xs[i] = ty }
             assert short_env(mut k, xs, n)? == e && intern_env(mut k)? == e
-            assert size_of(k,e) == n && rank_of(k,e) == rank
+            assert size_of(k,e) == n && env_bit(k,e) == bit
             assert (e >= OPEN_CELLS) == wide
             if epoch % 2 == 0 { kept.push(e) } else if !wide { assert e == kept[j] }
             if n > 1 {

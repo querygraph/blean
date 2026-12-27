@@ -51,6 +51,16 @@ priv fn accepts(mut m: Machine, s: Store, t: Task) -> bool fails { Problem } {
     true
 }
 
+// Let the fast kernel check the types in an inductive block, of which the
+// reference kernel then checks the rest.
+priv fn has_types(mut m: Machine, s: Store, t: Task) -> bool fails { Problem } {
+    let .Induct(row) = t else { return false }
+    let first = s.inductives[s.blocks[row.to_u64()].types[0].to_u64()].decl
+    if s.decls[first.to_u64()].safety != .Safe { return false }
+    m.check_types(s, row)?
+    true
+}
+
 priv struct Job { work: Shared<Work> }
 
 pub const STACK: u64 = 2147483648
@@ -245,7 +255,11 @@ priv fn work(move j: Job) -> Outcome {
             if !w.mode.reference && w.repeated[at] { continue }
             let t = w.store.tasks[at]
             try {
-                if w.mode.reference || !accepts(mut m, w.store, t)? { k.decide(w.store, t)? }
+                if w.mode.reference || !accepts(mut m, w.store, t)? {
+                    // The reference pass relies on nothing.
+                    k.typed = !w.mode.reference && has_types(mut m, w.store, t)?
+                    k.decide(w.store, t)?
+                }
             } catch {
                 Problem { why } => {
                     let Reason { message, declined } = why.take()

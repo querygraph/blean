@@ -11,7 +11,6 @@ test "an application and a closure have one id however long they are" {
     k.reset(s)
     let h = k.intern(.Const(1, 0))?
     let ty = k.intern(.Sort(0))?
-    let floor: u32 = 0
     for turn in 0u64..4 {
         for n in 1u64..40 {
             k.stack.clear()
@@ -19,7 +18,7 @@ test "an application and a closure have one id however long they are" {
             let body = c
             for i in 0..n {
                 // Closed values in the first two rounds, a local among them later.
-                let v = if turn >= 2 && i == n / 2 { local_for(mut k, s, ty, floor)? }
+                let v = if turn >= 2 && i == n / 2 { take_local(mut k, ty)? }
                         else { k.intern(.Nat((turn * 1000 + n * 50 + i).to_u32()))? }
                 k.stack.push(v)
                 t = s.append(.App(t, s.append(.Var((n - 1 - i).to_u32()))?))?

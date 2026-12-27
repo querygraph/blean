@@ -41,8 +41,9 @@ pub struct Memo {
     ty: u32 = 0,
     delta: u32 = 0,
     key: u32 = 0,
-    // The highest rank of the variables it mentions. Zero if it is closed.
-    rank: u32 = 0,
+    // Bit zero records whether this value contains a local. The other bits
+    // head the free list of locals of this type, see take_local.
+    pool: u32 = 0,
     flags: u32 = 0,
 }
 
@@ -52,7 +53,8 @@ pub struct Memo {
 @derive(Copy)
 pub struct Rec {
     val: Val = .Sort(0), memo: Memo = Memo {}, link: u32 = 0, given: u32 = 0, age: u32 = 0,
-    // The closure made before this one over the same environment.
+    // The prior closure over this environment, or for a free local,
+    // the next free one of this type.
     prior: u32 = 0,
 }
 
@@ -209,10 +211,19 @@ priv const RECENT: u64 = 4096
 priv const APPLIED: u64 = 4096
 priv const PROVEN: u64 = 2048
 priv const BROAD: u64 = 2048
+
+// Field `i` of the structure `x` is `value`. With at least `needs` arguments `short`
+// does the same. `end` is where the projections that follow lead, if it is not 0,
+// for at least `far` arguments.
+@derive(Copy)
+pub struct Field { key: u64 = 0, name: u32 = 0, value: u32 = 0, short: u32 = 0, needs: u32 = 0, end: u32 = 0, far: u32 = 0 }
+
+priv const FIELDS: u64 = 4096
+priv fn no_fields() -> [Field; 4096] { [Field {}; 4096] }
 priv const BROAD_USED: u64 = 16
 
 // An environment is known by its place in `cells`. There stand the number of
-// its cells, the highest rank of its values, and the application whose
+// its cells, the open bit of its values, and the application whose
 // arguments they are or, with the mark `LAST`, the last closure over it, or 0.
 // Then come the cells: the universe context or, for arguments, the head they
 // are applied to, and the values.
@@ -229,12 +240,14 @@ priv fn start_of(e: u32) -> u64 { (e + HEADER).to_u64() }
 priv fn size_of(k: Machine, e: u32) -> u64 { k.cells[e.to_u64()].to_u64() }
 
 @inline
-priv fn rank_of(k: Machine, e: u32) -> u32 { k.cells[e.to_u64() + 1] }
+priv fn env_bit(k: Machine, e: u32) -> u32 { k.cells[e.to_u64() + 1] }
 
 @inline
 priv fn app_of(k: Machine, e: u32) -> u32 { let x = k.cells[e.to_u64() + 2]; if x < LAST { x } else { 0 } }
 
 pub struct Machine {
+    // While checking a constructor its own family is still opaque.
+    sealed: u32 = NONE,
     recs: Vec<Rec> = [],
     slots: Vec<u32> = Vec.filled(65536, 0),
     // Values in `slots`.
@@ -262,10 +275,9 @@ pub struct Machine {
     // or a caller finds what the failed work left. Nothing else here is a stack.
     stack: Vec<u32> = [],
     terms: Vec<u32> = [],
-    // Types and ranks of the locals, and the local of each rank and type.
+    // The type of each local, and those that are in scope (in order of opening).
     locals: Vec<u32> = [],
-    ranks: Vec<u32> = [],
-    named: Table = Table {},
+    active: Vec<u32> = [],
     levels: Levels = Levels {},
     lists: Vec<Vec<u32>> = [[]],
     list_ids: Map<Vec<u32>, u32> = Map.new(),
@@ -294,6 +306,8 @@ pub struct Machine {
     // Like `evaluated`, for applications with more variables, which stand apart.
     broad: [(u32, u32, u32); 2048] = nothing_broad(),
     broad_used: Vec<u32> = [],
+    // Fields of structures, see `find_field`.
+    fields: [Field; 4096] = no_fields(),
     // And for the types of terms, checked ones apart from the others.
     proven: [Recent; 2048] = nothing_typed(),
     typed: [Recent; 2048] = nothing_typed(),
@@ -350,6 +364,8 @@ pub struct Machine {
     // never is one. Bit 60 is for numbers, see `compute_first`, and bit 61 for
     // abbreviations, see `keeps_equal`. Bit 63 marks the known.
     proofs: Vec<u64> = [],
+    // For each definition whether it only projects its last argument, see `projector`.
+    projectors: Vec<u64> = [],
     copies: Copies = Copies {},
     // Did this declaration ask for a numeral that is too large, for Lean or
     // for this kernel? Then only the reference kernel can tell whether Lean
@@ -458,6 +474,7 @@ pub fn Machine.reset(mut k: Machine, s: Store) {
     }
     if k.ops.is_empty() {
         k.proofs = Vec.filled(s.decls.len(), 0)
+        k.projectors = Vec.filled(s.decls.len(), 0)
         k.copies.start()
         for o in OPERATIONS { k.ops.push(s.child(s.known.nat, o)) }
     }
@@ -489,6 +506,12 @@ priv fn renew(mut k: Machine, s: Store) {
 priv fn forget_open(mut k: Machine) {
     // Levels stay, but few of them can make many pairs.
     if k.levels.known.vals.len() > KEPT { k.levels.known.clear() }
+    // A free list can point from a closed type to open values. Break every
+    // such link before reusing any id, even after a failed declaration.
+    for ty in k.locals {
+        if ty.to_u64() < k.open { k.recs[ty.to_u64()].memo.pool = 0 }
+    }
+    k.active.clear()
     k.recs.truncate(k.open)
     k.hashed = 0
     if k.slots.len() > KEPT { k.slots = Vec.filled(65536, 0) } else { wipe(mut k.slots) }
@@ -497,6 +520,7 @@ priv fn forget_open(mut k: Machine) {
     if k.env_slots.len() > KEPT { k.env_slots = Vec.filled(65536, 0) } else { wipe(mut k.env_slots) }
     for i in 0..RECENT { k.evaluated[i] = Recent {} }
     for i in 0..APPLIED { k.applied[i] = (0, 0) }
+    for i in 0..FIELDS { k.fields[i] = Field {} }
     for i in 0..BROAD { k.broad[i] = (NONE, 0, 0) }
     if k.broad_used.is_empty() { k.broad_used = Vec.filled(BROAD * BROAD_USED, 0) }
     for i in 0..PROVEN { k.proven[i] = Recent {}; k.typed[i] = Recent {} }
@@ -505,8 +529,6 @@ priv fn forget_open(mut k: Machine) {
     k.terms.clear()
     k.room = MACHINE_DEPTH
     k.locals.clear()
-    k.ranks.clear()
-    k.named.clear()
     // Keys name variables by number, and the numbers start again.
     k.session += 1
     k.keys.clear()
@@ -576,10 +598,10 @@ priv fn hash_val(v: Val) -> u64 {
 pub fn Machine.at(k: Machine, v: u32) -> Val { k.recs[v.to_u64()].val }
 
 @inline
-pub fn Machine.open_value(k: Machine, v: u32) -> bool { k.recs[v.to_u64()].memo.rank != 0 }
+pub fn Machine.open_value(k: Machine, v: u32) -> bool { (k.recs[v.to_u64()].memo.pool & 1) != 0 }
 
 @inline
-pub fn Machine.rank(k: Machine, v: u32) -> u32 { k.recs[v.to_u64()].memo.rank }
+pub fn Machine.local_bit(k: Machine, v: u32) -> u32 { k.recs[v.to_u64()].memo.pool & 1 }
 
 // Where `v` is in `slots` and its id, or where it belongs and 0.
 @inline(always)
@@ -597,16 +619,16 @@ priv fn seek(k: Machine, slots: Vec<u32>, h: u64, v: Val) -> (u64, u32) {
 
 pub fn Machine.intern(mut k: Machine, v: Val) -> u32 fails { Problem } {
     let h = hash_val(v)
-    let (closed, rank) = match v {
-        .Local(i) => (false, k.ranks[i.to_u64()]),
+    let (closed, bit) = match v {
+        .Local(_) => (false, 1u32),
         // An application is found by its arguments, and is not in `slots`.
         .App(f, e) => {
             if size_of(k, e) < 2 || k.cells[start_of(e)] != f { fail bad("arguments of another function") }
             let old = app_of(k, e)
             return if old != 0 { old } else { new_application(mut k, f, e)? }
         },
-        .Lam(_, e) | .Pi(_, e) | .PiOf(_, e) | .Thunk(_, e) => (e < OPEN_CELLS, rank_of(k, e)),
-        .Proj(_, _, x) => (x < OPEN, k.rank(x)),
+        .Lam(_, e) | .Pi(_, e) | .PiOf(_, e) | .Thunk(_, e) => (e < OPEN_CELLS, env_bit(k, e)),
+        .Proj(_, _, x) => (x < OPEN, k.local_bit(x)),
         _ => (true, 0u32),
     }
     if closed {
@@ -620,15 +642,15 @@ pub fn Machine.intern(mut k: Machine, v: Val) -> u32 fails { Problem } {
     }
     let (i, known) = seek(k, k.slots, h, v)
     if known != 0 { return known }
-    open_value(mut k, v, rank, i, h)?
+    open_value(mut k, v, bit, i, h)?
 }
 
 // Store a new open value, for which `slots` has place `i`.
 @inline
-priv fn open_value(mut k: Machine, v: Val, rank: u32, i: u64, h: u64) -> u32 fails { Problem } {
+priv fn open_value(mut k: Machine, v: Val, bit: u32, i: u64, h: u64) -> u32 fails { Problem } {
     let id = k.recs.len().to_u32()
     if id >= ID { fail limit("value arena") }
-    k.recs.push(Rec { val: v, memo: Memo { rank }, link: id })
+    k.recs.push(Rec { val: v, memo: Memo { pool: bit }, link: id })
     k.slots[i] = id | tag_of(h)
     k.hashed += 1
     if k.hashed * 2 > k.slots.len() { grow_values(mut k) }
@@ -656,8 +678,8 @@ priv fn new_application(mut k: Machine, h: u32, args: u32) -> u32 fails { Proble
     } else {
         id = k.recs.len().to_u32()
         if id >= ID { fail limit("value arena") }
-        let rank = std.num.max(k.rank(h), rank_of(k, args))
-        k.recs.push(Rec { val: .App(h, args), memo: Memo { rank }, link: id, given })
+        let bit = k.local_bit(h) | env_bit(k, args)
+        k.recs.push(Rec { val: .App(h, args), memo: Memo { pool: bit }, link: id, given })
     }
     k.cells[args.to_u64() + 2] = id
     id
@@ -719,12 +741,18 @@ priv fn intern_env(mut k: Machine) -> u32 fails { Problem } {
     if known != 0 { return known }
     spend(mut k, n / 8)
     let id = k.top
-    let rank: u32 = 0
-    for j in 1..n { rank = std.num.max(rank, k.rank(k.tmp[j])) }
+    let bit: u32 = 0
+    // Normally the first search settled a closed environment. Here at
+    // least one id is open. It could be the head or even a universe
+    // context, which do not count toward the bit in the header. When
+    // crowded, even a closed value may live in the open part.
+    if k.crowded || k.tmp[0] >= OPEN {
+        for j in 1..n { bit = bit | k.local_bit(k.tmp[j]) }
+    } else { bit = 1 }
     let end = id + HEADER.to_u64() + n
     if end + BLOCK > k.cells.len() { more_cells(mut k, end) }
     k.cells[id] = n.to_u32()
-    k.cells[id + 1] = rank
+    k.cells[id + 1] = bit
     k.cells[id + 2] = 0
     for j in 0..n { k.cells[id + HEADER.to_u64() + j] = k.tmp[j] }
     open_env(mut k, i, id, end, h)?
@@ -790,12 +818,15 @@ priv fn short_env(mut k: Machine, xs: [u32; 16], n: u64) -> u32 fails { Problem 
     if known != 0 { return known }
     spend(mut k, n / 8)
     let id = k.top
-    let rank: u32 = 0
-    for j in 1..n { rank = std.num.max(rank, k.rank(xs[j])) }
+    let bit: u32 = 0
+    // As in intern_env, the first cell does not contribute.
+    if k.crowded || xs[0] >= OPEN {
+        for j in 1..n { bit = bit | k.local_bit(xs[j]) }
+    } else { bit = 1 }
     // All sixteen, which costs less than counting them.
     let row = k.cells.slice_mut(id, id + BLOCK)
     row[0] = n.to_u32()
-    row[1] = rank
+    row[1] = bit
     row[2] = 0
     for j in 0u64..16 { row[3 + j] = xs[j] }
     let end = id + HEADER.to_u64() + n
@@ -1189,6 +1220,14 @@ priv fn recall(k: Machine, s: Store, place: u64, t: u32, f: Frame) -> u32 {
     if stood(k, s, x, t, f) { x.value } else { 0 }
 }
 
+// Where to look for a term that uses variables: by the term and the value of one
+// of them, so that a term is found again with several values.
+@inline
+priv fn place_of(k: Machine, s: Store, t: u32, f: Frame) -> u64 {
+    let mask = s.mask_of(s.rows[t.to_u64()])
+    t.to_u64() ^ (near(k, f, mask.trailing_zeros()).to_u64() * 61)
+}
+
 // Was this kept for `t` with the variables it has in this frame?
 @inline
 priv fn stood(k: Machine, s: Store, x: Recent, t: u32, f: Frame) -> bool {
@@ -1231,7 +1270,7 @@ priv fn broad(s: Store, t: u32) -> bool {
 
 @inline(never)
 priv fn recall_broad(k: Machine, s: Store, t: u32, f: Frame) -> u32 {
-    let place = t.to_u64() & (BROAD - 1)
+    let place = place_of(k, s, t, f) & (BROAD - 1)
     let (term, context, value) = k.broad[place]
     if term != t { return 0 }
     if s.rows[t.to_u64()].has_levels() && context != f.context { return 0 }
@@ -1247,7 +1286,7 @@ priv fn recall_broad(k: Machine, s: Store, t: u32, f: Frame) -> u32 {
 
 @inline(never)
 priv fn keep_broad(mut k: Machine, s: Store, t: u32, f: Frame, value: u32) {
-    let place = t.to_u64() & (BROAD - 1)
+    let place = place_of(k, s, t, f) & (BROAD - 1)
     let rest = s.mask_of(s.rows[t.to_u64()])
     let j = place * BROAD_USED
     while rest != 0 {
@@ -1351,7 +1390,7 @@ priv fn eval_other(mut k: Machine, s: Store, t: u32, f: Frame) -> u32 fails { Pr
             // To close one that uses variables costs more than to see that it
             // is as it was the last time.
             let again = s.rows[t.to_u64()].bits != 0 && s.rows[t.to_u64()].repeated() && few(s, t)
-            if again { let v = recall(k, s, t.to_u64() & (RECENT - 1), t, f); if v != 0 { return v } }
+            if again { let v = recall(k, s, place_of(k, s, t, f) & (RECENT - 1), t, f); if v != 0 { return v } }
             let env = k.close(s, t, f)?
             let r = k.bind(s, .Lam(t, env))?
             if again { keep_value(mut k, s, t, f, KEPT_FEW, r) }
@@ -1405,7 +1444,7 @@ priv fn eval_application(mut k: Machine, s: Store, t: u32, f: Frame) -> u32 fail
     }
     if s.rows[t.to_u64()].repeated() {
         if few(s, t) {
-            let v = recall(k, s, t.to_u64() & (RECENT - 1), t, f)
+            let v = recall(k, s, place_of(k, s, t, f) & (RECENT - 1), t, f)
             if v != 0 { return v }
             return eval_spine(mut k, s, t, f, KEPT_FEW)?
         }
@@ -1429,9 +1468,11 @@ priv fn eval_spine(mut k: Machine, s: Store, t: u32, f: Frame, kept: u32) -> u32
     let head = t
     let j = n
     while j != 0 {
-        if s.rows[head.to_u64()].tag != .App { fail bad("wrong number of arguments") }
+        // n is exact here. Only append_app increments args, so each
+        // predecessor with one or more arguments is an application.
         let (g, a) = s.rows[head.to_u64()].parts()
-        // This is `delay`, with the most common arguments first.
+        // A small application is ready. For a larger one delay_other
+        // makes the remaining buildable test before choosing a thunk.
         xs[j] = match s.rows[a.to_u64()].tag {
             .Var => {
                 let i = s.rows[a.to_u64()].first
@@ -1439,7 +1480,7 @@ priv fn eval_spine(mut k: Machine, s: Store, t: u32, f: Frame, kept: u32) -> u32
                 if v == 0 { fail bad("unbound variable") }
                 v
             },
-            .App if s.rows[a.to_u64()].size() <= PLAIN_SIZE || buildable(k, s, a, f) => eval_application(mut k, s, a, f)?,
+            .App if s.rows[a.to_u64()].size() <= PLAIN_SIZE => eval_application(mut k, s, a, f)?,
             .Const | .Sort => { let v = fixed_value(k, s, a, f); if v != 0 { v } else { eval_fixed(mut k, s, a, f)? } },
             _ => delay_other(mut k, s, a, f)?,
         }
@@ -1455,17 +1496,23 @@ priv fn eval_spine(mut k: Machine, s: Store, t: u32, f: Frame, kept: u32) -> u32
         let args = short_env(mut k, xs, n + 1)?
         r = app_of(k, args)
         if r == 0 { r = new_application(mut k, h, args)? }
-    } else {
-        let h = k.eval(s, head, f)?
-        let base = k.stack.len()
-        k.stack.reserve(16)
-        k.stack.items.copy_from_slice(base, xs[0..16], 1, 15)
-        k.stack.truncate(base + n)
-        r = k.apply(s, h, base, n)?
-        k.stack.truncate(base)
-    }
+    } else { r = complex_head(mut k, s, head, f, xs, n)? }
     higher_up(mut k)
     keep_value(mut k, s, t, f, kept, r)
+    r
+}
+
+// A head other than a constant may reduce. Leave room for all
+// the arguments on the stack, then apply the head to the live ones.
+@inline(never)
+priv fn complex_head(mut k: Machine, s: Store, head: u32, f: Frame, xs: [u32; 16], n: u64) -> u32 fails { Problem } {
+    let h = k.eval(s, head, f)?
+    let base = k.stack.len()
+    k.stack.reserve(16)
+    k.stack.items.copy_from_slice(base, xs[0..16], 1, 15)
+    k.stack.truncate(base + n)
+    let r = k.apply(s, h, base, n)?
+    k.stack.truncate(base)
     r
 }
 
@@ -1507,7 +1554,7 @@ priv fn keep_value(mut k: Machine, s: Store, t: u32, f: Frame, kept: u32, r: u32
             let c: u32 = if s.rows[t.to_u64()].has_levels() { f.context } else { 0 }
             k.constants[fixed_slot(t, c)] = (pair(t, c), r)
         },
-        KEPT_FEW => { k.evaluated[t.to_u64() & (RECENT - 1)] = recent(k, s, t, f, r) },
+        KEPT_FEW => { k.evaluated[place_of(k, s, t, f) & (RECENT - 1)] = recent(k, s, t, f, r) },
         KEPT_BROAD => { keep_broad(mut k, s, t, f, r) },
         _ => {},
     }
@@ -1663,34 +1710,37 @@ pub fn Machine.argument(k: Machine, v: u32, i: u64) -> u32 {
 
 // --- Binders ---------------------------------------------------------
 
-// A variable of type `ty` that is not mentioned by any value whose rank is
-// at most `floor`. It ranks just above them and above its type, so what a
-// value mentions, directly or through the types of its variables, never
-// ranks higher than the value. Evaluation and inference add no variables.
-//
-// The variable depends only on its rank and type, so opening the same
-// binder again gives the same variable and finds the earlier work.
-priv fn local_for(mut k: Machine, s: Store, ty: u32, floor: u32) -> u32 fails { Problem } {
-    let rank = std.num.max(floor, k.rank(ty)) + 1
-    let hit = k.named.get(pair(rank, ty))
-    if hit != NONE { return hit }
-    // Equal types can have different ids. A long declaration looks for that.
-    let long = steps(k) > SMALL
-    let name: u64 = if long { pair(rank, k.key(s, ty)? | BIG) } else { 0 }
-    let v = if long { k.named.get(name) } else { NONE }
-    if v == NONE {
+// For each type the free variables of this type form a list. Their order is
+// creation order. Taking the first one and giving it back on scope exit makes
+// its index among variables of this type independent of unrelated binders.
+@inline
+priv fn take_local(mut k: Machine, ty: u32) -> u32 fails { Problem } {
+    let at = ty.to_u64()
+    let head = k.recs[at].memo.pool
+    let v = head >> 1
+    if v != 0 {
+        k.recs[at].memo.pool = (k.recs[v.to_u64()].prior << 1) | (head & 1)
+    } else {
         let i = k.locals.len().to_u32()
         k.locals.push(ty)
-        k.ranks.push(rank)
         v = k.intern(.Local(i))?
-        if long { k.named.put(name, v) }
     }
-    k.named.put(pair(rank, ty), v)
+    k.active.push(v)
     v
 }
 
 @inline
-priv fn higher(k: Machine, a: u32, b: u32) -> u32 { std.num.max(k.rank(a), k.rank(b)) }
+priv fn release_locals(mut k: Machine, left: u64) {
+    while k.active.len() > left {
+        let v = k.active.pop() ?? 0
+        let .Local(i) = k.at(v) else { assert false; return }
+        let at = k.locals[i.to_u64()].to_u64()
+        let head = k.recs[at].memo.pool
+        k.recs[v.to_u64()].prior = head >> 1
+        k.recs[at].memo.pool = (v << 1) | (head & 1)
+    }
+}
+
 
 // The binder term and environment of a function or function type, and
 // whether its codomain must be inferred.
@@ -1788,7 +1838,7 @@ pub fn Machine.kind(k: Machine, s: Store, d: u32) -> Kind {
 
 pub fn Machine.family(k: Machine, s: Store, name: u32) -> u32 {
     let d = k.find(s, name)
-    if k.kind(s, d) == .Inductive { s.decls[d.to_u64()].extra } else { NONE }
+    if d < k.sealed && k.kind(s, d) == .Inductive { s.decls[d.to_u64()].extra } else { NONE }
 }
 
 pub fn Machine.constructor(k: Machine, s: Store, v: u32) -> u32 {
@@ -1839,11 +1889,10 @@ priv fn outside(mut k: Machine, s: Store, t: u32, params: u32, us: u32) -> Frame
     enter(mut k, s, t, env)
 }
 
-// Check one definition, theorem, opaque or axiom.
-pub fn Machine.check_decl(mut k: Machine, s: Store, d: u32) fails { Problem } {
-    if !k.ready || d < k.limit { k.reset(s) } else if k.recs.len() - k.open > SESSION { renew(mut k, s) }
-    let decl = s.decls[d.to_u64()]
-    k.limit = d
+// Make ready to check what may use the declarations below `limit`.
+priv fn start(mut k: Machine, s: Store, limit: u32) {
+    if !k.ready || limit < k.limit { k.reset(s) } else if k.recs.len() - k.open > SESSION { renew(mut k, s) }
+    k.limit = limit
     k.left = MACHINE_FUEL
     k.fence = MACHINE_FUEL
     k.room = MACHINE_DEPTH
@@ -1852,6 +1901,46 @@ pub fn Machine.check_decl(mut k: Machine, s: Store, d: u32) fails { Problem } {
     k.lazy = false
     k.skipped = false
     k.refused = false
+}
+
+// Check the type of a declaration. Returns the list of its universe
+// parameters, the frame of the type and the level of its sort.
+priv fn check_type(mut k: Machine, s: Store, decl: Decl) -> (u32, Frame, u32) fails { Problem } {
+    let us: Vec<u32> = []
+    // This stops at the most parameters a level can have, so it comes first.
+    for i in 0..s.lists[decl.params.to_u64()].len() { us.push(k.levels.parameter(i.to_u32())?) }
+    distinct(s, decl.params)?
+    let list = k.level_list(move us)
+    let a = outside(mut k, s, decl.ty, decl.params, list)?
+    let sort = k.infer(s, decl.ty, a, true)?
+    let level = k.sort_of(s, sort)?
+    if k.refused { fail limit("literal size") }
+    (list, a, level)
+}
+
+// Check the types in an inductive block: those of its families, constructors
+// and recursors, each with what it may use. Everything that only blocks have
+// is left to the reference kernel.
+pub fn Machine.check_types(mut k: Machine, s: Store, row: u32) fails { Problem } {
+    let block = s.blocks[row.to_u64()]
+    let first = s.inductives[block.types[0].to_u64()].decl
+    let made = first + block.types.len().to_u32()
+    let all = made + block.ctors.len().to_u32()
+    for d in first..made { start(mut k, s, first); let _ = check_type(mut k, s, s.decls[d.to_u64()])? }
+    k.sealed = first
+    defer { k.sealed = NONE }
+    for d in made..all { start(mut k, s, made); let _ = check_type(mut k, s, s.decls[d.to_u64()])? }
+    k.sealed = NONE
+    for r in block.recs {
+        start(mut k, s, all)
+        let _ = check_type(mut k, s, s.decls[s.recursors[r.to_u64()].decl.to_u64()])?
+    }
+}
+
+// Check one definition, theorem, opaque or axiom.
+pub fn Machine.check_decl(mut k: Machine, s: Store, d: u32) fails { Problem } {
+    start(mut k, s, d)
+    let decl = s.decls[d.to_u64()]
     let us: Vec<u32> = []
     // This stops at the most parameters a level can have, so it comes first.
     for i in 0..s.lists[decl.params.to_u64()].len() { us.push(k.levels.parameter(i.to_u32())?) }

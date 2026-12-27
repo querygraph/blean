@@ -14,10 +14,10 @@ test "a session leaves closed values and wipes the others" {
     let whole = k.join_one(f, sort)?
     k.tmp = [0, sort]
     let env = intern_env(mut k)?
-    let x = local_for(mut k, s, sort, 0)?
+    let x = take_local(mut k, sort)?
     let open = k.join_one(f, x)?
     assert whole < OPEN && env < OPEN_CELLS && x >= OPEN && open >= OPEN
-    assert k.rank(whole) == 0 && k.rank(open) == k.rank(x) && k.rank(x) == 1
+    assert !k.open_value(whole) && k.open_value(open) && k.open_value(x)
     k.merge(whole, sort)
     renew(mut k, s)
     assert k.recs.len() == OPEN.to_u64() && k.top == OPEN_CELLS.to_u64()
@@ -207,19 +207,19 @@ test "a call of a variable lasts as long as the variable" {
     k.reset(s)
     k.reset(s)
     let ty = k.intern(.Sort(0))?
-    let x = local_for(mut k, s, ty, 0)?
+    let x = take_local(mut k, ty)?
     let v = k.join_one(x, ty)?
-    assert v >= OPEN && k.rank(v) == k.rank(x)
+    assert v >= OPEN && k.open_value(v) && k.open_value(x)
     k.tmp = [x, ty]
     let env = intern_env(mut k)?
-    assert env >= OPEN_CELLS && rank_of(k, env) == 0 && app_of(k, env) == v
+    assert env >= OPEN_CELLS && env_bit(k, env) == 0 && app_of(k, env) == v
     k.merge(v, ty)
     assert k.root(v) == ty
     renew(mut k, s)
     assert k.root(ty) == ty
-    let y = local_for(mut k, s, ty, 5)?
+    let y = take_local(mut k, ty)?
     let w = k.join_one(y, ty)?
-    assert w == v && k.root(w) == w && k.rank(w) == 6
+    assert w == v && k.root(w) == w && k.open_value(w)
 }
 
 test "contexts may pass the first open id within one declaration" {
@@ -284,9 +284,9 @@ test "checked lambda result types survive reuse of the local numbers" {
     assert k.locals[0] == p
     renew(mut k, s)
     assert ua < k.closed && ub < k.closed && k.locals.is_empty()
-    assert local_for(mut k, s, q, 7)? == OPEN && k.locals[0] == q
-    let x = local_for(mut k, s, p, 0)?
-    let y = local_for(mut k, s, x, 1)?
+    assert take_local(mut k, q)? == OPEN && k.locals[0] == q
+    let x = take_local(mut k, p)?
+    let y = take_local(mut k, x)?
     k.stack = [x, y]
     assert type_applied(mut k, s, ub, 0, 2)? == x
     k.stack[1] = x
@@ -337,9 +337,69 @@ test "one environment serves a wide lambda and a call through renewal" {
     assert k.join_one(half, a)? == call && k.argument(call, 0) == a
     let d = k.domain(s, ty)?
     assert k.at(d) == .Sort(1) && k.type_of(s, call)? == d
-    let x = local_for(mut k, s, d, 7)?
+    let x = take_local(mut k, d)?
     k.stack = [x]
     assert k.apply(s, lam, 0, 1)? == a
     assert type_applied(mut k, s, ty, 0, 1)? == d
     assert k.codomain(s, ty, x)? == d
+}
+
+// The same type under different unrelated binders should use the same
+// variable. Two simultaneous binders of one type must never share it.
+test "active locals are distinct and returned to their own type in order" {
+    let s = Store.new(true)
+    let k = Machine { fence: MACHINE_FUEL }
+    k.reset(s)
+    k.reset(s)
+    let a = k.intern(.Sort(0))?
+    let b = k.intern(.Sort(1))?
+    let x = take_local(mut k, a)?
+    let z = take_local(mut k, b)?
+    let y = take_local(mut k, a)?
+    let dep = take_local(mut k, x)?
+    assert x != y && y != z && z != x
+    assert k.type_of(s, dep)? == x
+    release_locals(mut k, 1)
+    assert k.open_value(x) && !k.open_value(a) && !k.open_value(b)
+    assert take_local(mut k, a)? == y
+    assert take_local(mut k, x)? == dep
+    release_locals(mut k, 0)
+    assert take_local(mut k, b)? == z
+    assert take_local(mut k, a)? == x
+    assert take_local(mut k, a)? == y
+    release_locals(mut k, 0)
+    renew(mut k, s)
+    assert k.active.is_empty() && k.locals.is_empty()
+    // The old ids are now assigned to different types.
+    assert take_local(mut k, b)? == x
+    assert take_local(mut k, a)? == z
+    assert k.type_of(s, x)? == b && k.type_of(s, z)? == a
+}
+
+test "failure after opening a binder preserves the enclosing locals" {
+    let s = Store.new(true)
+    let k = Machine { fence: MACHINE_FUEL }
+    k.reset(s)
+    let prop = s.append(.Sort(0))?
+    // Applying the sort Prop to a variable is ill-typed.
+    let body0 = s.append(.App(prop, s.append(.Var(0))?))?
+    let lam0 = s.append(.Lam(prop, body0))?
+    let pi = s.append(.Pi(prop, body0))?
+    let p = k.intern(.Sort(0))?
+    let x = take_local(mut k, p)?
+    let y = take_local(mut k, p)?
+    release_locals(mut k, 1)
+    for t in [lam0, pi] {
+        let base = k.stack.len()
+        let n = k.terms.len()
+        let stop = try {
+            let _ = k.infer(s, t, enter(mut k, s, t, 0), true)?
+            false
+        } catch { Problem { .. } => { true } }
+        k.stack.truncate(base)
+        k.terms.truncate(n)
+        assert stop && k.active.len() == 1 && k.active[0] == x
+        assert take_local(mut k, p)? == y
+        release_locals(mut k, 1)
+    }
 }

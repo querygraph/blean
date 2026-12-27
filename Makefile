@@ -18,6 +18,7 @@ test: blean
 	python3 tests/test_copies.py
 	python3 tests/test_sets.py
 	python3 tests/test_binders.py
+	python3 tests/test_blocks.py
 	python3 tests/test_local_bindings.py
 	python3 tests/test_repeats.py
 	python3 tests/test_stuck.py

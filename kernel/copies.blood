@@ -97,7 +97,7 @@ pub fn Machine.bind(mut k: Machine, s: Store, v: Val) -> u32 fails { Problem } {
         id = closed_value(mut k, w)
         k.closed_slots[at] = id | tag_of(h)
     } else {
-        id = open_value(mut k, w, rank_of(k, e), at, h)?
+        id = open_value(mut k, w, env_bit(k, e), at, h)?
     }
     if chained {
         k.recs[id.to_u64()].prior = last & ID

@@ -244,7 +244,52 @@ priv fn project_body(mut k: Machine, s: Store, name: u32, i: u32, x: u32) -> u32
     k.delay(s, field, f)?
 }
 
+// `fun a b => f a b` is `f` wherever it gets both arguments. The function, and how
+// many arguments that takes.
+priv fn shortened(mut k: Machine, s: Store, v: u32) -> (u32, u32) fails { Problem } {
+    let w = k.force(s, v)?
+    let .Lam(t, env) = k.at(w) else { return (w, 0) }
+    let body = t
+    let n: u32 = 0
+    while s.term(body) is .Lam(_, b) { body = b; n += 1 }
+    if n > 60 { return (w, 0) }
+    for i in 0..n {
+        let .App(f, a) = s.term(body) else { return (w, 0) }
+        if !(s.term(a) is .Var(j) && j == i) { return (w, 0) }
+        body = f
+    }
+    let one: u64 = 1
+    if (s.mask_of(s.rows[body.to_u64()]) & ((one << n) - 1)) != 0 { return (w, 0) }
+    let mark = k.stack.len()
+    let f = enter(mut k, s, t, env)
+    for _ in 0..n { k.stack.push(0) }
+    let r = k.eval(s, body, f.with(n.to_u64()))?
+    k.stack.truncate(mark)
+    (r, n)
+}
+
+@inline
+priv fn field_slot(x: u32, i: u32) -> u64 { (x.to_u64() ^ (i.to_u64() * 61)) & (FIELDS - 1) }
+
+// Field `i` of the structure `x`, or NONE, and what is short for it.
+@inline(never)
+priv fn find_field(mut k: Machine, s: Store, name: u32, i: u32, x: u32) -> (u32, u32, u32) fails { Problem } {
+    let at = field_slot(x, i)
+    let hit = k.fields[at]
+    if hit.key == pair(x, i) && hit.name == name { return (hit.value, hit.short, hit.needs) }
+    let value = project_body(mut k, s, name, i, x)?
+    if value == NONE {
+        let w = k.whnf(s, x)?
+        value = project_value(mut k, s, name, i, w)?
+        if value == NONE { return (NONE, 0, 0) }
+    }
+    let (short, needs) = shortened(mut k, s, value)?
+    k.fields[at] = Field { key: pair(x, i), name, value, short, needs }
+    (value, short, needs)
+}
+
 // One projection or recursor step at the head, or NONE.
+@inline(never)
 priv fn head_step(mut k: Machine, s: Store, v: u32, cheap: bool) -> u32 fails { Problem } {
     let h = k.head(v)
     match k.at(h) {
@@ -258,6 +303,15 @@ priv fn head_step(mut k: Machine, s: Store, v: u32, cheap: bool) -> u32 fails { 
             r
         },
         .Proj(name, i, x) => {
+            if !cheap && h != v {
+                let (whole, short, needs) = find_field(mut k, s, name, i, x)?
+                if whole == NONE { return NONE }
+                let base = k.stack.len()
+                let (_, n) = k.unpack(v)
+                let r = k.apply(s, if n >= needs.to_u64() { short } else { whole }, base, n)?
+                k.stack.truncate(base)
+                return r
+            }
             let field = if cheap { NONE } else { project_body(mut k, s, name, i, x)? }
             if field == NONE {
                 let w = if cheap { k.core(s, x, true)? } else { k.whnf(s, x)? }
@@ -325,12 +379,53 @@ pub fn Machine.unfolds(k: Machine, s: Store, v: u32) -> u32 {
     d
 }
 
+// The projections of a structure are definitions like `fun p q x => x.1`. For such
+// a one: the row of its body, and in the low byte how many arguments it takes.
+// NO_PROJECTION for any other definition.
+priv const NO_PROJECTION: u64 = 1
+
+@inline(never)
+priv fn projector(mut k: Machine, s: Store, d: u32) -> u64 {
+    let t = s.decls[d.to_u64()].body
+    let n: u64 = 0
+    while s.term(t) is .Lam(_, b) { t = b; n += 1 }
+    let r = NO_PROJECTION
+    if s.term(t) is .Proj(_, _, x) {
+        if n != 0 && n < 256 && s.term(x) is .Var(0) { r = (t.to_u64() << 8) | n }
+    }
+    k.projectors[d.to_u64()] = r
+    r
+}
+
+// `v` unfolded, for a definition that only projects: no body has to be evaluated.
+priv fn unfold_projection(mut k: Machine, s: Store, v: u32, p: u64) -> u32 fails { Problem } {
+    let need = p & 255
+    let .Proj(name, i, _) = s.unpack(s.rows[p >> 8]) else { fail bad("unreachable term") }
+    let head = k.intern(.Proj(name, i, k.argument(v, need - 1)))?
+    let n = k.arity(v)
+    if n == need { return head }
+    let base = k.stack.len()
+    for j in need..n { k.stack.push(k.argument(v, j)) }
+    let r = k.join(head, base, n - need)?
+    k.stack.truncate(base)
+    r
+}
+
+@inline(never)
 pub fn Machine.unfold(mut k: Machine, s: Store, v: u32, d: u32) -> u32 fails { Problem } {
     let hit = k.recs[v.to_u64()].memo.delta
     if hit != 0 { return hit }
     tick(mut k)?
     let h = k.head(v)
     let .Const(_, us) = k.at(h) else { return v }
+    let p = k.projectors[d.to_u64()]
+    if p == 0 { p = projector(mut k, s, d) }
+    if p != NO_PROJECTION && k.arity(v) >= p & 255 {
+        let r = unfold_projection(mut k, s, v, p)?
+        k.recs[v.to_u64()].memo.delta = r
+        k.merge(v, r)
+        return r
+    }
     let value = k.recs[h.to_u64()].memo.delta
     if value == 0 {
         let decl = s.decls[d.to_u64()]
@@ -356,6 +451,57 @@ pub fn Machine.whnf(mut k: Machine, s: Store, v: u32) -> u32 fails { Problem } {
     if k.at(v) is .App(_, _) | .Thunk(_, _) | .Const(_, _) | .Proj(_, _, _) { whnf_new(mut k, s, v)? } else { v }
 }
 
+// Where the projections lead that start with field `i` of `x`: a function that is no
+// other projection with its structure, and how many arguments it must get.
+priv fn chain_end(mut k: Machine, s: Store, name: u32, i: u32, x: u32) -> (u32, u32) fails { Problem } {
+    let at = field_slot(x, i)
+    let hit = k.fields[at]
+    if hit.key == pair(x, i) && hit.name == name && hit.end != 0 { return (hit.end, hit.far) }
+    tick(mut k)?
+    let (value, end, far) = find_field(mut k, s, name, i, x)?
+    if value == NONE { return (k.intern(.Proj(name, i, x))?, 0) }
+    let d = k.unfolds(s, end)
+    if d != NONE {
+        let p = projects(mut k, s, d)
+        if p != NO_PROJECTION && k.arity(end) == p & 255 {
+            let .Proj(m, j, _) = s.unpack(s.rows[p >> 8]) else { fail bad("unreachable term") }
+            deeper(mut k)?
+            let (e, g) = chain_end(mut k, s, m, j, k.argument(end, (p & 255) - 1))?
+            higher_up(mut k)
+            end = e
+            if g > far { far = g }
+        }
+    }
+    let now = k.fields[at]
+    if now.key == pair(x, i) && now.name == name { k.fields[at] = Field { end, far, ..now } }
+    (end, far)
+}
+
+// An application of a projection to a structure and more, with all the
+// projections at its head done, or NONE.
+priv fn along_chain(mut k: Machine, s: Store, v: u32, d: u32) -> u32 fails { Problem } {
+    let p = projects(mut k, s, d)
+    if p == NO_PROJECTION || k.recs[v.to_u64()].memo.delta != 0 { return NONE }
+    let need = p & 255
+    let n = k.arity(v)
+    if n <= need { return NONE }
+    let .Proj(name, i, _) = s.unpack(s.rows[p >> 8]) else { fail bad("unreachable term") }
+    let (end, far) = chain_end(mut k, s, name, i, k.argument(v, need - 1))?
+    if n - need < far.to_u64() { return NONE }
+    let base = k.stack.len()
+    for j in need..n { k.stack.push(k.argument(v, j)) }
+    let r = k.apply(s, end, base, n - need)?
+    k.stack.truncate(base)
+    r
+}
+
+@inline
+priv fn projects(mut k: Machine, s: Store, d: u32) -> u64 {
+    let p = k.projectors[d.to_u64()]
+    if p != 0 { p } else { projector(mut k, s, d) }
+}
+
+@inline(never)
 priv fn whnf_new(mut k: Machine, s: Store, v: u32) -> u32 fails { Problem } {
     let first = k.force(s, v)?
     if !(k.at(first) is .App(_, _) | .Proj(_, _, _) | .Const(_, _)) { return first }
@@ -371,7 +517,8 @@ priv fn whnf_new(mut k: Machine, s: Store, v: u32) -> u32 fails { Problem } {
         if r != NONE { cur = r; break }
         let d = k.unfolds(s, cur)
         if d == NONE { break }
-        let next = k.unfold(s, cur, d)?
+        let next = along_chain(mut k, s, cur, d)?
+        if next == NONE { next = k.unfold(s, cur, d)? }
         cur = k.force(s, next)?
         tick(mut k)?
     }

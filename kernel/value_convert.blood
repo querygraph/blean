@@ -59,11 +59,12 @@ priv fn opens(s: Store, t: u32, lam: bool) -> bool {
 
 // Two functions or two function types, given the same variables.
 priv fn closures(mut k: Machine, s: Store, a: u32, b: u32) -> bool fails { Problem } {
+    let scope = k.active.len()
+    defer { release_locals(mut k, scope) }
     let functions = k.at(a) is .Lam(_, _)
     let (t, tenv, tof) = closure(k, a)
     let (u, uenv, uof) = closure(k, b)
     let base = k.stack.len()
-    let floor = higher(k, a, b)
     let n: u64 = 0
     let (x, y) = (t, u)
     while opens(s, x, functions || tof) && opens(s, y, functions || uof) {
@@ -82,11 +83,10 @@ priv fn closures(mut k: Machine, s: Store, a: u32, b: u32) -> bool fails { Probl
             let right = k.eval(s, e, g)?
             if !k.equal(s, left, right)? { k.stack.truncate(base); return false }
         }
-        let v = local_for(mut k, s, left, floor)?
+        let v = take_local(mut k, left)?
         bind_both(mut k, f, g, v)
         f = f.with(1)
         g = g.with(1)
-        floor = k.rank(v)
         x = p
         y = q
     }
@@ -544,6 +544,8 @@ priv fn same_proof_types(mut k: Machine, s: Store, a: u32, b: u32, which: u64) -
 // Which of a constant's arguments are proofs whatever the others are, and what
 // else is worth knowing about it, see `Machine.proofs`.
 priv fn proof_arguments(mut k: Machine, s: Store, name: u32) -> u64 fails { Problem } {
+    let scope = k.active.len()
+    defer { release_locals(mut k, scope) }
     let one: u64 = 1
     let d = k.find(s, name)
     if d == NONE { return one << 63 }
@@ -559,7 +561,7 @@ priv fn proof_arguments(mut k: Machine, s: Store, name: u32) -> u64 fails { Prob
     while i < 60 && k.at(ty) is .Pi(_, _) {
         let e = k.domain(s, ty)?
         if k.is_prop(s, e)? { r = r | (one << i) }
-        let x = local_for(mut k, s, e, k.rank(ty))?
+        let x = take_local(mut k, e)?
         ty = k.codomain(s, ty, x)?
         i += 1
     }
@@ -655,6 +657,8 @@ priv fn application_values(mut k: Machine, s: Store, a: u32, b: u32) -> bool fai
 }
 
 priv fn eta_values(mut k: Machine, s: Store, a: u32, b: u32) -> bool fails { Problem } {
+    let scope = k.active.len()
+    defer { release_locals(mut k, scope) }
     if k.at(a) is .Lam(_, _) && !(k.at(b) is .Lam(_, _)) {
         let inferred = k.type_of(s, b)?
         let ty = k.whnf(s, inferred)?
@@ -662,7 +666,7 @@ priv fn eta_values(mut k: Machine, s: Store, a: u32, b: u32) -> bool fails { Pro
         let d = k.domain(s, ty)?
         let e = k.domain(s, a)?
         if !k.equal(s, e, d)? { return false }
-        let x = local_for(mut k, s, d, higher(k, a, b))?
+        let x = take_local(mut k, d)?
         let left = k.codomain(s, a, x)?
         let right = k.join_one(b, x)?
         return k.equal(s, left, right)?
@@ -674,6 +678,8 @@ priv fn eta_values(mut k: Machine, s: Store, a: u32, b: u32) -> bool fails { Pro
 // `b` may be a recursor short of its major premise that reduces by K or
 // structure eta once expanded. Compare both sides on the same variables.
 priv fn partial_values(mut k: Machine, s: Store, a: u32, b: u32) -> bool fails { Problem } {
+    let scope = k.active.len()
+    defer { release_locals(mut k, scope) }
     let .Const(name, _) = k.at(k.head(b)) else { return false }
     let d = k.find(s, name)
     if k.kind(s, d) != .Recursor { return false }
@@ -684,14 +690,12 @@ priv fn partial_values(mut k: Machine, s: Store, a: u32, b: u32) -> bool fails {
     if !r.k && !s.inductives[r.major.to_u64()].eta { return false }
     let inferred = k.type_of(s, b)?
     let ty = k.whnf(s, inferred)?
-    let floor = higher(k, a, b)
     let (x, y) = (a, b)
     let base = k.stack.len()
     for _ in 0..at + 1 - n {
         if !is_pi(k, ty) { return false }
         let e = k.domain(s, ty)?
-        let v = local_for(mut k, s, e, floor)?
-        floor = k.rank(v)
+        let v = take_local(mut k, e)?
         k.stack.push(v)
         x = k.apply(s, x, k.stack.len() - 1, 1)?
         y = k.join_one(y, v)?
@@ -707,6 +711,8 @@ priv fn partial_values(mut k: Machine, s: Store, a: u32, b: u32) -> bool fails {
 
 // `b` is a structure's constructor. Compare its fields with projections.
 priv fn structure_values(mut k: Machine, s: Store, a: u32, b: u32) -> bool fails { Problem } {
+    let scope = k.active.len()
+    defer { release_locals(mut k, scope) }
     let row = k.constructor(s, b)
     if row == NONE { return false }
     let con = s.constructors[row.to_u64()]
@@ -718,14 +724,12 @@ priv fn structure_values(mut k: Machine, s: Store, a: u32, b: u32) -> bool fails
     let p = k.type_of(s, x)?
     let q = k.type_of(s, y)?
     if !k.equal(s, p, q)? { return false }
-    let floor = higher(k, a, b)
     let base = k.stack.len()
     while k.arity(y) < total {
         q = k.whnf(s, q)?
         if !is_pi(k, q) { return false }
         let d = k.domain(s, q)?
-        let v = local_for(mut k, s, d, floor)?
-        floor = k.rank(v)
+        let v = take_local(mut k, d)?
         k.stack.push(v)
         x = k.apply(s, x, k.stack.len() - 1, 1)?
         y = k.join_one(y, v)?
@@ -760,11 +764,13 @@ priv fn trivial_value(mut k: Machine, s: Store, v: u32) -> bool fails { Problem 
 }
 
 priv fn trivial_family(mut k: Machine, s: Store, v: u32) -> bool fails { Problem } {
+    let scope = k.active.len()
+    defer { release_locals(mut k, scope) }
     let i = k.whnf(s, v)?
     if !s.legacy {
         while is_pi(k, i) {
             let d = k.domain(s, i)?
-            let x = local_for(mut k, s, d, k.rank(i))?
+            let x = take_local(mut k, d)?
             let rest = k.codomain(s, i, x)?
             i = k.whnf(s, rest)?
         }
@@ -785,7 +791,7 @@ priv fn trivial_family(mut k: Machine, s: Store, v: u32) -> bool fails { Problem
     while is_pi(k, ty) {
         let d = k.domain(s, ty)?
         if !k.is_prop(s, d)? && !trivial_value(mut k, s, d)? { return false }
-        let x = local_for(mut k, s, d, k.rank(ty))?
+        let x = take_local(mut k, d)?
         let rest = k.codomain(s, ty, x)?
         ty = k.whnf(s, rest)?
     }

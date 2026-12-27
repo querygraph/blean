@@ -130,6 +130,8 @@ pub struct Checker {
     deepest: u32 = DEPTH,
     // Compare the arguments of an application last first.
     back: bool = false,
+    // Whether the fast kernel has checked the types in this inductive block.
+    typed: bool = false,
 }
 
 pub const FUEL: u64 = 4000000000

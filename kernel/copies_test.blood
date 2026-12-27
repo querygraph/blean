@@ -256,12 +256,12 @@ test "closures over one environment are one if their functions are copies" {
         if session == 1 { k.reset(s) }
         if session == 3 { renew(mut k, s) }
         let a = k.intern(.Nat(5))?
-        let b = if session == 2 { local_for(mut k, s, a, 0)? } else { k.intern(.Nat(6))? }
+        let b = if session == 2 { take_local(mut k, a)? } else { k.intern(.Nat(6))? }
         k.tmp = [0, a, b]
         let e = intern_env(mut k)?
         let f = k.bind(s, .Lam(made[0], e))?
         assert k.bind(s, .Lam(made[0], e))? == f && k.bind(s, .Lam(made[2], e))? == f
-        assert k.rank(f) == k.rank(b)
+        assert k.open_value(f) == k.open_value(b)
         // Two variables that changed places.
         let g = k.bind(s, .Lam(made[4], e))?
         assert g != f && k.bind(s, .Lam(made[4], e))? == g

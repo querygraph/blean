@@ -989,9 +989,24 @@ priv fn Store.append_batch(mut s: Store, q: Batch) fails { Problem } {
         }
         if i == nodes.len() { break }
         let (a, b) = nodes[i]
-        let other: Node = if b < BIG { Node.Lam(a - BIG, b) }
-            else if a < BIG { Node.Pi(a, b - BIG) }
-            else { q.extra[(b - BIG).to_u64()] }
+        if a < BIG || b < BIG {
+            let left = a & (BIG - 1)
+            let right = b & (BIG - 1)
+            let tag: Form = if b < BIG { .Lam } else { .Pi }
+            let d = s.rows[left.to_u64()]
+            let e = s.rows[right.to_u64()]
+            if (d.bits | e.bits) < BIG {
+                let packed = ((d.packed | e.packed) & LEVELS_BIT) | (uses[i].to_u16() << 13) | 1
+                let bits = d.bits | (e.bits >> 1)
+                s.rows.push(Row { tag, first: left, second: right, packed, bits })
+            } else {
+                let n: Node = if b < BIG { .Lam(left, right) } else { .Pi(left, right) }
+                let _ = s.append_counted(n, uses[i])?
+            }
+            i += 1
+            continue
+        }
+        let other = q.extra[(b - BIG).to_u64()]
         let m: Node = match other {
             .Const(name, us) => .Const(name, q.lists[us.to_u64()]),
             .Nat(n) if n >= BIG => .Nat(q.nats[(n - BIG).to_u64()]),

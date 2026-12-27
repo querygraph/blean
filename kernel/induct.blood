@@ -382,8 +382,7 @@ pub fn Checker.check_block(mut k: Checker, s: Store, row: u32) fails { Problem }
         let ind = s.inductives[block.types[i].to_u64()]
         let decl = s.decls[(first + i.to_u32()).to_u64()]
         if decl.params != main.params || ind.np != np { fail mismatch(s, "mismatched block member", decl.name) }
-        let sort = k.check(s, decl.ty)?
-        let _ = k.sort_of(s, sort)?
+        if !k.typed { let sort = k.check(s, decl.ty)?; let _ = k.sort_of(s, sort)? }
         if i == 0 {
             let cur = ty
             let base = k.stack.len()
@@ -434,8 +433,7 @@ pub fn Checker.check_block(mut k: Checker, s: Store, row: u32) fails { Problem }
             if con.name != ind.ctors[j] || con.params != main.params || c.np != np || c.index != j.to_u32() ||
                 c.induct != block.types[i] { fail mismatch(s, "invalid constructor", con.name) }
             uniform(mut k, mut g, s, con.ty, 0, np, mut done)?
-            let sort = k.check(s, con.ty)?
-            let _ = k.sort_of(s, sort)?
+            if !k.typed { let sort = k.check(s, con.ty)?; let _ = k.sort_of(s, sort)? }
             let cur = con.ty
             for p in g.params {
                 let .Pi(d, b) = k.at(s, cur) else { fail bad("wrong number of parameters") }
@@ -547,8 +545,9 @@ priv fn form(mut k: Checker, mut g: Group, s: Store, block: Block, count: u32) f
     for i in 0..m {
         for j in 0..g.families[i].fields.len() {
             let t = g.families[i].fields[j]
-            let sort = k.check(s, t)?
-            let _ = k.sort_of(s, sort)?
+            // Without nested occurrences this is what is left of a
+            // constructor's type, which has been checked.
+            if m != count.to_u64() { let sort = k.check(s, t)?; let _ = k.sort_of(s, sort)? }
             let n: u32 = 0
             while k.at(s, t) is .Pi(d, b) {
                 let ty = k.infer(s, d)?
@@ -762,9 +761,11 @@ priv fn recursors(mut k: Checker, mut g: Group, s: Store, block: Block, count: u
     // Everything matches, so the block may be seen. Its recursor types
     // must be typed even where nested occurrences were restored.
     k.reveal(base, NONE)
-    for r in block.recs {
-        let sort = k.check(s, s.decls[s.recursors[r.to_u64()].decl.to_u64()].ty)?
-        let _ = k.sort_of(s, sort)?
+    if !k.typed {
+        for r in block.recs {
+            let sort = k.check(s, s.decls[s.recursors[r.to_u64()].decl.to_u64()].ty)?
+            let _ = k.sort_of(s, sort)?
+        }
     }
     for f in g.families { if f.nested != NONE { let _ = k.check(s, f.nested)? } }
     let _ = nested
