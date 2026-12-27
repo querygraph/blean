@@ -16,6 +16,7 @@ test: blean
 	python3 tests/test_native.py
 	python3 tests/test_nested.py
 	python3 tests/test_copies.py
+	python3 tests/test_sets.py
 
 oracle: blean
 	python3 tools/oracle.py

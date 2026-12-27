@@ -292,8 +292,30 @@ priv fn note_unequal(mut k: Machine, a: u32, b: u32) {
     if p != 0 && q != 0 { k.unequal.put(either(p, q) | KEYED, 1) }
 }
 
-priv fn note_same(mut k: Machine, a: u32, b: u32) {
-    k.merge(a, b)
+// Two values that are equal in an odd way form a pair, not a set. Both are
+// marked, so that few others are looked up.
+priv fn note_same(mut k: Machine, a: u32, b: u32, odd: bool) {
+    if odd {
+        k.same.put(either(a, b), ODD)
+        for v in [a, b] { k.recs[v.to_u64()].memo.flags = k.recs[v.to_u64()].memo.flags | PAIRED }
+    } else { k.merge(a, b) }
     let (p, q) = (key_known(k, a), key_known(k, b))
-    if p != 0 && q != 0 { k.same.put(either(p, q) | KEYED, 1) }
+    if p != 0 && q != 0 { k.same.put(either(p, q) | KEYED, if odd { ODD } else { 1 }) }
 }
+
+// Was this very pair found equal? If that was odd, so is using it.
+@inline
+priv fn found_same(mut k: Machine, a: u32, b: u32) -> bool {
+    let both = k.recs[a.to_u64()].memo.flags & k.recs[b.to_u64()].memo.flags
+    let how = if (both & PAIRED) != 0 { k.same.get(either(a, b)) } else { NONE }
+    if how == NONE {
+        let (p, q) = (key_known(k, a), key_known(k, b))
+        if p == 0 || q == 0 { return false }
+        how = k.same.get(either(p, q) | KEYED)
+        if how == NONE { return false }
+    }
+    if how == ODD { k.odd += 1 }
+    true
+}
+
+priv const ODD: u32 = 2

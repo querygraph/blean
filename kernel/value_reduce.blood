@@ -91,7 +91,11 @@ priv fn by_type_value(mut k: Machine, s: Store, r: Recursor, major: u32) -> u32 
     let np = std.num.min(r.np.to_u64(), k.arity(ty))
     for i in 0..np { c = k.join_one(c, k.argument(ty, i))? }
     let have = k.type_of(s, c)?
-    if k.equal(s, ty, have)? { c } else { major }
+    // Rule K is a step like others. What allows it is not part of the result.
+    let before = k.odd
+    let fits = k.equal(s, ty, have)?
+    k.odd = before
+    if fits { c } else { major }
 }
 
 // Structure eta on a major premise: the constructor applied to projections.

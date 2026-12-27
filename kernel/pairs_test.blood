@@ -1,0 +1,232 @@
+namespace blean.kernel
+
+// Which equalities join sets of equal values, and which hold for one pair
+// only. See `Machine.equal`.
+
+priv fn a_name(mut s: Store, text: str) -> u32 fails { Problem } {
+    s.name(Component { parent: 0, text: text.clone(), number: .None })?
+}
+
+// A constant that is declared without a value.
+priv fn an_axiom(mut s: Store, text: str, ty: u32) -> u32 fails { Problem } {
+    let name = a_name(mut s, text)?
+    let _ = s.declare(Decl { name, kind: .Axiom, params: 0, ty })?
+    s.append(.Const(name, 0))?
+}
+
+// A definition, or an abbreviation if `height` is `NONE`.
+priv fn a_definition(mut s: Store, text: str, ty: u32, body: u32, height: u32) -> u32 fails { Problem } {
+    let name = a_name(mut s, text)?
+    let _ = s.declare(Decl { name, kind: .Def, params: 0, ty, body, height })?
+    s.append(.Const(name, 0))?
+}
+
+// A machine that knows all of `s` and is past its first session.
+priv fn a_machine(s: Store) -> Machine {
+    let k = Machine { fence: MACHINE_FUEL }
+    k.reset(s)
+    k.reset(s)
+    k.limit = s.decls.len().to_u32()
+    k
+}
+
+priv fn value_in(mut k: Machine, s: Store, t: u32) -> u32 fails { Problem } { k.eval(s, t, frame(k, s, t, 0, 0, 0))? }
+
+test "an odd equality is kept for its pair, a regular one joins sets" {
+    let s = Store.new(true)
+    let k = a_machine(s)
+    let (a, b, c) = (k.intern(.Str(1))?, k.intern(.Str(2))?, k.intern(.Str(3))?)
+    note_same(mut k, a, b, true)
+    note_same(mut k, b, c, true)
+    assert k.odd == 0 && k.root(a) != k.root(b) && k.root(b) != k.root(c)
+    assert found_same(mut k, a, b) && found_same(mut k, c, b) && k.odd == 2
+    assert !found_same(mut k, a, c) && k.odd == 2
+    note_same(mut k, a, c, false)
+    assert k.root(a) == k.root(c) && k.root(a) != k.root(b) && k.odd == 2
+    // The marks of closed values outlive the session, the pairs do not.
+    renew(mut k, s)
+    assert !found_same(mut k, a, b) && !found_same(mut k, b, c) && k.odd == 2
+}
+
+test "an odd pair is found again by its keys, and is still odd" {
+    let s = Store.new(true)
+    let k = a_machine(s)
+    let (a, b, c) = (k.intern(.Str(1))?, k.intern(.Str(2))?, k.intern(.Str(3))?)
+    for v in [a, b, c] { let _ = k.key(s, v)? }
+    note_same(mut k, a, b, true)
+    note_same(mut k, b, c, false)
+    // As if two other values had the same keys.
+    for v in [a, b] { k.recs[v.to_u64()].memo.flags = 0 }
+    assert found_same(mut k, a, b) && k.odd == 1
+    assert found_same(mut k, b, c) && k.odd == 1
+    assert !found_same(mut k, a, c) && k.odd == 1
+}
+
+test "two proofs, eta and what rests on them are odd, the rest is not" {
+    let s = Store.new(true)
+    let prop = s.append(.Sort(0))?
+    let one = s.level(.Succ(0))
+    let sort = s.append(.Sort(one))?
+    let claim = an_axiom(mut s, "P", prop)?
+    let p = an_axiom(mut s, "p", claim)?
+    let q = an_axiom(mut s, "q", claim)?
+    let of_proof = s.append(.Pi(claim, sort))?
+    let f = an_axiom(mut s, "F", of_proof)?
+    let of_type = s.append(.Pi(sort, sort))?
+    let g = an_axiom(mut s, "G", of_type)?
+    let v0 = s.append(.Var(0))?
+    let same = s.append(.Lam(sort, v0))?
+    let id = a_definition(mut s, "id", of_type, same, 1)?
+    let a = an_axiom(mut s, "A", sort)?
+    let fp = s.append(.App(f, p))?
+    let fq = s.append(.App(f, q))?
+    let gp = s.append(.App(g, fp))?
+    let gq = s.append(.App(g, fq))?
+    let ia = s.append(.App(id, a))?
+    let ga = s.append(.App(g, a))?
+    let gi = s.append(.App(g, ia))?
+    let fx = s.append(.App(f, v0))?
+    let long = s.append(.Lam(claim, fx))?
+    let k = a_machine(s)
+    let odd: u64 = 0
+    // Each odd pair is one more, the first time and again.
+    for (x, y) in [(p, q), (fp, fq), (gp, gq), (long, f)] {
+        let (u, v) = (value_in(mut k, s, x)?, value_in(mut k, s, y)?)
+        for _ in 0..2 {
+            let before = k.odd
+            assert k.equal(s, u, v)? && k.odd > before
+        }
+        assert k.root(u) != k.root(v)
+    }
+    odd = k.odd
+    let (u, v) = (value_in(mut k, s, gi)?, value_in(mut k, s, ga)?)
+    assert u != v && k.equal(s, u, v)? && k.odd == odd && k.root(u) == k.root(v)
+    // A comparison that fails leaves no trace of the odd ones on its way.
+    let two = s.append(.Pi(sort, of_proof))?
+    let h = an_axiom(mut s, "H", two)?
+    let hp = s.append(.App(h, a))?
+    let hq = s.append(.App(h, sort))?
+    let left = s.append(.App(hp, p))?
+    let right = s.append(.App(hq, q))?
+    k = a_machine(s)
+    let (l, r) = (value_in(mut k, s, left)?, value_in(mut k, s, right)?)
+    assert !k.equal(s, l, r)? && k.odd == 0
+    // The same with a variable for the function, whose arguments are all compared.
+    let both = s.append(.Pi(claim, two))?
+    let more = value_in(mut k, s, s.append(.Pi(claim, both))?)?
+    let x = local_for(mut k, s, more, 0)?
+    let (u, v) = (value_in(mut k, s, p)?, value_in(mut k, s, q)?)
+    let (c, d) = (value_in(mut k, s, a)?, value_in(mut k, s, sort)?)
+    k.stack = [u, u, c, u, v, v, d, v]
+    let y = k.join(x, 0, 4)?
+    let z = k.join(x, 4, 4)?
+    assert !k.equal(s, y, z)? && k.odd == 0
+}
+
+// What `in_order` says of `name` applied to `p` and to `q`.
+priv fn enough(mut k: Machine, s: Store, name: u32, p: u32, q: u32) -> bool fails { Problem } {
+    let h = value_in(mut k, s, name)?
+    let (x, y) = (value_in(mut k, s, p)?, value_in(mut k, s, q)?)
+    let (a, b) = (k.join_one(h, x)?, k.join_one(h, y)?)
+    in_order(mut k, s, a, b)?
+}
+
+test "odd arguments are enough where Lean compares them or finds the same" {
+    let s = Store.new(true)
+    let prop = s.append(.Sort(0))?
+    let one = s.level(.Succ(0))
+    let sort = s.append(.Sort(one))?
+    let claim = an_axiom(mut s, "P", prop)?
+    let p = an_axiom(mut s, "p", claim)?
+    let q = an_axiom(mut s, "q", claim)?
+    let of_proof = s.append(.Pi(claim, sort))?
+    let f = an_axiom(mut s, "F", of_proof)?
+    let v0 = s.append(.Var(0))?
+    let fx = s.append(.App(f, v0))?
+    let passes = s.append(.Lam(claim, fx))?
+    // A function of functions of a proof.
+    let higher = s.append(.Pi(of_proof, sort))?
+    let vp = s.append(.App(v0, p))?
+    let calls = s.append(.Lam(of_proof, vp))?
+    let casts = a_name(mut s, "rec")?
+    let _ = s.declare(Decl { name: casts, kind: .Recursor, params: 0, ty: of_proof })?
+    let cast = s.append(.Const(casts, 0))?
+    let cx = s.append(.App(cast, v0))?
+    let looks = s.append(.Lam(claim, cx))?
+    let regular = a_definition(mut s, "regular", of_proof, looks, 3)?
+    let shorthand = a_definition(mut s, "shorthand", of_proof, passes, NONE)?
+    let hidden = a_definition(mut s, "hidden", of_proof, looks, NONE)?
+    let sealed = a_definition(mut s, "sealed", of_proof, looks, 0)?
+    let later = s.append(.Let(claim, v0, cx))?
+    let bound = s.append(.Lam(claim, later))?
+    let lets = a_definition(mut s, "lets", of_proof, bound, NONE)?
+    let hx = s.append(.App(hidden, v0))?
+    let around = s.append(.Lam(claim, hx))?
+    let nested = a_definition(mut s, "nested", of_proof, around, NONE)?
+    let sx = s.append(.App(shorthand, v0))?
+    let twice = s.append(.Lam(claim, sx))?
+    let fine = a_definition(mut s, "fine", of_proof, twice, NONE)?
+    let rx = s.append(.App(regular, v0))?
+    let behind = s.append(.Lam(claim, rx))?
+    let stops = a_definition(mut s, "stops", of_proof, behind, NONE)?
+    let applies = a_definition(mut s, "applies", higher, calls, NONE)?
+    // Applied to more than it has variables, it hands on what it returns.
+    let over = s.append(.Pi(claim, of_proof))?
+    let constant = s.append(.Lam(claim, f))?
+    let returns = a_definition(mut s, "returns", over, constant, NONE)?
+    let rp = s.append(.App(returns, v0))?
+    let rpp = s.append(.App(rp, v0))?
+    let through = s.append(.Lam(claim, rpp))?
+    let hands = a_definition(mut s, "hands", of_proof, through, NONE)?
+    let k = a_machine(s)
+    assert enough(mut k, s, f, p, q)? && enough(mut k, s, regular, p, q)?
+    assert enough(mut k, s, shorthand, p, q)? && enough(mut k, s, fine, p, q)? && enough(mut k, s, stops, p, q)?
+    assert !enough(mut k, s, cast, p, q)? && !enough(mut k, s, hidden, p, q)? && !enough(mut k, s, nested, p, q)?
+    assert !enough(mut k, s, sealed, p, q)? && !enough(mut k, s, lets, p, q)?
+    assert !enough(mut k, s, applies, f, regular)?
+    assert enough(mut k, s, returns, p, q)? && !enough(mut k, s, hands, p, q)?
+    let h = value_in(mut k, s, returns)?
+    let (x, y) = (value_in(mut k, s, p)?, value_in(mut k, s, q)?)
+    let a = k.join_one(h, x)?
+    let b = k.join_one(h, y)?
+    let a2 = k.join_one(a, x)?
+    let b2 = k.join_one(b, y)?
+    assert !in_order(mut k, s, a2, b2)?
+    // A variable is no constant that Lean would look at before reducing.
+    let local = local_for(mut k, s, value_in(mut k, s, of_proof)?, 0)?
+    let c = k.join_one(local, x)?
+    let d = k.join_one(local, y)?
+    assert !in_order(mut k, s, c, d)?
+}
+
+test "of closed numbers Lean computes the result before it compares arguments" {
+    let s = Store.new(true)
+    let one = s.level(.Succ(0))
+    let sort = s.append(.Sort(one))?
+    let nat = a_name(mut s, "Nat")?
+    let _ = s.declare(Decl { name: nat, kind: .Axiom, params: 0, ty: sort })?
+    s.known.nat = nat
+    let n = s.append(.Const(nat, 0))?
+    let unary = s.append(.Pi(n, n))?
+    let v0 = s.append(.Var(0))?
+    let same = s.append(.Lam(n, v0))?
+    let land = s.name(Component { parent: nat, text: "land", number: .None })?
+    let _ = s.declare(Decl { name: land, kind: .Def, params: 0, ty: unary, body: same, height: 1 })?
+    let op = s.append(.Const(land, 0))?
+    let other = a_definition(mut s, "other", unary, same, 1)?
+    let calls = s.append(.Lam(n, s.append(.App(op, v0))?))?
+    let around = a_definition(mut s, "around", unary, calls, NONE)?
+    let a = an_axiom(mut s, "a", n)?
+    let b = an_axiom(mut s, "b", n)?
+    let k = a_machine(s)
+    assert !enough(mut k, s, op, a, b)? && enough(mut k, s, other, a, b)? && !enough(mut k, s, around, a, b)?
+    // With a variable among the arguments there is nothing to compute, unless
+    // the declaration wants its variables reduced as well.
+    let h = value_in(mut k, s, op)?
+    let x = local_for(mut k, s, value_in(mut k, s, n)?, 0)?
+    let y = value_in(mut k, s, a)?
+    let (u, v) = (k.join_one(h, x)?, k.join_one(h, y)?)
+    assert in_order(mut k, s, u, v)? && in_order(mut k, s, v, u)?
+    k.eager = true
+    assert !in_order(mut k, s, u, v)?
+}
