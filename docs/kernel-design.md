@@ -154,8 +154,20 @@ terms, declarations, blocks and task order. `BLEAN_COMPARE_READERS=1` runs it.
 They agree on Init, Std, Cedar, con-leche, all of Mathlib, and every small
 case that the fast reader takes.
 
-Checking has two passes. In the first, workers take runs of 32 tasks and the
-fast kernel checks them. In the second, the file is read again with an index
+Checking has two passes. In the first, the fast kernel normally takes
+consecutive runs in file order. Each worker claims a run with one atomic
+increment. The length is set once per file to the task count divided by
+four times the requested worker count, rounded down and clamped to 1–128.
+At eight workers, 96 tasks give runs of three and 4,096 give runs of 128.
+
+For parallel checks of at least 8,192 tasks, the first pass groups nearby
+names into 8 to 64 segments if task indices fit in 32 bits and there are
+at most 16 names per task. Each segment keeps file order. Workers take
+four tasks at a time from their segment and help finish the others once
+all segments have owners. A worker going back to an earlier declaration
+starts a fresh session.
+
+In the second pass, the file is read again with an index
 and the reference checks what was left, in file order. If the first pass used
 the fast reader, the two graphs are compared first, and if they differ
 everything is checked again. The earliest failure
@@ -547,8 +559,9 @@ repeat an earlier one of the same worker. Declarations that take over 20 ms
 are 5% of the time, so the cost lies in ordinary small ones. Of the
 applications built, 63% give a value that already exists.
 
-The workers finish within 30 ms of each other on Mathlib and the serial setup
-takes 1 ms, so scheduling has nothing left to give.
+Before scheduling by name, the workers finished within 30 ms of each
+other on Mathlib and serial setup took 1 ms. On short exports a single
+run of 128 tasks could leave every other worker idle.
 
 Counted on Init before unfolding by cases, half of the unfoldings repeated work
 from an earlier session. Keeping more values avoids that but costs as much in

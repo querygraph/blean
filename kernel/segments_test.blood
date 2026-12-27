@@ -1,5 +1,15 @@
 namespace blean.kernel
 
+test "short exports leave work for other workers" {
+    assert batch_size(0, 8) == 1
+    assert batch_size(1, 0) == 1
+    assert batch_size(96, 4) == 6
+    assert batch_size(96, 8) == 3
+    assert batch_size(4095, 8) == 127
+    assert batch_size(4096, 8) == 128
+    assert batch_size(800000, 8) == 128
+}
+
 // A declaration can be the ancestor of another, or have name zero.
 // The names have a different order from the tasks. One has no task.
 test "name segments keep file order and cover every task once" {

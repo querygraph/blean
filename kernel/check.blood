@@ -6,6 +6,8 @@ namespace blean.kernel
 pub struct Work {
     store: Store,
     next: std.sync.Atomic<u64>,
+    // Length of a run when the fast pass uses file order.
+    grain: u64 = RUN,
     // The earliest failure so far. Later tasks need not run.
     failed: std.sync.Atomic<u64>,
     mode: Mode,
@@ -188,6 +190,13 @@ priv fn canonical_eq(mut k: Checker, s: Store, eq: u32) fails { Problem } {
 }
 
 priv const RUN: u64 = 128
+
+// Aim for four runs per worker on short exports. Compute this once for
+// the file so an atomic increment still claims a whole run.
+priv fn batch_size(tasks: u64, workers: u64) -> u64 {
+    std.num.clamp(tasks / (4 * std.num.clamp(workers, 1, 256)), 1, RUN)
+}
+
 // A file with this much failed work is probably wrong. What is left goes
 // straight to the reference kernel, which stops at the first error.
 priv const PATIENCE: u64 = 20000000
@@ -204,7 +213,7 @@ priv fn work(move j: Job) -> Outcome {
         let total = if w.mode.reference { w.chosen.len() } else { w.store.tasks.len() }
         // Neighbours share definitions, so a worker takes a run of tasks.
         // The reference kernel shares nothing and takes them one by one.
-        let run: u64 = if w.mode.reference { 1 } else { RUN }
+        let run: u64 = if w.mode.reference { 1 } else { w.grain }
         let parts = w.ends.len()
         let part = parts
         let helping = false
@@ -310,7 +319,7 @@ priv fn run(move store: Store, workers: u64, mode: Mode, move chosen: Vec<u64>, 
     }
     let shared = Shared.new(Work {
         order: move order, ends: move ends, cursors: move cursors,
-        store: move ready, next: std.sync.Atomic.new(0u64),
+        store: move ready, next: std.sync.Atomic.new(0u64), grain: batch_size(tasks, wanted),
         failed: std.sync.Atomic.new(18446744073709551615u64),
         wasted: std.sync.Atomic.new(0u64), first: std.sync.Latch.new(1), mode, chosen: move chosen,
     })
