@@ -2,25 +2,43 @@ namespace blean.kernel
 
 // Definitional equality on values, in the order of convert.blood. A true
 // answer is about typed values and holds for good, so it outlives the
-// declaration that asked, and it joins the two sets of equal values.
+// declaration that asked.
+//
+// It is Lean's answer for this very pair, and Lean's algorithm is not
+// transitive: it may find that x is y and that y is z, but not that x is z.
+// Reduction and comparing part by part do find that, so what they find equal
+// joins sets. Every other answer is odd: one that needs eta, two proofs of
+// one proposition or a type with one value, and one that rests on such an
+// answer. It is kept for its pair only. `odd` goes up whenever one is used,
+// which tells whether a comparison needed any.
 pub fn Machine.equal(mut k: Machine, s: Store, a: u32, b: u32) -> bool fails { Problem } {
     if a == b { return true }
     let x = k.force(s, a)?
     let y = k.force(s, b)?
     let (rx, ry) = (k.root(x), k.root(y))
-    if rx == ry || known_keys(k, k.same, x, y) || (steps(k) > SMALL && k.matching(s, x, y)?) { return true }
+    if rx == ry || found_same(mut k, x, y) || (steps(k) > SMALL && k.matching(s, x, y)?) { return true }
     if k.unequal.get(either(rx, ry)) != NONE || known_keys(k, k.unequal, x, y) { return false }
     deeper(mut k)?
     let base = k.stack.len()
+    let before = k.odd
     let r = compare_values(mut k, s, x, y)?
     k.stack.truncate(base)
     higher_up(mut k)
-    if r { note_same(mut k, x, y) } else if !k.skipped { note_unequal(mut k, x, y) }
+    if r { note_same(mut k, x, y, k.odd != before) } else {
+        k.odd = before
+        if !k.skipped { note_unequal(mut k, x, y) }
+    }
     r
 }
 
 priv fn quick_values(mut k: Machine, s: Store, a: u32, b: u32) -> Answer fails { Problem } {
-    if a == b || k.root(a) == k.root(b) || known_keys(k, k.same, a, b) { return .Yes }
+    if a == b || k.root(a) == k.root(b) || found_same(mut k, a, b) { return .Yes }
+    quick_kinds(mut k, s, a, b)?
+}
+
+// The same when no answer is known for the two.
+@inline
+priv fn quick_kinds(mut k: Machine, s: Store, a: u32, b: u32) -> Answer fails { Problem } {
     match k.at(a) {
         .Lam(_, _) => { if k.at(b) is .Lam(_, _) { return known(closures(mut k, s, a, b)?) } },
         .Pi(_, _) | .PiOf(_, _) => { if is_pi(k, b) { return known(closures(mut k, s, a, b)?) } },
@@ -74,9 +92,14 @@ priv fn closures(mut k: Machine, s: Store, a: u32, b: u32) -> bool fails { Probl
 priv fn is_value_const(k: Machine, v: u32, name: u32) -> bool { name != NONE && k.at(v) == .Const(name, 0) }
 
 priv fn compare_values(mut k: Machine, s: Store, a: u32, b: u32) -> bool fails { Problem } {
-    match quick_values(mut k, s, a, b)? { .Yes => { return true }, .No => { return false }, _ => {} }
+    match quick_kinds(mut k, s, a, b)? { .Yes => { return true }, .No => { return false }, _ => {} }
     // One function on equal arguments is by far the most common case.
-    if k.at(a) is .App(_, _) && k.at(b) is .App(_, _) && guess(mut k, s, a, b)? { return true }
+    let before = k.odd
+    if k.at(a) is .App(_, _) && k.at(b) is .App(_, _) && guess(mut k, s, a, b)? {
+        // Lean reduces first and would find the same, except for odd answers.
+        if k.odd == before || in_order(mut k, s, a, b)? { return true }
+        k.odd = before
+    }
     if is_value_const(k, b, s.known.yes) && (!k.open_value(a) || k.eager) {
         if k.whnf(s, a)? == b { return true }
     }
@@ -84,7 +107,9 @@ priv fn compare_values(mut k: Machine, s: Store, a: u32, b: u32) -> bool fails {
         let p = k.type_of(s, a)?
         if k.is_prop(s, p)? {
             let q = k.type_of(s, b)?
-            return k.equal(s, p, q)?
+            let r = k.equal(s, p, q)?
+            if r { k.odd += 1 }
+            return r
         }
     }
     let x = k.core(s, a, true)?
@@ -99,7 +124,9 @@ priv fn compare_values(mut k: Machine, s: Store, a: u32, b: u32) -> bool fails {
             let w = if v == NONE { short_native(mut k, s, y)? } else { NONE }
             if v == LONG || w == LONG {
                 if k.lazy { k.skipped = true; v = NONE; w = NONE } else {
-                    if unfold_first(mut k, s, x, y)? { return true }
+                    let start = k.odd
+                    if unfold_first(mut k, s, x, y)? && k.odd == start { return true }
+                    k.odd = start
                     v = k.native_step(s, x)?
                     w = if v == NONE { k.native_step(s, y)? } else { NONE }
                 }
@@ -127,13 +154,103 @@ priv fn compare_values(mut k: Machine, s: Store, a: u32, b: u32) -> bool fails {
     let q2 = k.core(s, y, false)?
     if p2 != x || q2 != y { return k.equal(s, p2, q2)? }
     if application_values(mut k, s, x, y)? { return true }
-    if eta_values(mut k, s, x, y)? || eta_values(mut k, s, y, x)? { return true }
-    if structure_values(mut k, s, x, y)? || structure_values(mut k, s, y, x)? { return true }
-    if s.legacy {
-        if string_values(mut k, s, x, y)? || string_values(mut k, s, y, x)? { return true }
-    }
-    unit_values(mut k, s, x, y)?
+    let r = eta_values(mut k, s, x, y)? || eta_values(mut k, s, y, x)? ||
+        structure_values(mut k, s, x, y)? || structure_values(mut k, s, y, x)? ||
+        (s.legacy && (string_values(mut k, s, x, y)? || string_values(mut k, s, y, x)?)) ||
+        unit_values(mut k, s, x, y)?
+    if r { k.odd += 1 }
+    r
 }
+
+// One constant whose arguments are equal, though in an odd way. Is that enough
+// for Lean? It is for a definition that is no abbreviation, since there Lean
+// compares the arguments before it unfolds, and for a constant that takes no
+// step. An abbreviation is unfolded first, but most keep equal what is equal.
+// When a structure's field is applied to more, Lean goes into the field.
+priv fn in_order(mut k: Machine, s: Store, a: u32, b: u32) -> bool fails { Problem } {
+    let .Const(name, _) = k.at(k.head(a)) else { return false }
+    let d = k.find(s, name)
+    match k.kind(s, d) {
+        .Def => {
+            if compares_first(s, d) {
+                // Of closed numbers Lean computes the result first.
+                return !operates(k, s, d) || (!k.eager && (k.open_value(a) || k.open_value(b)))
+            }
+            let (t, n) = under_binders(s, s.decls[d.to_u64()].body)
+            if k.arity(a) <= n { return (proof_arguments(mut k, s, name)? & KEEPS_EQUAL) != 0 }
+            let .Proj(family, i, x) = s.rows[t.to_u64()].node else { return false }
+            if n == 0 || !(s.rows[x.to_u64()].node is .Var(0)) { return false }
+            let (u, v) = (k.argument(a, n - 1), k.argument(b, n - 1))
+            if k.root(u) == k.root(v) { return true }
+            u = k.whnf(s, u)?
+            v = k.whnf(s, v)?
+            let p = project_value(mut k, s, family, i, u)?
+            let q = project_value(mut k, s, family, i, v)?
+            if p == NONE || q == NONE { p == q } else { k.equal(s, p, q)? }
+        },
+        .Recursor | .QuotLift | .QuotInd => false,
+        _ => true,
+    }
+}
+
+// Does Lean compare the arguments of this definition before it unfolds it?
+@inline
+priv fn compares_first(s: Store, d: u32) -> bool {
+    let height = s.decls[d.to_u64()].height
+    height > 0 && height < NONE
+}
+
+// What is under the lambdas of `t`, and how many there are.
+priv fn under_binders(s: Store, t: u32) -> (u32, u64) {
+    let e = t
+    let n: u64 = 0
+    while s.rows[e.to_u64()].node is .Lam(_, b) { e = b; n += 1 }
+    (e, n)
+}
+
+// If equal values, even in an odd way, take the place of its variables, does
+// Lean find the two results equal? Not when a variable is applied to
+// something, and not when a recursor may look at one. But equal structures
+// have equal projections.
+priv fn keeps_equal(mut k: Machine, s: Store, t: u32, mut parts: u64) -> bool fails { Problem } {
+    if parts == 0 { return false }
+    parts -= 1
+    deeper(mut k)?
+    let r = match s.rows[t.to_u64()].node {
+        .Var(_) | .Sort(_) | .Const(_, _) | .Nat(_) | .Str(_) | .Bytes(_) => true,
+        .Lam(a, b) | .Pi(a, b) => keeps_equal(mut k, s, a, mut parts)? && keeps_equal(mut k, s, b, mut parts)?,
+        .Proj(_, _, x) => keeps_equal(mut k, s, x, mut parts)?,
+        .App(_, _) => call_keeps_equal(mut k, s, t, mut parts)?,
+        .Let(_, _, _) | .Local(_) => false,
+    }
+    higher_up(mut k)
+    r
+}
+
+priv fn call_keeps_equal(mut k: Machine, s: Store, t: u32, mut parts: u64) -> bool fails { Problem } {
+    let f = t
+    let n: u64 = 0
+    while s.rows[f.to_u64()].node is .App(g, a) {
+        if !keeps_equal(mut k, s, a, mut parts)? { return false }
+        f = g
+        n += 1
+    }
+    let .Const(name, _) = s.rows[f.to_u64()].node else { return false }
+    let d = k.find(s, name)
+    match k.kind(s, d) {
+        .Def => {
+            if compares_first(s, d) { return !operates(k, s, d) }
+            let (_, most) = under_binders(s, s.decls[d.to_u64()].body)
+            n <= most && (proof_arguments(mut k, s, name)? & KEEPS_EQUAL) != 0
+        },
+        .Recursor | .QuotLift | .QuotInd => false,
+        _ => true,
+    }
+}
+
+// Abbreviations with more parts than this are not looked through.
+priv const BODY_PARTS: u64 = 256
+priv const KEEPS_EQUAL: u64 = 2305843009213693952
 
 // The result of a native operation that took too long to finish here.
 priv const LONG: u32 = 4294967294
@@ -258,10 +375,12 @@ priv fn long_probe(mut k: Machine, s: Store, a: u32, b: u32) -> bool fails { Pro
     if k.hasty { return guess(mut k, s, a, b)? }
     let (room, eager) = (k.room, k.eager)
     let (base, terms) = (k.stack.len(), k.terms.len())
+    let before = k.odd
     try { probe(mut k, s, a, b)? } catch {
         Problem { why } => {
             if !why.view().declined || k.left < 0 { fail Problem { why } }
             k.hasty = true
+            k.odd = before
             k.room = room
             k.eager = eager
             k.stack.truncate(base)
@@ -280,12 +399,14 @@ priv fn guess(mut k: Machine, s: Store, a: u32, b: u32) -> bool fails { Problem 
     if k.head(a) != k.head(b) || k.cut.get(either(a, b)) != NONE { return false }
     let (fence, room, eager) = (k.fence, k.room, k.eager)
     let (base, terms) = (k.stack.len(), k.terms.len())
+    let before = k.odd
     let mine = steps(k) + (if k.hasty { GUESS } else { std.num.clamp(steps(k) / 8, GUESS, LONG_GUESS) })
     if mine >= fence { return probe(mut k, s, a, b)? }
     stop_at(mut k, mine)
     let r = try { probe(mut k, s, a, b)? } catch {
         Problem { why } => {
             if k.left >= 0 { stop_at(mut k, fence); fail Problem { why } }
+            k.odd = before
             k.room = room
             k.eager = eager
             k.stack.truncate(base)
@@ -311,28 +432,55 @@ priv fn probe(mut k: Machine, s: Store, a: u32, b: u32) -> bool fails { Problem 
     if n != k.arity(b) { return false }
     if steps(k) > SMALL && k.key(s, a)? == k.key(s, b)? { return true }
     if known_pair(k, k.apart, a, b) { return false }
+    let before = k.odd
     if spine_values(mut k, s, name, a, b, n)? { return true }
+    k.odd = before
     if !k.skipped { note_apart(mut k, a, b) }
     false
 }
 
 // The arguments are compared last first. Where the constant takes a
 // proof, equal other arguments give both proofs the same type, and that
-// makes them equal.
+// makes them equal. Lean infers the types of the two proofs and compares
+// those. Since 4.38 that finds the same. Before, `Acc.rec` could look into a
+// proof, and two types that both equal a third need not be equal for Lean. So
+// they are compared for older exports, after all else, for it takes long.
 priv fn spine_values(mut k: Machine, s: Store, name: u32, a: u32, b: u32, n: u64) -> bool fails { Problem } {
     let i = n
+    let one: u64 = 1
     let skip: u64 = 0
+    let late: u64 = 0
     while i > 0 {
         i -= 1
         let (u, v) = (k.argument(a, i), k.argument(b, i))
         if u == v { continue }
         if skip == 0 { skip = proof_arguments(mut k, s, name)? }
-        if (i >= 62 || ((skip >> i) & 1) == 0) && !k.equal(s, u, v)? { return false }
+        if i >= 61 || ((skip >> i) & 1) == 0 {
+            if !k.equal(s, u, v)? { return false }
+        } else if k.root(u) != k.root(v) {
+            k.odd += 1
+            late = late | (one << i)
+        }
+    }
+    if s.legacy { same_proof_types(mut k, s, a, b, late)? } else { true }
+}
+
+// Have these arguments of `a` and `b`, all of them proofs, equal types?
+@inline(never)
+priv fn same_proof_types(mut k: Machine, s: Store, a: u32, b: u32, which: u64) -> bool fails { Problem } {
+    let rest = which
+    while rest != 0 {
+        let i = rest.trailing_zeros()
+        rest = rest & (rest - 1)
+        let p = k.type_of(s, k.argument(a, i))?
+        let q = k.type_of(s, k.argument(b, i))?
+        if !k.equal(s, p, q)? { return false }
     }
     true
 }
 
-// Which of a constant's arguments are proofs whatever the others are.
+// Which of a constant's arguments are proofs whatever the others are, and what
+// else is worth knowing about it, see `Machine.proofs`.
 priv fn proof_arguments(mut k: Machine, s: Store, name: u32) -> u64 fails { Problem } {
     let one: u64 = 1
     let d = k.find(s, name)
@@ -346,7 +494,7 @@ priv fn proof_arguments(mut k: Machine, s: Store, name: u32) -> u64 fails { Prob
     let ty = instance_value(mut k, s, decl.ty, decl.params, list)?
     let r = one << 63
     let i: u64 = 0
-    while i < 62 && k.at(ty) is .Pi(_, _) {
+    while i < 61 && k.at(ty) is .Pi(_, _) {
         let e = k.domain(s, ty)?
         if k.is_prop(s, e)? { r = r | (one << i) }
         let x = local_for(mut k, s, e, k.rank(ty))?
@@ -359,6 +507,11 @@ priv fn proof_arguments(mut k: Machine, s: Store, name: u32) -> u64 fails { Prob
     let t = k.type_of(s, ty)?
     let u = k.sort_of(s, t)?
     if k.levels.positive(u) { r = r | NEVER }
+    if decl.kind == .Def && !compares_first(s, d) {
+        let (body, _) = under_binders(s, decl.body)
+        let parts = BODY_PARTS
+        if keeps_equal(mut k, s, body, mut parts)? { r = r | KEEPS_EQUAL }
+    }
     k.proofs[d.to_u64()] = r
     r
 }

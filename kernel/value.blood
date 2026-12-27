@@ -64,6 +64,8 @@ priv const UNIT: u32 = 16
 priv const PLAIN: u32 = 32
 // Checked, with `ty` as its type. See `verify`.
 priv const CHECKED: u32 = 64
+// Half of a pair that is equal in an odd way. See `Machine.equal`.
+priv const PAIRED: u32 = 128
 
 // Where to find a term's variables. The first `n` indices are on the
 // machine's stack, last binder first. The rest are in `env`, which is
@@ -199,6 +201,8 @@ pub struct Machine {
     apart: Table = Table {},
     // Guesses that ran out.
     cut: Table = Table {},
+    // How often an odd equality was used. See `equal`.
+    odd: u64 = 0,
     // Pairs found unequal. Only a shortcut to a "no".
     unequal: Table = Table {},
     limit: u32 = 0,
@@ -242,7 +246,8 @@ pub struct Machine {
     cases: Vec<Cases> = [],
     branches: Vec<Branch> = [],
     // By declaration, which arguments are proofs, and in bit 62 if a result
-    // never is one. Bit 63 marks the known.
+    // never is one. Bit 61 is for abbreviations, see `keeps_equal`. Bit 63
+    // marks the known.
     proofs: Vec<u64> = [],
     copies: Copies = Copies {},
 }
@@ -1688,10 +1693,11 @@ pub fn Machine.check_decl(mut k: Machine, s: Store, d: u32) fails { Problem } {
     if !k.check(s, decl.body, b, want)? { fail bad("value has the wrong type") }
 }
 
-// Values known to be equal form sets, and each set has one root: what was
-// compared with success, and a value with what it reduces to. The root is
-// no better than the others, so it must never take the place of a value.
-// It may be the one that is not reduced, or mention other variables.
+// Values that reduction and comparing part by part found equal form sets, and
+// each set has one root. Other equalities hold for their pair only, see
+// `Machine.equal`. The root is no better than the others, so it must never
+// take the place of a value. It may be the one that is not reduced, or
+// mention other variables.
 pub fn Machine.root(mut k: Machine, v: u32) -> u32 {
     let x = v
     loop {
