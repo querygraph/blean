@@ -1,0 +1,155 @@
+namespace blean.kernel
+
+// What the value of a constant keeps about its declaration, see `Machine.does`.
+
+test "a constant is known from its declaration on, and not before" {
+    let s = Store.new(true)
+    let sort = s.node(.Sort(s.level(.Succ(0))))?
+    let ty = an_axiom(mut s, "A", sort)?
+    let a = an_axiom(mut s, "a", ty)?
+    let c = a_definition(mut s, "c", ty, a, 1)?
+    let k = a_machine(s)
+    start(mut k, s, 2)
+    let v = value_in(mut k, s, c)?
+    let .Const(name, _) = k.at(v) else { fail bad("constant expected") }
+    for _ in 0..2 {
+        assert k.unfolds(s, v) == NONE && k.whnf(s, v)? == v
+        assert proofs_of(mut k, s, v)? == proof_arguments(mut k, s, name)?
+        // The normal form of an unknown constant would stay. No declaration gets so far.
+        k.recs[v.to_u64()].memo.full = 0
+    }
+    start(mut k, s, 3)
+    for _ in 0..2 { assert k.unfolds(s, v) == 2 && k.declared(v) == 2 }
+    let w = k.whnf(s, v)?
+    assert k.at(w) is .Const(_, _) && w != v && k.unfolds(s, w) == NONE && k.declared(w) == 1
+    // Earlier declarations are checked by an empty machine.
+    start(mut k, s, 2)
+    let u = value_in(mut k, s, c)?
+    assert k.unfolds(s, u) == NONE && k.whnf(s, u)? == u
+}
+
+test "a constant does what its declaration says" {
+    let s = Store.new(true)
+    let one = s.level(.Succ(0))
+    let sort = s.node(.Sort(one))?
+    let ty = an_axiom(mut s, "A", sort)?
+    let a = an_axiom(mut s, "a", ty)?
+    let nat = a_name(mut s, "Nat")?
+    let kinds: Vec<(Kind, u32)> = [
+        (.Axiom, 0), (.Opaque, 0), (.Inductive, 0), (.Quot, 0), (.QuotMk, 0), (.Constructor, MAKES),
+        (.Def, UNFOLDS), (.Theorem, UNFOLDS), (.Recursor, BY_RULE), (.QuotLift, BY_RULE), (.QuotInd, BY_RULE),
+    ]
+    let calls: Vec<(u32, u32, u32)> = []
+    for i in 0..kinds.len() {
+        let (kind, does) = kinds[i]
+        let name = a_name(mut s, "c$i")?
+        let d = s.declare(Decl { name, kind, params: 0, ty, body: a, extra: 7 })?
+        calls.push((name, d, does))
+    }
+    // Unsafe declarations are not known to safe ones.
+    let hidden = a_name(mut s, "u")?
+    let _ = s.declare(Decl { name: hidden, kind: .Def, safety: .Unsafe, params: 0, ty, body: a })?
+    let k = a_machine(s)
+    let list = k.level_list([0])
+    for call in calls {
+        let (name, d, does) = call
+        let v = k.intern(.Const(name, 0))?
+        assert k.does(s, v) == KNOWN | does && k.declared(v) == d && k.does(s, v) == KNOWN | does
+        assert k.constructor(s, v) == (if does == MAKES { 7 } else { NONE })
+        assert k.unfolds(s, v) == (if does == UNFOLDS { d } else { NONE })
+        // With a level too many a definition does not unfold.
+        let w = k.intern(.Const(name, list))?
+        assert k.unfolds(s, w) == NONE && k.declared(w) == d
+    }
+    let v = k.intern(.Const(hidden, 0))?
+    assert (k.does(s, v) & KNOWN) == 0 && k.unfolds(s, v) == NONE && k.constructor(s, v) == NONE
+    assert k.does(s, k.intern(.Str(1))?) == 0 && k.does(s, k.intern(.Proj(nat, 0, v))?) == 0
+}
+
+test "a body that takes cases or projects is looked at every time, an ordinary one once" {
+    let s = Store.new(true)
+    let sort = s.node(.Sort(s.level(.Succ(0))))?
+    let ty = an_axiom(mut s, "A", sort)?
+    let a = an_axiom(mut s, "a", ty)?
+    let fields = a_name(mut s, "Two")?
+    let to = s.node(.Pi(ty, ty))?
+    let same = a_definition(mut s, "same", to, s.node(.Lam(ty, s.node(.Var(0))?))?, NONE)?
+    let first = a_definition(mut s, "first", to, s.node(.Lam(ty, s.node(.Proj(fields, 0, s.node(.Var(0))?))?))?, NONE)?
+    let k = a_machine(s)
+    let v = value_in(mut k, s, a)?
+    for f in [same, first] {
+        let h = value_in(mut k, s, f)?
+        let t = k.join_one(h, v)?
+        let d = k.unfolds(s, t)
+        // The body is only read for the function itself or for enough arguments.
+        let r = k.unfold(s, t, d)?
+        if f == same { assert r == v } else { assert k.at(r) == .Proj(fields, 0, v) }
+        let _ = k.unfold(s, h, d)?
+        assert ((k.does(s, h) & ORDINARY) != 0) == (f == same)
+        let u = k.join_one(h, k.intern(.Str(1))?)?
+        let q = k.unfold(s, u, d)?
+        if f == same { assert k.at(q) == .Str(1) } else { assert k.at(q) is .Proj(_, 0, _) }
+    }
+}
+
+test "recursors and numbers take their steps through these marks" {
+    let s = Store.new(true)
+    let one = s.level(.Succ(0))
+    let sort = s.node(.Sort(one))?
+    // Two : Type, with x and y, and its recursor.
+    let family = a_name(mut s, "Two")?
+    let d = s.declare(Decl { name: family, kind: .Inductive, params: 0, ty: sort, extra: 0 })?
+    let two = s.append(.Const(family, 0))?
+    let ctors: Vec<u32> = []
+    for text in ["x", "y"] {
+        let name = s.name(Component { parent: family, text: text.clone(), number: .None })?
+        let c = s.declare(Decl { name, kind: .Constructor, params: 0, ty: two, extra: s.constructors.len().to_u32() })?
+        s.constructors.push(Constructor { decl: c, family, induct: 0, index: ctors.len().to_u32(), np: 0, nf: 0 })
+        ctors.push(name)
+    }
+    s.inductives.push(Inductive {
+        decl: d, block: 0, np: 0, ni: 0, ctors: ctors.clone(), all: [family], nested: 0, recursive: false,
+        impredicative: false, k: false, projections: false, eta: false, large: true,
+    })
+    let rules: Vec<Rule> = []
+    for i in 0u32..2 {
+        // λ motive (for x) (for y), the case.
+        let b = s.node(.Var(1 - i))?
+        for _ in 0..3 { b = s.node(.Lam(sort, b))? }
+        rules.push(Rule { ctor: ctors[i.to_u64()], nf: 0, rhs: b })
+    }
+    let name = s.name(Component { parent: family, text: "rec", number: .None })?
+    let r = s.declare(Decl { name, kind: .Recursor, params: 0, ty: sort, extra: 0 })?
+    s.recursors.push(Recursor { decl: r, np: 0, ni: 0, motives: 1, minors: 2, k: false, major: 0, large: true, rules: move rules, all: [family] })
+    let (x, y) = (s.append(.Const(ctors[0], 0))?, s.append(.Const(ctors[1], 0))?)
+    let same = a_definition(mut s, "same", two, y, NONE)?
+    // Numbers, with addition as Lean computes it.
+    let nat = a_name(mut s, "Nat")?
+    let number = s.append(.Const(nat, 0))?
+    let _ = s.declare(Decl { name: nat, kind: .Axiom, params: 0, ty: sort })?
+    let to = s.node(.Pi(number, number))?
+    let succ = s.name(Component { parent: nat, text: "succ", number: .None })?
+    let add = s.name(Component { parent: nat, text: "add", number: .None })?
+    for (n, ty) in [(succ, to), (add, s.node(.Pi(number, to))?)] { let _ = s.declare(Decl { name: n, kind: .Axiom, params: 0, ty })? }
+    s.known.nat = nat
+    s.known.succ = succ
+    s.native = 1
+    assert OPERATIONS[0] == "add"
+    let k = a_machine(s)
+    let f = k.intern(.Const(name, 0))?
+    let (p, a, b) = (k.intern(.Str(1))?, k.intern(.Str(2))?, k.intern(.Str(3))?)
+    for x in [p, a, b] { f = k.join_one(f, x)? }
+    for (major, want) in [(x, a), (y, b), (same, b)] {
+        let v = k.join_one(f, value_in(mut k, s, major)?)?
+        assert k.core(s, v, true)? == want && k.core(s, v, false)? == want && k.whnf(s, v)? == want
+    }
+    // Stuck on an unknown value.
+    let v = k.join_one(f, k.intern(.Const(nat, 0))?)?
+    assert k.core(s, v, false)? == v && k.whnf(s, v)? == v
+    let (g, h) = (k.intern(.Const(succ, 0))?, k.intern(.Const(add, 0))?)
+    let (m, n) = (k.intern(.Nat(2))?, k.intern(.Nat(3))?)
+    assert k.native_step(s, k.join_one(g, m)?)? == n && k.whnf(s, k.join_one(g, m)?)? == n
+    assert k.whnf(s, k.join_one(k.join_one(h, m)?, k.join_one(g, m)?)?)? == k.intern(.Nat(5))?
+    // Too few arguments, and one that is no number.
+    assert k.native_step(s, k.join_one(h, m)?)? == NONE && k.native_step(s, k.join_one(g, p)?)? == NONE
+}

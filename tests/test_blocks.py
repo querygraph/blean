@@ -8,7 +8,7 @@ nothing else in the file can be the reason for a rejection. Both kernels must
 give the verdict below, which is Lean's. Each installed leanchecker is asked too.
 
     leanexport Blocks -- size marker Marker Plain Chain Nest Pair Keyed Wrapped \
-        Given Fam Left Right Upper Lower Index
+        Given Fam Left Right Upper Lower Index Hold Under Deep Held At Small
 """
 from concurrent.futures import ThreadPoolExecutor
 import json
@@ -164,6 +164,30 @@ def other_wrapper(b):
 # --- Terms for a marker of type Type ---
 
 def named(name): return lambda b: b.const(name)
+def sort(level): return lambda b: b.add(sort=b.level(succ=0) if level else 0)
+def indexed(b): return b.app(b.const("At"), b.const("Nat"))
+
+
+def inside(family):
+    """The family itself. The type is a recursive one then, whatever else is wrong."""
+    def term(b):
+        for ty in b.block["types"]:
+            ty["isRec"] = True
+        return b.const(family)
+    return term
+
+
+# --- Other mistakes in a constructor ---
+
+def wrong_result(b):
+    maker, = [c for c in b.block["ctors"] if b.names[c["name"]] == "Left.two"]
+    maker["type"] = b.const("Right")
+    return zero(b)
+
+
+def another_field(b):
+    b.block["ctors"][0]["numFields"] += 1
+    return zero(b)
 
 
 # Family, marker, what to put there, where, and whether Lean accepts.
@@ -198,6 +222,18 @@ CASES = {
     "family-before": ("Right", "Marker", named("Left"), ("types",), False),
     "parameter": ("Index", "marker", zero, ALL, True),
     "ill-typed-parameter": ("Index", "marker", hidden, ALL, False),
+    "nothing-negative": ("Under", "Marker", named("Nat"), ALL, True),
+    "negative": ("Under", "Marker", inside("Under"), ALL, False),
+    "negative-twice": ("Deep", "Marker", inside("Deep"), ALL, False),
+    "nothing-held": ("Held", "Marker", named("Nat"), ALL, True),
+    "held": ("Held", "Marker", inside("Held"), ALL, False),
+    "index": ("At", "Marker", named("Nat"), ALL, True),
+    "family-in-index": ("At", "Marker", indexed, ALL, False),
+    "small-field": ("Small", "Marker", sort(0), ALL, True),
+    "large-field": ("Small", "Marker", sort(1), ALL, False),
+    "right-result": ("Left", "marker", zero, ALL, True),
+    "wrong-result": ("Left", "marker", wrong_result, ALL, False),
+    "wrong-number-of-fields": ("Plain", "marker", another_field, ALL, False),
 }
 
 

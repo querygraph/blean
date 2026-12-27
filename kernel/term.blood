@@ -575,21 +575,57 @@ priv fn abstracted(mut k: Checker, s: Store, t: u32, d: u32) -> u32 fails { Prob
 // Close a term over variables, outermost first, with Pi or lambda.
 pub fn Checker.bind(mut k: Checker, s: Store, pi: bool, vars: Vec<u32>, body: u32) -> u32 fails { Problem } {
     if vars.is_empty() { return body }
+    k.bind_after(s, pi, [], [], vars, body)?
+}
+
+// The same over `first` and then `vars`, given what `types_over` says of
+// `first`.
+pub fn Checker.bind_after(mut k: Checker, s: Store, pi: bool, first: Vec<u32>, types: Vec<u32>, vars: Vec<u32>, body: u32)
+    -> u32 fails { Problem } {
     k.memo.clear()
-    for i in 0..vars.len() {
-        if k.at(s, vars[i]) is .Local(x) { k.spot[x.to_u64()] = i.to_u32() + 1 }
-    }
-    let n = vars.len()
-    let r = abstracted(mut k, s, body, n.to_u32())?
-    let i = n
+    let n = first.len()
+    in_scope(mut k, s, first, 0)
+    in_scope(mut k, s, vars, n)
+    let r = abstracted(mut k, s, body, (n + vars.len()).to_u32())?
+    let i = vars.len()
     while i > 0 {
         i -= 1
-        let .Local(x) = k.at(s, vars[i]) else { fail bad("not a variable") }
-        let ty = abstracted(mut k, s, k.locals[x.to_u64()], i.to_u32())?
+        let ty = type_over(mut k, s, vars[i], n + i)?
         r = k.node(s, if pi { Node.Pi(ty, r) } else { Node.Lam(ty, r) })?
     }
-    for v in vars { if k.at(s, v) is .Local(x) { k.spot[x.to_u64()] = 0 } }
+    i = n
+    while i > 0 {
+        i -= 1
+        r = k.node(s, if pi { Node.Pi(types[i], r) } else { Node.Lam(types[i], r) })?
+    }
+    out_of_scope(mut k, s, first)
+    out_of_scope(mut k, s, vars)
     r
+}
+
+// The types of variables, each closed over the variables before it.
+pub fn Checker.types_over(mut k: Checker, s: Store, vars: Vec<u32>) -> Vec<u32> fails { Problem } {
+    let types: Vec<u32> = []
+    k.memo.clear()
+    in_scope(mut k, s, vars, 0)
+    for i in 0..vars.len() { types.push(type_over(mut k, s, vars[i], i)?) }
+    out_of_scope(mut k, s, vars)
+    types
+}
+
+priv fn type_over(mut k: Checker, s: Store, v: u32, i: u64) -> u32 fails { Problem } {
+    let .Local(x) = k.at(s, v) else { fail bad("not a variable") }
+    abstracted(mut k, s, k.locals[x.to_u64()], i.to_u32())?
+}
+
+priv fn in_scope(mut k: Checker, s: Store, vars: Vec<u32>, from: u64) {
+    for i in 0..vars.len() {
+        if k.at(s, vars[i]) is .Local(x) { k.spot[x.to_u64()] = (from + i).to_u32() + 1 }
+    }
+}
+
+priv fn out_of_scope(mut k: Checker, s: Store, vars: Vec<u32>) {
+    for v in vars { if k.at(s, v) is .Local(x) { k.spot[x.to_u64()] = 0 } }
 }
 
 // A declaration's type or value at the given universe levels.

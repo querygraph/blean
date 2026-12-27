@@ -26,11 +26,21 @@ priv fn alike_known(k: Machine, a: u32, b: u32) -> bool {
 
 @inline(never)
 priv fn equal_new(mut k: Machine, s: Store, a: u32, b: u32) -> bool fails { Problem } {
-    let x = k.force(s, a)?
-    let y = k.force(s, b)?
-    let (rx, ry) = (k.root(x), k.root(y))
-    if rx == ry || found_same(mut k, x, y) || (steps(k) > SMALL && k.matching(s, x, y)?) { return true }
-    if marked(k, rx, ry, UNLIKE) && k.unequal.get(either(rx, ry)) != NONE || known_keys(k, k.unequal, x, y) { return false }
+    let (x, y) = (a, b)
+    if k.at(a) is .Thunk(_, _) || k.at(b) is .Thunk(_, _) {
+        x = k.force(s, a)?
+        y = k.force(s, b)?
+    }
+    let (rx, ry) = (k.recs[x.to_u64()].link, k.recs[y.to_u64()].link)
+    let marks = k.recs[x.to_u64()].memo.flags & k.recs[y.to_u64()].memo.flags
+    if rx != x || ry != y { rx = k.root(x); ry = k.root(y) }
+    if rx == ry { return true }
+    // Hardly any pair is marked, and few comparisons are so long that keys matter.
+    let keyed = k.keys.len() > 1
+    if ((marks & PAIRED) != 0 || keyed) && found_same(mut k, x, y) { return true }
+    if steps(k) > SMALL && k.matching(s, x, y)? { return true }
+    if marked(k, rx, ry, UNLIKE) && k.unequal.get(either(rx, ry)) != NONE { return false }
+    if k.keys.len() > 1 && known_keys(k, k.unequal, x, y) { return false }
     deeper(mut k)?
     let base = k.stack.height
     let before = k.odd
@@ -45,7 +55,8 @@ priv fn equal_new(mut k: Machine, s: Store, a: u32, b: u32) -> bool fails { Prob
 }
 
 priv fn quick_values(mut k: Machine, s: Store, a: u32, b: u32) -> Answer fails { Problem } {
-    if a == b || k.root(a) == k.root(b) || found_same(mut k, a, b) { return .Yes }
+    if alike_known(k, a, b) || k.root(a) == k.root(b) { return .Yes }
+    if (marked(k, a, b, PAIRED) || k.keys.len() > 1) && found_same(mut k, a, b) { return .Yes }
     quick_kinds(mut k, s, a, b)?
 }
 
@@ -112,16 +123,19 @@ priv fn closures(mut k: Machine, s: Store, a: u32, b: u32) -> bool fails { Probl
 priv fn is_value_const(k: Machine, v: u32, name: u32) -> bool { name != NONE && k.at(v) == .Const(name, 0) }
 
 priv fn compare_values(mut k: Machine, s: Store, a: u32, b: u32) -> bool fails { Problem } {
-    match quick_kinds(mut k, s, a, b)? { .Yes => { return true }, .No => { return false }, _ => {} }
-    // One function on equal arguments is by far the most common case.
-    let before = k.odd
-    if k.at(a) is .App(_, _) && k.at(b) is .App(_, _) && guess(mut k, s, a, b)? {
-        // Lean reduces first and would find the same, except for odd answers.
-        if k.odd == before || in_order(mut k, s, a, b)? {
-            if !(k.open_value(a) || k.open_value(b)) || k.eager { compute_first(mut k, s, a)? }
-            return true
+    if k.at(a) is .App(_, _) && k.at(b) is .App(_, _) {
+        // One function on equal arguments is by far the most common case.
+        let before = k.odd
+        if guess(mut k, s, a, b)? {
+            // Lean reduces first and would find the same, except for odd answers.
+            if k.odd == before || in_order(mut k, s, a, b)? {
+                if !(k.open_value(a) || k.open_value(b)) || k.eager { compute_first(mut k, s, a)? }
+                return true
+            }
+            k.odd = before
         }
-        k.odd = before
+    } else {
+        match quick_kinds(mut k, s, a, b)? { .Yes => { return true }, .No => { return false }, _ => {} }
     }
     if is_value_const(k, b, s.known.yes) && (!k.open_value(a) || k.eager) {
         if k.whnf(s, a)? == b { return true }
@@ -222,8 +236,9 @@ priv fn in_order(mut k: Machine, s: Store, a: u32, b: u32) -> bool fails { Probl
 @inline
 priv fn compute_first(mut k: Machine, s: Store, v: u32) fails { Problem } {
     if k.recs[v.to_u64()].memo.full != 0 { return }
-    let .Const(name, _) = k.at(k.head(v)) else { return }
-    if (proof_arguments(mut k, s, name)? & NUMBER) != 0 && is_value_const(k, k.type_of(s, v)?, s.known.nat) {
+    let h = k.head(v)
+    if !(k.at(h) is .Const(_, _)) { return }
+    if (proofs_of(mut k, s, h)? & NUMBER) != 0 && is_value_const(k, k.type_of(s, v)?, s.known.nat) {
         let _ = limited(mut k, s, v, true)?
     }
 }
@@ -502,13 +517,13 @@ priv const LONG_GUESS: i64 = 262144
 priv fn probe(mut k: Machine, s: Store, a: u32, b: u32) -> bool fails { Problem } {
     let h = k.head(a)
     if h != k.head(b) { return false }
-    let .Const(name, _) = k.at(h) else { return false }
+    if !(k.at(h) is .Const(_, _)) { return false }
     let n = k.arity(a)
     if n != k.arity(b) { return false }
     if steps(k) > SMALL && k.key(s, a)? == k.key(s, b)? { return true }
     if known_pair(k, k.apart, a, b, SPLIT) { return false }
     let before = k.odd
-    if spine_values(mut k, s, name, a, b, n)? { return true }
+    if spine_values(mut k, s, h, a, b, n)? { return true }
     k.odd = before
     if !k.skipped { note_apart(mut k, a, b) }
     false
@@ -520,21 +535,32 @@ priv fn probe(mut k: Machine, s: Store, a: u32, b: u32) -> bool fails { Problem 
 // those. Since 4.38 that finds the same. Before, `Acc.rec` could look into a
 // proof, and two types that both equal a third need not be equal for Lean. So
 // they are compared for older exports, after all else, for it takes long.
-priv fn spine_values(mut k: Machine, s: Store, name: u32, a: u32, b: u32, n: u64) -> bool fails { Problem } {
-    let i = n
+priv fn spine_values(mut k: Machine, s: Store, h: u32, a: u32, b: u32, n: u64) -> bool fails { Problem } {
+    let .App(_, d) = k.at(a) else { fail bad("application expected") }
+    let .App(_, e) = k.at(b) else { fail bad("application expected") }
+    let (x, y) = (start_of(d).wrapping_add(1), start_of(e).wrapping_add(1))
     let one: u64 = 1
     let skip: u64 = 0
     let late: u64 = 0
-    while i > 0 {
-        i -= 1
-        let (u, v) = (k.argument(a, i), k.argument(b, i))
-        if u == v { continue }
-        if skip == 0 { skip = proof_arguments(mut k, s, name)? }
-        if i >= 60 || ((skip >> i) & 1) == 0 {
-            if !k.equal(s, u, v)? { return false }
-        } else if k.root(u) != k.root(v) {
-            k.odd += 1
-            late = late | (one << i)
+    let i = n
+    while i != 0 {
+        // The last arguments first. Which of the up to eight before `i` differ?
+        // There are always eight cells from there on, see `BLOCK`.
+        let from = i.wrapping_sub(1) & ~7
+        let rest = differing(k, x.wrapping_add(from), y.wrapping_add(from)) & (one << (i.wrapping_sub(from) & 63)).wrapping_sub(1)
+        i = from
+        while rest != 0 {
+            let j = 63 - rest.leading_zeros()
+            rest = rest ^ (one << (j & 63))
+            j = j.wrapping_add(from)
+            let (u, v) = (k.cells[x.wrapping_add(j)], k.cells[y.wrapping_add(j)])
+            if skip == 0 { skip = proofs_of(mut k, s, h)? }
+            if j >= 60 || ((skip >> j) & 1) == 0 {
+                if !k.equal(s, u, v)? { return false }
+            } else if k.root(u) != k.root(v) {
+                k.odd += 1
+                late = late | (one << j)
+            }
         }
     }
     if s.legacy { same_proof_types(mut k, s, a, b, late)? } else { true }
@@ -597,14 +623,25 @@ priv fn proof_arguments(mut k: Machine, s: Store, name: u32) -> u64 fails { Prob
     r
 }
 
+// The same for the value of a constant.
+@inline
+priv fn proofs_of(mut k: Machine, s: Store, h: u32) -> u64 fails { Problem } {
+    if (k.does(s, h) & KNOWN) != 0 {
+        let hit = k.proofs[k.declared(h).to_u64()]
+        if hit != 0 { return hit }
+    }
+    let .Const(name, _) = k.at(h) else { fail bad("constant expected") }
+    proof_arguments(mut k, s, name)?
+}
+
 priv const NEVER: u64 = 4611686018427387904
 
 // Is this an application of a constant whose results are never proofs? Most
 // are, and this costs less than to infer a type.
 @inline
 priv fn never_proof(mut k: Machine, s: Store, v: u32) -> bool fails { Problem } {
-    let .Const(name, _) = k.at(k.head(v)) else { return false }
-    (proof_arguments(mut k, s, name)? & NEVER) != 0
+    let h = k.head(v)
+    k.at(h) is .Const(_, _) && (proofs_of(mut k, s, h)? & NEVER) != 0
 }
 
 priv fn projected_values(mut k: Machine, s: Store, a: u32, b: u32, name: u32, i: u32) -> bool fails { Problem } {

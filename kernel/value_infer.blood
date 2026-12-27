@@ -573,9 +573,10 @@ priv fn verify_new(mut k: Machine, s: Store, v: u32) -> u32 fails { Problem } {
         .Sort(_) | .Nat(_) | .Str(_) | .Bytes(_) => { let ty = k.type_of(s, v)?; return checked_as(mut k, v, ty) },
         _ => {},
     }
+    let n = k.arity(v)
     deeper(mut k)?
     let r: u32 = match node {
-        .App(_, _) => verify_application(mut k, s, v)?,
+        .App(h, args) => verify_application(mut k, s, h, args, n)?,
         .Thunk(t, env) | .Pi(t, env) | .Lam(t, env) => infer_closure(mut k, s, t, env, true)?,
         .Proj(name, i, x) => {
             let ty = verify(mut k, s, x)?
@@ -596,72 +597,108 @@ priv fn checked_as(mut k: Machine, v: u32, ty: u32) -> u32 {
     ty
 }
 
-// How many arguments from the first on `v` has in common with the last checked
-// application of the same head. Each of them was checked against the same
-// domain then, since that depends on nothing but the head and the arguments
-// before it.
-@inline
-priv fn in_common(k: Machine, h: u32, v: u32, n: u64) -> u64 {
-    let (g, u) = k.applied[h.to_u64() & (APPLIED - 1)]
+// How many of the `n` arguments in `d` does an application of `h` have in common
+// with the last one that was checked, from the first one on?
+@inline(always)
+priv fn in_common(k: Machine, h: u32, d: u32, n: u64) -> u64 {
+    let (g, e) = k.applied[h.to_u64() & (APPLIED - 1)]
     if g != h { return 0 }
-    let .App(_, d) = k.at(v) else { return 0 }
-    let .App(_, e) = k.at(u) else { return 0 }
-    let (x, y) = (start_of(d) + 1, start_of(e) + 1)
-    let most = std.num.min(n, size_of(k, e) - 1)
-    // Eight cells at a time. There are always that many from there on, see
-    // `BLOCK`. What comes after the arguments does not count.
+    // There are always sixteen cells from there on, see `BLOCK`. What comes
+    // after the arguments does not count.
+    let most = std.num.min(n, size_of(k, e).wrapping_sub(1))
+    let j = alike_here(k, start_of(d).wrapping_add(1), start_of(e).wrapping_add(1))
+    if j < 8 || most <= 8 { std.num.min(j, most) } else { more_in_common(k, d, e, most) }
+}
+
+// How many of eight cells are the same, from the first one on?
+@inline(always)
+priv fn alike_here(k: Machine, x: u64, y: u64) -> u64 { (differing(k, x, y) | 256).trailing_zeros() }
+
+// A bit for each of eight cells, set if they differ.
+@inline(always)
+priv fn differing(k: Machine, x: u64, y: u64) -> u64 {
     let cells = k.cells.view_of()
-    let i: u64 = 0
+    ((std.simd.u32x8.load_slice(cells, x) == std.simd.u32x8.load_slice(cells, y)).bitmask() ^ 255).to_u64()
+}
+
+@inline(never)
+priv fn more_in_common(k: Machine, d: u32, e: u32, most: u64) -> u64 {
+    let i: u64 = 8
     while i < most {
-        let same = (std.simd.u32x8.load_slice(cells, x + i) == std.simd.u32x8.load_slice(cells, y + i)).bitmask()
-        let j = (~same).trailing_zeros().to_u64()
+        let j = alike_here(k, start_of(d) + 1 + i, start_of(e) + 1 + i)
         if j < 8 { return std.num.min(i + j, most) }
         i += 8
     }
     most
 }
 
-priv fn verify_application(mut k: Machine, s: Store, v: u32) -> u32 fails { Problem } {
-    let .App(h, args) = k.at(v) else { fail bad("application expected") }
-    let from = start_of(args) + 1
-    let n = k.arity(v)
-    let ty = verify(mut k, s, h)?
-    let known = in_common(k, h, v, n)
+// The type of `h` applied to the `n` arguments in `args`, all of which are checked.
+@inline
+priv fn verify_application(mut k: Machine, s: Store, h: u32, args: u32, n: u64) -> u32 fails { Problem } {
+    let from = start_of(args).wrapping_add(1)
+    let ty = k.recs[h.to_u64()].memo.ty
+    if (k.recs[h.to_u64()].memo.flags & CHECKED) == 0 { ty = verify_new(mut k, s, h)? }
+    let known = in_common(k, h, args, n)
     let base = k.stack.height
     let i: u64 = 0
     while i < n {
-        let w = k.whnf(s, ty)?
+        let w = ty
+        // Nearly always this is a function type already.
+        if !(k.at(w) is .Pi(_, _) | .PiOf(_, _)) { w = k.whnf(s, ty)? }
         let (p, env, of) = match k.at(w) {
             .Pi(t, e) => (t, e, false),
             .PiOf(t, e) => (t, e, true),
             _ => { fail bad("function expected") },
         }
-        let g = enter(mut k, s, p, env)?
+        let f = enter(mut k, s, p, env)?
         let j = i
-        push_cells(mut k, from + i, n - i)?
+        push_cells(mut k, from.wrapping_add(i), n.wrapping_sub(i))?
         let b = p
         let tag: Form = if of { .Lam } else { .Pi }
         while i < known && s.rows[b.to_u64()].tag == tag {
             b = s.rows[b.to_u64()].second
-            i += 1
+            i = i.wrapping_add(1)
         }
-        // The frame of the next domain. Its argument stands just above.
-        let f = g.with(i - j)
+        // The frame of the next domain ends at `at`. Its argument stands just above.
+        let at = f.at.wrapping_add(i.wrapping_sub(j))
         while i < n {
             let row = s.rows[b.to_u64()]
             if row.tag != tag { break }
             let (dom, rest) = row.parts()
-            if !fits(mut k, s, k.place(f.at.wrapping_add(1)), dom, f)? { fail bad("argument has the wrong type") }
+            let a = k.place(at.wrapping_add(1))
+            if !fits_at_once(k, s, a, dom, at, f.context) {
+                f.at = at
+                if !fits(mut k, s, a, dom, f)? { fail bad("argument has the wrong type") }
+            }
             b = rest
-            i += 1
-            f.at = f.at.wrapping_add(1)
+            i = i.wrapping_add(1)
+            at = at.wrapping_add(1)
         }
         if i == j { fail bad("function expected") }
+        f.at = at
         ty = if of && ready(k, w, i - j) { k.recs[w.to_u64()].memo.delta } else { result(mut k, s, b, f, of)? }
         k.stack.truncate(base)
     }
-    k.applied[h.to_u64() & (APPLIED - 1)] = (h, v)
+    k.applied[h.to_u64() & (APPLIED - 1)] = (h, args)
     ty
+}
+
+// Has `a` been checked, and is its type at first sight the domain `dom`? That is
+// a variable, a constant or a sort for more than half of all arguments.
+@inline(always)
+priv fn fits_at_once(k: Machine, s: Store, a: u32, dom: u32, at: u64, context: u32) -> bool {
+    let m = k.recs[a.to_u64()].memo
+    if (m.flags & CHECKED) == 0 { return false }
+    let d = s.rows[dom.to_u64()]
+    match d.tag {
+        .Var => d.first < 63 && k.place(at.wrapping_sub(d.first.to_u64())) == m.ty,
+        .Const | .Sort => {
+            let c: u32 = if d.has_levels() { context } else { 0 }
+            let (have, x) = k.constants[fixed_slot(dom, c)]
+            have == pair(dom, c) && x == m.ty
+        },
+        _ => false,
+    }
 }
 
 // Check value `a` against the type that `dom` is in this frame.

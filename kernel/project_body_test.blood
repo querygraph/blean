@@ -21,7 +21,7 @@ test "selecting a field respects the frame and leaves the whole record alone" {
     let d = s.declare(Decl { name: swap, kind: .Def, params, ty: a, body })?
     let k = Machine { fence: MACHINE_FUEL }
     k.reset(s)
-    k.limit = d + 1
+    k.limit = d
     let val = k.intern(.Const(swap, k.level_list([0])))?
     let left = k.intern(.Nat(13))?
     let right = k.intern(.Nat(27))?
@@ -29,13 +29,13 @@ test "selecting a field respects the frame and leaves the whole record alone" {
     let two = k.join_one(one, right)?
     let three = k.join_one(two, right)?
     k.stack.push(left)?
+    // Not known yet. Until the machine is emptied the limit only grows.
+    assert project_body(mut k, s, family, 0, two)? == NONE
+    k.limit = d + 1
     assert project_body(mut k, s, family, 0, one)? == NONE
     assert project_body(mut k, s, family, 0, three)? == NONE
     assert project_body(mut k, s, family, 2, two)? == NONE
     assert project_body(mut k, s, ctor, 0, two)? == NONE
-    k.limit = d
-    assert project_body(mut k, s, family, 0, two)? == NONE
-    k.limit = d + 1
     let proj = k.intern(.Proj(family, 0, two))?
     assert k.core(s, proj, true)? == proj
     assert k.whnf(s, proj)? == right

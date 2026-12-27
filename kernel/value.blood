@@ -1207,17 +1207,27 @@ pub fn Machine.close(mut k: Machine, s: Store, child: u32, f: Frame) -> u32 fail
         && ((mask >> 63) == 0 || wide_of(mut k, s, child)? == wide_of(mut k, s, f.term)?) { return f.env }
     if (mask >> 63) != 0 || mask.popcount() >= CELLS { return close_long(mut k, s, child, f)? }
     let xs: [u32; 16] = [0; 16]
-    xs[0] = if parametric { f.context } else { 0 }
+    let context = if parametric { f.context } else { 0 }
+    xs[0] = context
     let n = mask.popcount() + 1
+    if n == 1 && context == 0 { return 0 }
+    // The variables from the last cell on, which is the order of `short_env`.
+    let h = start_hash(n)
+    let all: u32 = 0
+    let one: u64 = 1
     let rest = mask
-    for j in 1..n {
-        let v = near(k, f, rest.trailing_zeros())
+    let j = n
+    while rest != 0 {
+        let i = 63 - rest.leading_zeros()
+        rest = rest ^ (one << (i & 63))
+        j = j.wrapping_sub(1)
+        let v = near(k, f, i)
         if v == 0 { fail bad("unbound variable") }
-        xs[j] = v
-        rest = rest & rest.wrapping_sub(1)
+        xs[j & 15] = v
+        h = fold_cell(h, v)
+        all = all | v
     }
-    if n == 1 && xs[0] == 0 { return 0 }
-    short_env(mut k, xs, n)?
+    hashed_env(mut k, xs, n, end_hash(fold_cell(h, context)), all | context)?
 }
 
 @inline(never)
@@ -1989,10 +1999,52 @@ pub fn Machine.family(k: Machine, s: Store, name: u32) -> u32 {
     if d < k.sealed && k.kind(s, d) == .Inductive { s.decls[d.to_u64()].extra } else { NONE }
 }
 
-pub fn Machine.constructor(k: Machine, s: Store, v: u32) -> u32 {
-    let .Const(name, _) = k.at(k.head(v)) else { return NONE }
+pub fn Machine.constructor(mut k: Machine, s: Store, v: u32) -> u32 {
+    let h = k.head(v)
+    if (k.does(s, h) & MAKES) != 0 { s.decls[k.declared(h).to_u64()].extra } else { NONE }
+}
+
+// What a constant does at the head of an application. Its value keeps this and its
+// declaration in places of the memo that only applications use. A constant that is
+// not known is asked for again each time, since a later declaration may know it.
+priv const KNOWN: u32 = 1
+// A definition or a theorem, with the right number of levels.
+priv const UNFOLDS: u32 = 2
+// A recursor, or an operation on quotients.
+priv const BY_RULE: u32 = 4
+// Maybe a native operation.
+priv const COMPUTES: u32 = 8
+priv const MAKES: u32 = 16
+// Its body neither projects nor takes cases. This is seen when it is first unfolded.
+priv const ORDINARY: u32 = 32
+
+// Nothing for a value that is no constant.
+@inline
+pub fn Machine.does(mut k: Machine, s: Store, h: u32) -> u32 {
+    let .Const(name, us) = k.at(h) else { return 0 }
+    let r = k.recs[h.to_u64()].memo.cheap
+    if r != 0 { r } else { look_up(mut k, s, h, name, us) }
+}
+
+// The declaration of a constant that is known.
+@inline
+pub fn Machine.declared(k: Machine, h: u32) -> u32 { k.recs[h.to_u64()].memo.core }
+
+@inline(never)
+priv fn look_up(mut k: Machine, s: Store, h: u32, name: u32, us: u32) -> u32 {
     let d = k.find(s, name)
-    if k.kind(s, d) == .Constructor { s.decls[d.to_u64()].extra } else { NONE }
+    if d == NONE { return COMPUTES }
+    let r = KNOWN | (match s.decls[d.to_u64()].kind {
+        .Def | .Theorem => if s.lists[s.decls[d.to_u64()].params.to_u64()].len() == k.lists[us.to_u64()].len() { UNFOLDS } else { 0 },
+        .Recursor | .QuotLift | .QuotInd => BY_RULE,
+        .Constructor => MAKES,
+        _ => 0,
+    })
+    if name == s.known.succ || name == s.known.size || name == s.known.get { r = r | COMPUTES }
+    for o in k.ops { if o == name { r = r | COMPUTES } }
+    k.recs[h.to_u64()].memo.core = d
+    k.recs[h.to_u64()].memo.cheap = r
+    r
 }
 
 pub fn Machine.number(mut k: Machine, s: Store, n: std.bigint.BigInt) -> u32 fails { Problem } {

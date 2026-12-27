@@ -201,8 +201,9 @@ priv fn project_body(mut k: Machine, s: Store, name: u32, i: u32, x: u32) -> u32
     if m.full != 0 || m.delta != 0 { return NONE }
     let .App(h, _) = k.at(x) else { return NONE }
     let .Const(fn_name, us) = k.at(h) else { return NONE }
-    let d = k.find(s, fn_name)
-    if k.kind(s, d) != .Def { return NONE }
+    if (k.does(s, h) & UNFOLDS) == 0 { return NONE }
+    let d = k.declared(h)
+    if s.decls[d.to_u64()].kind != .Def { return NONE }
     // The ordinary path tries native_step before unfolding. Leave every
     // possible native head to it, including the operations on bytes.
     let n = k.arity(x)
@@ -212,7 +213,6 @@ priv fn project_body(mut k: Machine, s: Store, name: u32, i: u32, x: u32) -> u32
            s.names[fn_name.to_u64()].parent == s.known.nat { return NONE }
     }
     let decl = s.decls[d.to_u64()]
-    if k.lists[us.to_u64()].len() != s.lists[decl.params.to_u64()].len() { return NONE }
     let root = decl.body
     if s.rows[root.to_u64()].bits != 0 { return NONE }
     let t = root
@@ -293,9 +293,8 @@ priv fn find_field(mut k: Machine, s: Store, name: u32, i: u32, x: u32) -> (u32,
 priv fn head_step(mut k: Machine, s: Store, v: u32, cheap: bool) -> u32 fails { Problem } {
     let h = k.head(v)
     match k.at(h) {
-        .Const(name, _) => {
-            let d = k.find(s, name)
-            if !(k.kind(s, d) is .Recursor | .QuotLift | .QuotInd) { return NONE }
+        .Const(_, _) => {
+            if (k.does(s, h) & BY_RULE) == 0 { return NONE }
             let base = k.stack.height
             let (_, n) = k.unpack(v)?
             let r = eliminate_value(mut k, s, h, base, n)?
@@ -336,12 +335,9 @@ pub fn Machine.core(mut k: Machine, s: Store, v: u32, cheap: bool) -> u32 fails 
     let m = k.recs[first.to_u64()].memo
     if m.core != 0 { return m.core }
     if cheap && m.cheap != 0 { return m.cheap }
-    if k.at(k.head(first)) is .Const(name, _) {
-        // No other constant takes a step, in either mode.
-        if !(k.kind(s, k.find(s, name)) is .Recursor | .QuotLift | .QuotInd) {
-            k.recs[first.to_u64()].memo.core = first
-            return first
-        }
+    if rests(mut k, s, first) {
+        k.recs[first.to_u64()].memo.core = first
+        return first
     }
     deeper(mut k)?
     let cur = first
@@ -354,6 +350,7 @@ pub fn Machine.core(mut k: Machine, s: Store, v: u32, cheap: bool) -> u32 fails 
         let seen = k.recs[cur.to_u64()].memo
         if seen.core != 0 { cur = seen.core; break }
         if cheap && seen.cheap != 0 { cur = seen.cheap; break }
+        if rests(mut k, s, cur) { break }
     }
     higher_up(mut k)
     if first != cur { k.merge(first, cur) }
@@ -371,12 +368,17 @@ pub fn Machine.core(mut k: Machine, s: Store, v: u32, cheap: bool) -> u32 fails 
 }
 
 // The row of the definition or theorem that unfolds at the head, or NONE.
-pub fn Machine.unfolds(k: Machine, s: Store, v: u32) -> u32 {
-    let .Const(name, us) = k.at(k.head(v)) else { return NONE }
-    let d = k.find(s, name)
-    if !(k.kind(s, d) is .Def | .Theorem) { return NONE }
-    if s.lists[s.decls[d.to_u64()].params.to_u64()].len() != k.lists[us.to_u64()].len() { return NONE }
-    d
+@inline
+pub fn Machine.unfolds(mut k: Machine, s: Store, v: u32) -> u32 {
+    let h = k.head(v)
+    if (k.does(s, h) & UNFOLDS) != 0 { k.declared(h) } else { NONE }
+}
+
+// Is a constant at the head that takes no step without being unfolded?
+@inline
+priv fn rests(mut k: Machine, s: Store, v: u32) -> bool {
+    let h = k.head(v)
+    k.at(h) is .Const(_, _) && (k.does(s, h) & BY_RULE) == 0
 }
 
 // The projections of a structure are definitions like `fun p q x => x.1`. For such
@@ -418,24 +420,29 @@ pub fn Machine.unfold(mut k: Machine, s: Store, v: u32, d: u32) -> u32 fails { P
     tick(mut k)?
     let h = k.head(v)
     let .Const(_, us) = k.at(h) else { return v }
-    let p = k.projectors[d.to_u64()]
-    if p == 0 { p = projector(mut k, s, d) }
-    if p != NO_PROJECTION && k.arity(v) >= p & 255 {
-        let r = unfold_projection(mut k, s, v, p)?
-        k.recs[v.to_u64()].memo.delta = r
-        k.merge(v, r)
-        return r
+    let ordinary = (k.recs[h.to_u64()].memo.cheap & ORDINARY) != 0
+    if !ordinary {
+        let p = projects(mut k, s, d)
+        if p != NO_PROJECTION && k.arity(v) >= p & 255 {
+            let r = unfold_projection(mut k, s, v, p)?
+            k.recs[v.to_u64()].memo.delta = r
+            k.merge(v, r)
+            return r
+        }
     }
     let value = k.recs[h.to_u64()].memo.delta
     if value == 0 {
         let decl = s.decls[d.to_u64()]
         value = instance_value(mut k, s, decl.body, decl.params, us)?
         k.recs[h.to_u64()].memo.delta = value
+        if k.does(s, h) != COMPUTES && projects(mut k, s, d) == NO_PROJECTION && cases_of(mut k, s, d) == NOT_CASES {
+            k.recs[h.to_u64()].memo.cheap = k.recs[h.to_u64()].memo.cheap | ORDINARY
+        }
     }
     if h == v { return value }
     let base = k.stack.height
     let (_, n) = k.unpack(v)?
-    let r = by_cases(mut k, s, d, value, base, n)?
+    let r = if ordinary { NONE } else { by_cases(mut k, s, d, value, base, n)? }
     if r == NONE { k.stack.truncate(base + n); r = k.apply(s, value, base, n)? }
     k.stack.truncate(base)
     k.recs[v.to_u64()].memo.delta = r
@@ -510,14 +517,26 @@ priv fn whnf_new(mut k: Machine, s: Store, v: u32) -> u32 fails { Problem } {
     deeper(mut k)?
     let cur = first
     loop {
-        cur = k.core(s, cur, false)?
+        if !rests(mut k, s, cur) {
+            cur = k.core(s, cur, false)?
+            // Still no constant, or one whose rule does not apply.
+            if !rests(mut k, s, cur) {
+                let known = k.recs[cur.to_u64()].memo.full
+                if known != 0 { cur = known }
+                break
+            }
+        }
         let known = k.recs[cur.to_u64()].memo.full
         if known != 0 { cur = known; break }
-        let r = k.native_step(s, cur)?
-        if r != NONE { cur = r; break }
-        let d = k.unfolds(s, cur)
-        if d == NONE { break }
-        let next = along_chain(mut k, s, cur, d)?
+        let h = k.head(cur)
+        let does = k.does(s, h)
+        if (does & COMPUTES) != 0 {
+            let r = k.native_step(s, cur)?
+            if r != NONE { cur = r; break }
+        }
+        if (does & UNFOLDS) == 0 { break }
+        let d = k.declared(h)
+        let next = if (does & ORDINARY) != 0 { NONE } else { along_chain(mut k, s, cur, d)? }
         if next == NONE { next = k.unfold(s, cur, d)? }
         cur = k.force(s, next)?
         tick(mut k)?
@@ -540,7 +559,8 @@ priv fn literal_value(mut k: Machine, s: Store, v: u32) -> u32 fails { Problem }
 
 // A native operation on literals, or NONE. See natural.blood.
 pub fn Machine.native_step(mut k: Machine, s: Store, v: u32) -> u32 fails { Problem } {
-    if !(k.at(v) is .App(_, _)) { return NONE }
+    let .App(h, _) = k.at(v) else { return NONE }
+    if (k.does(s, h) & COMPUTES) == 0 { return NONE }
     if s.known.nat == NONE || (k.recs[v.to_u64()].memo.flags & PLAIN) != 0 { return NONE }
     let r = native_value(mut k, s, v)?
     if r == NONE { k.recs[v.to_u64()].memo.flags = k.recs[v.to_u64()].memo.flags | PLAIN }

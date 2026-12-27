@@ -7,6 +7,7 @@ axiom marker : Nat
 axiom Marker : Type
 axiom Has : Nat → Prop
 axiom size {α : Type} (_ : List α) : Nat
+axiom Hold : Type → Type
 /- Here a marker goes away when the type is reduced. -/
 def Gone (_ : Nat) : Type := Nat
 def Kind (_ : Type) : Type 1 := Type
@@ -31,3 +32,10 @@ inductive Upper | one (t : Lower) (h : Gone marker) : Upper | two : Upper
 inductive Lower | mk (n : Nat) : Lower
 end
 inductive Index : Has marker → Type | mk (h : Has marker) : Index h
+/- A family may not take the place of `Marker` in these, although every
+recursor stays the same. -/
+inductive Under | mk (f : Marker → Nat) : Under | nil : Under
+inductive Deep | mk (f : (Marker → Nat) → Nat) : Deep | nil : Deep
+inductive Held | mk (x : Hold Marker) : Held | nil : Held
+inductive At : Type → Type | mk : At Marker
+inductive Small : Type | mk (x : Marker) : Small
