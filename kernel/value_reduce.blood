@@ -120,8 +120,9 @@ priv fn expand_value(mut k: Machine, s: Store, r: Recursor, major: u32) -> u32 f
 // Is the family's result sort written as one that is never Prop?
 priv fn never_prop(s: Store, row: u32) -> bool {
     let t = s.decls[s.inductives[row.to_u64()].decl.to_u64()].ty
-    while s.rows[t.to_u64()].node is .Pi(_, b) { t = b }
-    let .Sort(l) = s.rows[t.to_u64()].node else { return false }
+    while s.rows[t.to_u64()].tag == .Pi { t = s.rows[t.to_u64()].second }
+    if s.rows[t.to_u64()].tag != .Sort { return false }
+    let l = s.rows[t.to_u64()].first
     s.levels[l.to_u64()] is .Succ(_)
 }
 
@@ -213,10 +214,11 @@ priv fn project_body(mut k: Machine, s: Store, name: u32, i: u32, x: u32) -> u32
     let decl = s.decls[d.to_u64()]
     if k.lists[us.to_u64()].len() != s.lists[decl.params.to_u64()].len() { return NONE }
     let root = decl.body
-    if (s.rows[root.to_u64()].loose & LOOSE) != 0 { return NONE }
+    if s.rows[root.to_u64()].bits != 0 { return NONE }
     let t = root
     for _ in 0..n {
-        let .Lam(_, b) = s.rows[t.to_u64()].node else { return NONE }
+        if s.rows[t.to_u64()].tag != .Lam { return NONE }
+        let b = s.rows[t.to_u64()].second
         t = b
     }
     // Bound both walks over the application before starting either.
@@ -236,7 +238,7 @@ priv fn project_body(mut k: Machine, s: Store, name: u32, i: u32, x: u32) -> u32
     defer { k.stack.truncate(base); k.room = room }
     spend(mut k, 4)
     deeper(mut k)?
-    let env = if (s.rows[root.to_u64()].loose & HAS_LEVELS) == 0 { 0 } else { k.context(decl.params, us)? }
+    let env = if !s.rows[root.to_u64()].has_levels() { 0 } else { k.context(decl.params, us)? }
     let _ = k.unpack(x)
     let f = enter_with(mut k, s, root, env, base, n)
     k.delay(s, field, f)?
@@ -449,9 +451,10 @@ priv fn native_value(mut k: Machine, s: Store, v: u32) -> u32 fails { Problem } 
         }
     }
     let (p, q) = (k.big(s, a), k.big(s, b))
+    if refuses(op, p, q) || (op == 3 || op == 12) && exceeds(op, p, q) { k.refused = true; fail limit("literal size") }
     spend(mut k, effort(op, p, q))
     tick(mut k)?
-    let r = compute(op, p, q)?
-    if r.bit_len() > MAX_BITS { fail limit("literal size") }
+    let r = try { compute(op, p, q)? } catch { Problem { why } => { k.refused = true; fail Problem { why } } }
+    if r.bit_len() > MAX_BITS { k.refused = true; fail limit("literal size") }
     k.number(s, r)?
 }

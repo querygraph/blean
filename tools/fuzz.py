@@ -4,7 +4,7 @@ Three kinds of trial, in equal numbers unless --kind says otherwise:
 
   corrupt  Change a few references. The two kernels must agree.
   layout   Rewrite records without changing what they mean: other key orders,
-           spaces, ids with gaps. The verdict must stay that of the original.
+           spaces and, in 3.1, ids with gaps. Keep the original verdict.
            Half of these are also corrupted, and a few repeat an id or refer
            forward, which must not be accepted.
   text     Remove, double or replace a byte, a number or a word, or a line. The
@@ -12,8 +12,8 @@ Three kinds of trial, in equal numbers unless --kind says otherwise:
            refuses.
 
 With --lean COMMAND, stock Lean checks each input too, and must accept
-whatever BLean accepts. Its version must match the exports. It reads only
-consecutive ids, so these runs leave gaps out.
+whatever BLean accepts. Its version must match the exports. These runs leave the ids
+consecutive except in tests of malformed input.
 
 Exit code: 0 if every trial finished and agreed, 1 for a disagreement or a
 crash, 2 if nothing disagreed but some trials did not finish.
@@ -95,7 +95,7 @@ def ordered(x):
 def layout(lines, rng, gaps=True):
     """The same export, written differently."""
     rows = [ordered(json.loads(l)) for l in lines if l.strip()]
-    if gaps and rng.random() < 0.3:
+    if gaps and rows[0]["meta"]["format"]["version"] == "3.1.0" and rng.random() < 0.3:
         step = {k: rng.choice((1, 2, 3, 5000)) for k in "nle"}
         rows = [renumber(r, {k: (lambda x, s=step[k]: x * s) for k in "nle"}) for r in rows]
     # The first declarations of an export are an export too. This way any
@@ -122,7 +122,11 @@ def layout(lines, rng, gaps=True):
 
 
 def broken_ids(lines, rng):
-    """Repeat an id, or use one before it is defined."""
+    """Repeat an id, or use one before it is defined. In 3.2 a gap is an error too."""
+    if json.loads(lines[0])["meta"]["format"]["version"] == "3.2.0" and rng.random() < 0.25:
+        # Insert an unused term so the gap is the only reason to reject it.
+        lines.insert(1, b'{"ie":1,"sort":0}')
+        return lines
     rows = [i for i, l in enumerate(lines) if re.search(rb'"i[nel]" ?:', l)]
     if len(rows) < 2:
         return None

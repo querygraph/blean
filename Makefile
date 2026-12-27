@@ -7,16 +7,19 @@ all: blean
 bootstrap:
 	sh tools/bootstrap.sh
 
-blean: $(wildcard *.blood kernel/*.blood)
-	blood build -o ./blean
+blean: tools/blood.sh $(wildcard *.blood kernel/*.blood .tools/blood)
+	sh tools/blood.sh build -o "$(CURDIR)/blean"
 
 test: blean
-	blood test
+	sh tools/blood.sh test
 	python3 tests/test_cli.py
 	python3 tests/test_native.py
 	python3 tests/test_nested.py
 	python3 tests/test_copies.py
 	python3 tests/test_sets.py
+	python3 tests/test_binders.py
+	python3 tests/test_local_bindings.py
+	python3 tests/test_repeats.py
 	python3 tests/test_stuck.py
 	python3 tests/test_domains.py
 
@@ -41,10 +44,10 @@ PROFDATA ?= $(if $(filter Darwin,$(shell uname -s)),xcrun llvm-profdata,llvm-pro
 
 pgo:
 	rm -rf build/pgo && mkdir -p build/pgo
-	blood build --release --lto=thin --pgo generate=$(CURDIR)/build/pgo/raw -o build/pgo/blean-train
-	build/pgo/blean-train native -j 8 $(PGO_TRAIN)
+	sh tools/blood.sh build --release --lto=thin --pgo "generate=$(CURDIR)/build/pgo/raw" -o "$(CURDIR)/build/pgo/blean-train"
+	build/pgo/blean-train native -j 8 "$(PGO_TRAIN)"
 	$(PROFDATA) merge -o build/pgo/blean.profdata build/pgo/raw/*.profraw
-	blood build --release --lto=thin --pgo use=$(CURDIR)/build/pgo/blean.profdata -o ./blean
+	sh tools/blood.sh build --release --lto=thin --pgo "use=$(CURDIR)/build/pgo/blean.profdata" -o "$(CURDIR)/blean"
 
 # The Arena's small cases as files, checked against its hashes.
 corpus: build/current/good

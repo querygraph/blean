@@ -1,8 +1,8 @@
 namespace blean.kernel
 
 // A strict reader for lean4export's NDJSON. One record per line, keys in
-// any order, no unknown or repeated keys, ids in any order as long as
-// every reference is to an earlier record.
+// any order, no unknown or repeated keys. References must be to earlier
+// records. In format 3.2 each kind of id counts up in order.
 
 // Record ids are dense in practice. Anything far away goes to a map.
 pub struct Ids {
@@ -236,8 +236,7 @@ pub fn load(b: [u8]) -> Store fails { Problem } {
     while at < b.len() {
         let end = std.bytes.find_byte(b, at, b.len(), 10)
         let line = b[at..end]
-        let p: u64 = 0
-        if !finished(line, mut p) { record(mut l, line)? }
+        record(mut l, line)?
         at = end + 1
     }
     if !l.started { fail bad("empty export") }
@@ -281,6 +280,18 @@ priv fn record(mut l: Loader, b: [u8]) fails { Problem } {
         header(mut l, b, value)?
         l.started = true
         return
+    }
+    // The 3.1 reader accepts sparse ids. In 3.2 the only next id is
+    // the count of preceding records of that kind (including id zero
+    // for the anonymous name and level zero). Count ids before interning.
+    if !l.store.legacy && kind != 0 {
+        let expected = match kind {
+            101 => l.exprs.dense.len(),
+            110 => l.names.dense.len(),
+            _ => l.levels.dense.len(),
+        }
+        if id < expected { fail bad("duplicate id") }
+        if id > expected { fail bad("out of order id") }
     }
     match kind {
         101 => {
@@ -338,10 +349,21 @@ priv fn header(mut l: Loader, b: [u8], at: u64) fails { Problem } {
         if peek(b, mut p) == 44 { p += 1; continue }
         break
     }
-    if version == "3.2.0" { l.store.legacy = false }
+    if version == "3.2.0" {
+        // Lean 4.38 validates string escapes even in unused metadata.
+        // The structural pass only skipped over the quoted strings.
+        let i = at
+        while i < b.len() {
+            if b[i] == 34 { let _ = text(b, mut i)? } else { i += 1 }
+        }
+        l.store.legacy = false
+    }
     else if version == "3.1.0" { l.store.legacy = true }
     else { fail problem("unsupported export format $version", true) }
 }
+
+// Lean stores one plus the maximum free index in twenty bits.
+priv const BVAR_LIMIT: u64 = 1048575
 
 priv fn expression(mut l: Loader, b: [u8], x: u64, y: u64, at: u64) -> u32 fails { Problem } {
     let p = at
@@ -364,14 +386,14 @@ priv fn expression(mut l: Loader, b: [u8], x: u64, y: u64, at: u64) -> u32 fails
         .Const(name, l.store.list(move us))
     } else if same(b, x, y, "bvar") {
         let i = number_at(b, at)?
-        if i >= 1000000000 { fail limit("bound variable") }
+        if i >= BVAR_LIMIT { fail bad("too many bound variables") }
         .Var(i.to_u32())
     } else if same(b, x, y, "sort") { .Sort(l.levels.get(number_at(b, at)?)?) }
     else if same(b, x, y, "letE") {
         let f = object(b, mut p, ["type", "value", "body", "name", "nondep"])?
         let _ = l.names.get(number_at(b, f[3])?)?
-        let _ = flag_at(b, f[4])?
-        .Let(l.exprs.get(number_at(b, f[0])?)?, l.exprs.get(number_at(b, f[1])?)?, l.exprs.get(number_at(b, f[2])?)?)
+        let have = flag_at(b, f[4])?
+        local_binding(have, l.exprs.get(number_at(b, f[0])?)?, l.exprs.get(number_at(b, f[1])?)?, l.exprs.get(number_at(b, f[2])?)?)
     } else if same(b, x, y, "proj") {
         let f = object(b, mut p, ["typeName", "idx", "struct"])?
         .Proj(l.names.get(number_at(b, f[0])?)?, small_at(b, f[1])?, l.exprs.get(number_at(b, f[2])?)?)
@@ -404,7 +426,7 @@ priv fn closed(mut l: Loader, b: [u8], at: u64) -> u32 fails { Problem } {
     let t = l.exprs.get(number_at(b, at)?)?
     // While rows are built elsewhere, this is checked once they are here.
     if l.apart { l.closed.push(t); return t }
-    if (l.store.rows[t.to_u64()].loose & LOOSE) != 0 { fail bad("loose bound variable in a declaration") }
+    if l.store.rows[t.to_u64()].bits != 0 { fail bad("loose bound variable in a declaration") }
     t
 }
 
@@ -587,16 +609,32 @@ priv fn block(mut l: Loader, b: [u8], at: u64) fails { Problem } {
 }
 
 // Resolve what refers to rows, and give built-in names their meaning.
+// In 4.37 replay leaves these three names out of the declaration map
+// and checks them against the quotient package afterwards. A declaration
+// of another kind cannot supply one. A name alone is harmless. 4.38
+// replays ordinary definitions under those names.
+priv fn legacy_quotients(s: Store) fails { Problem } {
+    let q = s.child(0, "Quot")
+    if q == NONE { return }
+    for (suffix, kind) in [("mk", Kind.QuotMk), ("lift", Kind.QuotLift), ("ind", Kind.QuotInd)] {
+        let name = s.child(q, suffix)
+        if name == NONE { continue }
+        let d = s.decl_of[name.to_u64()]
+        if d != 0 && s.decls[(d - 1).to_u64()].kind != kind { fail bad("wrong quotient constant") }
+    }
+}
+
 priv fn finish(mut s: Store) fails { Problem } {
+    if s.legacy { legacy_quotients(s)? }
     for i in 0..s.recursors.len() {
         let r = s.recursors[i]
         let ty = s.decls[r.decl.to_u64()].ty
         let n = (r.np + r.motives + r.minors + r.ni).to_u64()
-        for _ in 0..n { if s.rows[ty.to_u64()].node is .Pi(_, b) { ty = b } }
-        let .Pi(major, _) = s.rows[ty.to_u64()].node else { fail bad("recursor type has too few binders") }
+        for _ in 0..n { if s.term(ty) is .Pi(_, b) { ty = b } }
+        let .Pi(major, _) = s.term(ty) else { fail bad("recursor type has too few binders") }
         let h = major
-        while s.rows[h.to_u64()].node is .App(f, _) { h = f }
-        let .Const(name, _) = s.rows[h.to_u64()].node else { fail bad("recursor without a major premise") }
+        while s.term(h) is .App(f, _) { h = f }
+        let .Const(name, _) = s.term(h) else { fail bad("recursor without a major premise") }
         let d = s.decl_of[name.to_u64()]
         if d == 0 || s.decls[(d - 1).to_u64()].kind != .Inductive { fail bad("recursor without a major premise") }
         s.recursors[i].major = s.decls[(d - 1).to_u64()].extra

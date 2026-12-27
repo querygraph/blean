@@ -1,8 +1,8 @@
 namespace blean.kernel
 
-// Every record is one task. A task sees only earlier declarations, starts
-// from empty caches and has a fixed budget, so its verdict depends on the
-// file alone. The first failing task in file order decides the result.
+// Every record is one task. A declaration sees only earlier declarations.
+// Workers share the store and schedule. The first failing task in file
+// order decides the result.
 pub struct Work {
     store: Store,
     next: std.sync.Atomic<u64>,
@@ -19,6 +19,8 @@ pub struct Work {
     order: Vec<u32> = [],
     ends: Vec<u64> = [],
     cursors: Vec<std.sync.Atomic<u64>> = [],
+    // By file position. Empty for the reference pass.
+    repeated: Vec<bool> = [],
     // Opens once the first task is done. What the fast kernel left behind is
     // mostly decided by its first task, so no one starts a later one before.
     first: std.sync.Latch,
@@ -240,6 +242,7 @@ priv fn work(move j: Job) -> Outcome {
             if w.mode.reference && at > w.failed.load(.Relaxed) { break }
             out.tasks += 1
             if !w.mode.reference && w.wasted.load(.Relaxed) > PATIENCE { out.left.push(at); continue }
+            if !w.mode.reference && w.repeated[at] { continue }
             let t = w.store.tasks[at]
             try {
                 if w.mode.reference || !accepts(mut m, w.store, t)? { k.decide(w.store, t)? }
@@ -301,6 +304,42 @@ pub fn print_digests(file: str) -> str needs { std.sys.Fs, std.sys.Threads } fai
     }
 }
 
+// The name of a definition, theorem or opaque constant does not enter
+// its own check. Identical obligations with identical universe parameters
+// only need the first check. A later task sees all earlier constants, with
+// unchanged meanings. The first task stays on the schedule even if a
+// later one runs first. If it fails, the file still fails there.
+//
+// Look only at actual tasks, in file order. One candidate per slot keeps
+// the work bounded even on many collisions. A collision can only miss a
+// repeat. Neither the hash nor the comparison of names decides a match.
+priv fn repeats(s: Store) -> Vec<bool> {
+    let n = s.tasks.len()
+    let out: Vec<bool> = Vec.filled(n, false)
+    let size: u64 = 64
+    while size < n && size < 262144 { size *= 2 }
+    let slots: Vec<u32> = Vec.filled(size, NONE)
+    let mask = size - 1
+    for i in 0..n {
+        let .Declare(id) = s.tasks[i] else { continue }
+        let d = s.decls[id.to_u64()]
+        if d.safety != .Safe || !(d.kind is .Theorem | .Def | .Opaque) { continue }
+        let key = (d.ty.to_u64() | (d.body.to_u64() << 32)) ^ (d.params.to_u64() << 17)
+        let h = key.wrapping_mul(0x9e37_79b9_7f4a_7c15)
+        let j = (h >> 32) & mask
+        let prev = slots[j]
+        if prev != NONE && prev < id {
+            let e = s.decls[prev.to_u64()]
+            if e.ty == d.ty && e.body == d.body && e.params == d.params && e.kind == d.kind {
+                out[i] = true
+                continue
+            }
+        }
+        slots[j] = id
+    }
+    out
+}
+
 // Run the chosen tasks and return the outcome of all of them.
 priv fn run(move store: Store, workers: u64, mode: Mode, move chosen: Vec<u64>, mut notes: str) -> Outcome
     needs { std.sys.Threads } fails { Problem, std.sys.IoError } {
@@ -317,7 +356,9 @@ priv fn run(move store: Store, workers: u64, mode: Mode, move chosen: Vec<u64>, 
         cursors.push(std.sync.Atomic.new(start))
         start = end
     }
+    let repeated: Vec<bool> = if mode.reference { [] } else { repeats(ready) }
     let shared = Shared.new(Work {
+        repeated: move repeated,
         order: move order, ends: move ends, cursors: move cursors,
         store: move ready, next: std.sync.Atomic.new(0u64), grain: batch_size(tasks, wanted),
         failed: std.sync.Atomic.new(18446744073709551615u64),

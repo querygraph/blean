@@ -1,0 +1,135 @@
+namespace blean.kernel
+
+test "packed rows preserve bounds, level flags and two uses" {
+    let s = Store.new(false)
+    let u = s.level(.Param(0))
+    let sort = s.append(.Sort(u))?
+    let plain = s.append(.Sort(0))?
+    let one: u64 = 1
+    for index in [0u32, 1, 29, 30, 31, 32, 62, 63, 64, 65, 96, 127, 128, 10000, LOOSE - 2] {
+        let v = s.append(.Var(index))?
+        let mask = one << std.num.min(index, 63).to_u64()
+        assert s.mask_of(s.rows[v.to_u64()]) == mask
+        assert s.flags_at(v.to_u64()) == index + 1
+        let app = s.append(.App(sort, v))?
+        assert s.mask_of(s.rows[app.to_u64()]) == mask
+        assert s.flags_at(app.to_u64()) == ((index + 1) | HAS_LEVELS)
+        assert s.rows[v.to_u64()].uses() == 1
+        let inside = s.append(.App(app, v))?
+        let b = s.append(.Lam(plain, inside))?
+        assert s.flags_at(b.to_u64()) == (index | HAS_LEVELS)
+        let wanted = if index == 0 { 0u64 } else { one << std.num.min(index - 1, 63).to_u64() }
+        if index < 64 { assert s.mask_of(s.rows[b.to_u64()]) == wanted }
+        else { assert (s.mask_of(s.rows[b.to_u64()]) & wanted) != 0 }
+        let _ = s.append(.App(v, v))?
+        assert s.rows[v.to_u64()].uses() == 2
+        assert s.flags_at(v.to_u64()) == index + 1
+        assert s.rows[inside.to_u64()].args == 2
+    }
+}
+
+test "rows with a third operand keep their exact node and bounds" {
+    let s = Store.new(false)
+    let ty = s.node(.Sort(0))?
+    let x = s.node(.Var(65))?
+    let xx = s.node(.Var(0))?
+    for n in [Node.Let(ty, xx, x), .Have(ty, xx, x), .Let(xx, ty, x), .Proj(3, 1, x), .Proj(1, 3, x)] {
+        let t = s.node(n)?
+        let row = s.rows[t.to_u64()]
+        assert s.unpack(row) == n
+        assert s.node(n)? == t
+        assert s.flags_at(t.to_u64()) == if n is .Let(_, _, _) | .Have(_, _, _) { 65u32 } else { 66u32 }
+    }
+    let r = x
+    for i in 0..66 {
+        r = s.append(.Pi(ty, r))?
+        assert s.flags_at(r.to_u64()).to_u64() == 65 - i
+    }
+    assert s.rows[r.to_u64()].bits == 0
+}
+
+test "the record remains small and an occurrence cannot change the plain size" {
+    assert std.mem.size_of<Row>() == 16
+    let s = Store.new(false)
+    let t = s.append(.Var(0))?
+    let u = s.append(.Const(0, 0))?
+    let a = s.append(.App(u, t))?
+    assert s.rows[a.to_u64()].size() == 2
+    let e = a
+    for _ in 0..10 {
+        e = s.append(.App(e, e))?
+        assert s.rows[a.to_u64()].size() == 2
+    }
+    assert s.rows[e.to_u64()].size() == 2048
+    e = s.append(.App(e, e))?
+    assert s.rows[e.to_u64()].size() == NOT_PLAIN.to_u16()
+}
+
+test "the short arity saturates and the full count does not" {
+    let s = Store.new(false)
+    let x = s.append(.Var(31))?
+    let t = s.append(.Var(0))?
+    for i in 1..514 {
+        t = s.append(.App(t, x))?
+        let row = s.rows[t.to_u64()]
+        assert row.args.to_u64() == std.num.min(i, 255)
+        assert s.arguments(t) == i
+        assert row.size().to_u64() == IF_STUCK.to_u64() + i + 1
+        assert row.has_levels() == false
+    }
+}
+
+test "a chunk and the strict reader count two uses the same way" {
+    let fast = Store.new(false)
+    let strict = Store.new(false)
+    // The parser counts 0, 1, 3, 3. The builder counts 0, 1, 2, 2.
+    let x = fast.append_counted(.Var(0), 3)?
+    let _ = fast.append_counted(.App(x, x), 0)?
+    let y = strict.node(.Var(0))?
+    let _ = strict.node(.App(y, y))?
+    assert fast.rows[x.to_u64()].repeated()
+    assert fast.rows[x.to_u64()].uses() == 2
+    assert graph_difference(fast, strict).is_empty()
+}
+
+test "only a variable at the head needs a check before building the spine" {
+    let s = Store.new(false)
+    let x = s.append(.Var(0))?
+    let c = s.append(.Const(0, 0))?
+    let v = s.append(.App(x, c))?
+    let f = s.append(.App(c, v))?
+    let w = s.append(.App(v, f))?
+    let g = s.append(.App(f, w))?
+    assert s.rows[v.to_u64()].size().to_u32() == IF_STUCK + 2
+    assert s.rows[f.to_u64()].size() == 3
+    assert s.rows[w.to_u64()].size().to_u32() == IF_STUCK + 5
+    assert s.rows[g.to_u64()].size() == 8
+    let proj = s.append(.Proj(0, 0, x))?
+    let h = s.append(.App(g, proj))?
+    assert s.rows[h.to_u64()].size().to_u32() == NOT_PLAIN
+}
+
+test "a shared upper entry must have both the right bound and the right universe flag" {
+    let s = Store.new(false)
+    let u = s.level(.Param(0))
+    let param = s.append(.Sort(u))?
+    let plain = s.append(.Sort(0))?
+    let x = s.append(.Var(63))?
+    let y = s.append(.Var(80))?
+    let left = s.append(.App(x, plain))?
+    let right = s.append(.App(plain, x))?
+    assert s.rows[left.to_u64()].bits == s.rows[x.to_u64()].bits
+    assert s.rows[right.to_u64()].bits == s.rows[x.to_u64()].bits
+    let higher = s.append(.App(x, y))?
+    assert s.rows[higher.to_u64()].bits == s.rows[y.to_u64()].bits
+    assert s.flags_at(higher.to_u64()) == 81
+    let fresh = s.append(.App(higher, param))?
+    assert s.rows[fresh.to_u64()].bits != s.rows[higher.to_u64()].bits
+    assert s.flags_at(fresh.to_u64()) == (81 | HAS_LEVELS)
+    assert s.flags_at(higher.to_u64()) == 81
+    let z = s.append(.Var(0))?
+    let wider = s.append(.App(z, fresh))?
+    assert s.flags_at(wider.to_u64()) == (81 | HAS_LEVELS)
+    assert s.mask_of(s.rows[wider.to_u64()]) == ((1u64 << 63) | 1)
+    assert s.mask_of(s.rows[fresh.to_u64()]) == (1u64 << 63)
+}

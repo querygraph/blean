@@ -1,0 +1,36 @@
+namespace blean.kernel
+
+test "only a safe declaration with an earlier task can be a repeat" {
+    let s = Store.new(false)
+    let d = Decl { name: 1, kind: .Def, ty: 2, body: 3, params: 4 }
+    // These are declaration records only. None of their fields is a
+    // pointer into data used by the test.
+    s.decls = [
+        d,
+        Decl { safety: .Partial, ..d },
+        Decl { safety: .Unsafe, ..d },
+        Decl { name: 2, ..d },
+        Decl { name: 3, height: 4, ..d },
+        Decl { name: 4, kind: .Theorem, ..d },
+        Decl { name: 5, kind: .Theorem, ..d },
+        Decl { name: 6, kind: .Opaque, ..d },
+        Decl { name: 7, kind: .Opaque, ..d },
+        Decl { name: 8, kind: .Axiom, ..d },
+        Decl { name: 9, kind: .Axiom, ..d },
+    ]
+    // No task for record zero. Its fields cannot justify skipping 3.
+    s.tasks = [.Declare(1), .Declare(2), .Declare(3), .Induct(0)]
+    for i in 4..s.decls.len() { s.tasks.push(.Declare(i.to_u32())) }
+    assert repeats(s) == [false, false, false, false, true, false, true, false, true, false, false]
+}
+
+test "a change to the type, value, kind or universes needs another check" {
+    let s = Store.new(false)
+    let d = Decl { name: 1, kind: .Def, ty: 2, body: 3, params: 4 }
+    s.tasks = [.Declare(0), .Declare(1)]
+    for other in [Decl { ty: 1, ..d }, Decl { body: 2, ..d }, Decl { params: 5, ..d },
+                  Decl { kind: .Theorem, ..d }, Decl { safety: .Unsafe, ..d }] {
+        s.decls = [d, other]
+        assert repeats(s) == [false, false]
+    }
+}

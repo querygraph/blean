@@ -4,7 +4,7 @@ namespace blean.kernel
 // place among the bits of the term's mask. Two terms are copies exactly if this
 // is the same and their masks have as many bits.
 priv fn reading(s: Store, whole: u64, t: u32, deep: u32, mut out: Vec<Node>) {
-    let node = s.rows[t.to_u64()].node
+    let node = s.term(t)
     match node {
         .Var(i) => {
             let one: u64 = 1
@@ -13,8 +13,8 @@ priv fn reading(s: Store, whole: u64, t: u32, deep: u32, mut out: Vec<Node>) {
         .App(a, b) => { out.push(.App(0, 0)); reading(s, whole, a, deep, mut out); reading(s, whole, b, deep, mut out) },
         .Lam(a, b) => { out.push(.Lam(0, 0)); reading(s, whole, a, deep, mut out); reading(s, whole, b, deep + 1, mut out) },
         .Pi(a, b) => { out.push(.Pi(0, 0)); reading(s, whole, a, deep, mut out); reading(s, whole, b, deep + 1, mut out) },
-        .Let(a, b, c) => {
-            out.push(.Let(0, 0, 0))
+        .Let(a, b, c) | .Have(a, b, c) => {
+            out.push(local_binding(s.rows[t.to_u64()].tag == .Have, 0, 0, 0))
             reading(s, whole, a, deep, mut out)
             reading(s, whole, b, deep, mut out)
             reading(s, whole, c, deep + 1, mut out)
@@ -28,10 +28,10 @@ priv fn reading(s: Store, whole: u64, t: u32, deep: u32, mut out: Vec<Node>) {
 // apart, so such terms may be declined.
 priv fn far(s: Store, t: u32) -> bool {
     let row = s.rows[t.to_u64()]
-    if row.mask >= TOP { return true }
-    match row.node {
+    if s.mask_of(row) >= TOP { return true }
+    match s.unpack(row) {
         .App(a, b) | .Lam(a, b) | .Pi(a, b) => far(s, a) || far(s, b),
-        .Let(a, b, c) => far(s, a) || far(s, b) || far(s, c),
+        .Let(a, b, c) | .Have(a, b, c) => far(s, a) || far(s, b) || far(s, c),
         .Proj(_, _, x) => far(s, x),
         _ => false,
     }
@@ -141,7 +141,7 @@ priv fn small_functions(mut s: Store, far: u32) -> Vec<u32> fails { Problem } {
         let a = some_term(mut s, mut d, 1, 0, far)?
         let b = some_term(mut s, mut d, 3, 1, far)?
         let t = s.node(if d.roll(2) == 0 { Node.Lam(a, b) } else { Node.Pi(a, b) })?
-        if s.rows[t.to_u64()].mask != 0 { out.push(t) }
+        if s.rows[t.to_u64()].bits != 0 { out.push(t) }
     }
     out
 }
@@ -157,7 +157,7 @@ test "functions are copies exactly if they read the same by the places of their 
         let may_decline: Vec<bool> = []
         for t in all {
             let out: Vec<Node> = []
-            let mask = s.rows[t.to_u64()].mask
+            let mask = s.mask_of(s.rows[t.to_u64()])
             out.push(.Var(mask.popcount().to_u32()))
             if mask < TOP { reading(s, mask, t, 0, mut out) } else { out.push(.Str(t)) }
             said.push(move out)

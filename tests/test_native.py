@@ -101,11 +101,49 @@ class NativeTests(unittest.TestCase):
         twice = META.replace('"format":', '"format":{"version":"3.1.0"},"format":')
         self.check(text([twice, *CONTROL[1:]]), 2, "repeated export format")
 
+    def test_line_and_variable_limits(self):
+        for blank in ("", " ", "\t", "\r"):
+            for i in (0, 2, len(CONTROL)):
+                with self.subTest(blank=blank, at=i):
+                    self.check(text([*CONTROL[:i], blank, *CONTROL[i:]]), 1, "malformed export")
+        for i in (1048574, 1048575, 1048576):
+            with self.subTest(index=i):
+                line = '{"bvar":%d,"ie":2}' % i
+                self.check(text([*CONTROL[:-1], line, CONTROL[-1]]), int(i >= 1048575))
+
+    def test_format_specific_reader_rules(self):
+        old = META.replace("3.2.0", "3.1.0").replace("4.38.0-rc1", "4.37.0")
+        for meta in (old, META):
+            strict = int(meta == META)
+            for line in ('{"ie":4000000000,"sort":1}', '{"il":3,"succ":1}',
+                         '{"in":3,"str":{"pre":0,"str":"next"}}'):
+                with self.subTest(strict=strict, line=line):
+                    self.check(text([meta, *ROWS, line, CONTROL[-1]]), strict)
+            for escape in (r"\ud800", r"\udfff", r"\ud801\udc01"):
+                with self.subTest(strict=strict, escape=escape):
+                    m = meta.replace("4b0b4e96", escape)
+                    self.check(text([m, *CONTROL[1:]]), 0 if len(escape) == 12 else strict)
+
+    def test_quotient_names(self):
+        # 4.37 checks these three names against the built-in package
+        # after replay. A name with no declaration is fine in either format.
+        old = META.replace("3.2.0", "3.1.0").replace("4.38.0-rc1", "4.37.0")
+        root = '{"in":1,"str":{"pre":0,"str":"Quot"}}'
+        for meta in (old, META):
+            for suffix in ("lift", "ind", "mk", "other"):
+                with self.subTest(old=meta == old, suffix=suffix):
+                    name = '{"in":2,"str":{"pre":1,"str":"%s"}}' % suffix
+                    lines = [meta, root, name, *ROWS[1:]]
+                    self.check(text(lines), 0)
+                    self.check(text([*lines, definition(2, 0, 1)]), int(meta == old and suffix != "other"))
+
     def test_ids(self):
         self.check(text([*CONTROL[:-1], ROWS[3], CONTROL[-1]]), 1, "duplicate id")
         self.check(text([*CONTROL[:-1], '{"app":{"arg":0,"fn":3},"ie":2}', CONTROL[-1]]), 1, "undefined id")
         gaps = [l.replace('"ie":1', '"ie":90000') for l in CONTROL[:-1]] + [definition(1, 0, 90000)]
-        self.check(text(gaps), 0)
+        self.check(text(gaps), 1, "out of order id")
+        legacy = META.replace("3.2.0", "3.1.0").replace("4.38.0-rc1", "4.37.0")
+        self.check(text([legacy, *gaps[1:]]), 0)
         # Two ids for one term.
         self.check(text([*CONTROL[:-1], '{"ie":2,"sort":0}', definition(1, 0, 2)]), 0)
 
@@ -315,7 +353,7 @@ class NativeTests(unittest.TestCase):
         return lzma.open(Path(__file__).parent / "arena" / f"{name}.ndjson.xz").read()
 
     def test_a_power_too_large_to_compute_is_not_zero(self):
-        self.check(self.arena("nat-pow-huge"), 1, "natPowTwoHuge: value has the wrong type")
+        self.check(self.arena("nat-pow-huge"), 1, "natPowTwoHuge: Lean computes no numeral of this size")
 
     def test_arguments_that_are_dropped_in_the_end(self):
         # Only the fast kernel can do this one.

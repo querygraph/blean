@@ -54,7 +54,7 @@ priv fn quick_kinds(mut k: Machine, s: Store, a: u32, b: u32) -> Answer fails { 
 
 @inline
 priv fn opens(s: Store, t: u32, lam: bool) -> bool {
-    if lam { s.rows[t.to_u64()].node is .Lam(_, _) } else { s.rows[t.to_u64()].node is .Pi(_, _) }
+    if lam { s.rows[t.to_u64()].tag == .Lam } else { s.rows[t.to_u64()].tag == .Pi }
 }
 
 // Two functions or two function types, given the same variables.
@@ -78,7 +78,7 @@ priv fn closures(mut k: Machine, s: Store, a: u32, b: u32) -> bool fails { Probl
         let (d, p) = binder(s, x)
         let (e, q) = binder(s, y)
         let left = k.eval(s, d, f)?
-        if d != e || s.rows[d.to_u64()].loose != 0 {
+        if d != e || s.flags_at(d.to_u64()) != 0 {
             let right = k.eval(s, e, g)?
             if !k.equal(s, left, right)? { k.stack.truncate(base); return false }
         }
@@ -104,7 +104,10 @@ priv fn compare_values(mut k: Machine, s: Store, a: u32, b: u32) -> bool fails {
     let before = k.odd
     if k.at(a) is .App(_, _) && k.at(b) is .App(_, _) && guess(mut k, s, a, b)? {
         // Lean reduces first and would find the same, except for odd answers.
-        if k.odd == before || in_order(mut k, s, a, b)? { return true }
+        if k.odd == before || in_order(mut k, s, a, b)? {
+            if !(k.open_value(a) || k.open_value(b)) || k.eager { compute_first(mut k, s, a)? }
+            return true
+        }
         k.odd = before
     }
     if is_value_const(k, b, s.known.yes) && (!k.open_value(a) || k.eager) {
@@ -185,8 +188,8 @@ priv fn in_order(mut k: Machine, s: Store, a: u32, b: u32) -> bool fails { Probl
             }
             let (t, n) = under_binders(s, s.decls[d.to_u64()].body)
             if k.arity(a) <= n { return (proof_arguments(mut k, s, name)? & KEEPS_EQUAL) != 0 }
-            let .Proj(family, i, x) = s.rows[t.to_u64()].node else { return false }
-            if n == 0 || !(s.rows[x.to_u64()].node is .Var(0)) { return false }
+            let .Proj(family, i, x) = s.term(t) else { return false }
+            if n == 0 || !(s.term(x) is .Var(0)) { return false }
             let (u, v) = (k.argument(a, n - 1), k.argument(b, n - 1))
             if k.root(u) == k.root(v) { return true }
             u = k.whnf(s, u)?
@@ -197,6 +200,18 @@ priv fn in_order(mut k: Machine, s: Store, a: u32, b: u32) -> bool fails { Probl
         },
         .Recursor | .QuotLift | .QuotInd => false,
         _ => true,
+    }
+}
+
+// A closed number whose arguments are equal to those of another. Lean unfolds
+// abbreviations before it compares their arguments, and it computes before
+// that, unless the number is too large.
+@inline
+priv fn compute_first(mut k: Machine, s: Store, v: u32) fails { Problem } {
+    if k.recs[v.to_u64()].memo.full != 0 { return }
+    let .Const(name, _) = k.at(k.head(v)) else { return }
+    if (proof_arguments(mut k, s, name)? & NUMBER) != 0 && is_value_const(k, k.type_of(s, v)?, s.known.nat) {
+        let _ = limited(mut k, s, v, true)?
     }
 }
 
@@ -211,7 +226,7 @@ priv fn compares_first(s: Store, d: u32) -> bool {
 priv fn under_binders(s: Store, t: u32) -> (u32, u64) {
     let e = t
     let n: u64 = 0
-    while s.rows[e.to_u64()].node is .Lam(_, b) { e = b; n += 1 }
+    while s.rows[e.to_u64()].tag == .Lam { e = s.rows[e.to_u64()].second; n += 1 }
     (e, n)
 }
 
@@ -223,12 +238,12 @@ priv fn keeps_equal(mut k: Machine, s: Store, t: u32, mut parts: u64) -> bool fa
     if parts == 0 { return false }
     parts -= 1
     deeper(mut k)?
-    let r = match s.rows[t.to_u64()].node {
+    let r = match s.term(t) {
         .Var(_) | .Sort(_) | .Const(_, _) | .Nat(_) | .Str(_) | .Bytes(_) => true,
         .Lam(a, b) | .Pi(a, b) => keeps_equal(mut k, s, a, mut parts)? && keeps_equal(mut k, s, b, mut parts)?,
         .Proj(_, _, x) => keeps_equal(mut k, s, x, mut parts)?,
         .App(_, _) => call_keeps_equal(mut k, s, t, mut parts)?,
-        .Let(_, _, _) | .Local(_) => false,
+        .Let(_, _, _) | .Have(_, _, _) | .Local(_) => false,
     }
     higher_up(mut k)
     r
@@ -237,12 +252,14 @@ priv fn keeps_equal(mut k: Machine, s: Store, t: u32, mut parts: u64) -> bool fa
 priv fn call_keeps_equal(mut k: Machine, s: Store, t: u32, mut parts: u64) -> bool fails { Problem } {
     let f = t
     let n: u64 = 0
-    while s.rows[f.to_u64()].node is .App(g, a) {
+    while s.rows[f.to_u64()].tag == .App {
+        let (g, a) = s.rows[f.to_u64()].parts()
         if !keeps_equal(mut k, s, a, mut parts)? { return false }
         f = g
         n += 1
     }
-    let .Const(name, _) = s.rows[f.to_u64()].node else { return false }
+    if s.rows[f.to_u64()].tag != .Const { return false }
+    let name = s.rows[f.to_u64()].first
     let d = k.find(s, name)
     match k.kind(s, d) {
         .Def => {
@@ -258,6 +275,7 @@ priv fn call_keeps_equal(mut k: Machine, s: Store, t: u32, mut parts: u64) -> bo
 // Abbreviations with more parts than this are not looked through.
 priv const BODY_PARTS: u64 = 256
 priv const KEEPS_EQUAL: u64 = 2305843009213693952
+priv const NUMBER: u64 = 1152921504606846976
 
 // The result of a native operation that took too long to finish here.
 priv const LONG: u32 = 4294967294
@@ -499,7 +517,7 @@ priv fn spine_values(mut k: Machine, s: Store, name: u32, a: u32, b: u32, n: u64
         let (u, v) = (k.argument(a, i), k.argument(b, i))
         if u == v { continue }
         if skip == 0 { skip = proof_arguments(mut k, s, name)? }
-        if i >= 61 || ((skip >> i) & 1) == 0 {
+        if i >= 60 || ((skip >> i) & 1) == 0 {
             if !k.equal(s, u, v)? { return false }
         } else if k.root(u) != k.root(v) {
             k.odd += 1
@@ -538,7 +556,7 @@ priv fn proof_arguments(mut k: Machine, s: Store, name: u32) -> u64 fails { Prob
     let ty = instance_value(mut k, s, decl.ty, decl.params, list)?
     let r = one << 63
     let i: u64 = 0
-    while i < 61 && k.at(ty) is .Pi(_, _) {
+    while i < 60 && k.at(ty) is .Pi(_, _) {
         let e = k.domain(s, ty)?
         if k.is_prop(s, e)? { r = r | (one << i) }
         let x = local_for(mut k, s, e, k.rank(ty))?
@@ -551,6 +569,10 @@ priv fn proof_arguments(mut k: Machine, s: Store, name: u32) -> u64 fails { Prob
     let t = k.type_of(s, ty)?
     let u = k.sort_of(s, t)?
     if k.levels.positive(u) { r = r | NEVER }
+    // The result is a number, or of a type that is an argument.
+    if decl.kind == .Def && (is_value_const(k, ty, s.known.nat) || k.at(ty) is .Local(_)) {
+        if operates(k, s, d) || !compares_first(s, d) { r = r | NUMBER }
+    }
     if decl.kind == .Def && !compares_first(s, d) {
         let (body, _) = under_binders(s, decl.body)
         let parts = BODY_PARTS

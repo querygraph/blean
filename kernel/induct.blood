@@ -78,14 +78,14 @@ priv fn mentions(mut k: Checker, mut g: Group, s: Store, t: u32) -> bool fails {
             let d = s.decl_of[name.to_u64()]
             return d > g.first && d <= g.end
         },
-        .App(_, _) | .Lam(_, _) | .Pi(_, _) | .Let(_, _, _) | .Proj(_, _, _) => {},
+        .App(_, _) | .Lam(_, _) | .Pi(_, _) | .Let(_, _, _) | .Have(_, _, _) | .Proj(_, _, _) => {},
         _ => { return false },
     }
     if g.seen.lookup(t) is .Some(hit) { return hit }
     k.enter()?
     let r = match k.at(s, t) {
         .App(a, b) | .Lam(a, b) | .Pi(a, b) => mentions(mut k, mut g, s, a)? || mentions(mut k, mut g, s, b)?,
-        .Let(a, b, c) =>
+        .Let(a, b, c) | .Have(a, b, c) =>
             mentions(mut k, mut g, s, a)? || mentions(mut k, mut g, s, b)? || mentions(mut k, mut g, s, c)?,
         .Proj(_, _, e) => mentions(mut k, mut g, s, e)?,
         _ => false,
@@ -132,7 +132,7 @@ priv fn uniform(mut k: Checker, mut g: Group, s: Store, t: u32, d: u32, np: u32,
             uniform(mut k, mut g, s, a, d, np, mut done)?
             uniform(mut k, mut g, s, b, d + 1, np, mut done)?
         },
-        .Let(a, b, c) => {
+        .Let(a, b, c) | .Have(a, b, c) => {
             uniform(mut k, mut g, s, a, d, np, mut done)?
             uniform(mut k, mut g, s, b, d, np, mut done)?
             uniform(mut k, mut g, s, c, d + 1, np, mut done)?
@@ -183,11 +183,11 @@ priv fn unnest(mut k: Checker, mut g: Group, s: Store, t: u32) -> u32 fails { Pr
                 let y = unnest(mut k, mut g, s, b)?
                 k.node(s, .Pi(x, y))?
             },
-            .Let(a, b, c) => {
+            .Let(a, b, c) | .Have(a, b, c) => {
                 let x = unnest(mut k, mut g, s, a)?
                 let y = unnest(mut k, mut g, s, b)?
                 let z = unnest(mut k, mut g, s, c)?
-                k.node(s, .Let(x, y, z))?
+                k.node(s, local_binding(node is .Have(_, _, _), x, y, z))?
             },
             .Proj(a, i, e) => {
                 let x = unnest(mut k, mut g, s, e)?
@@ -347,11 +347,11 @@ priv fn restore(mut k: Checker, g: Group, s: Store, t: u32, mut done: Map<u32, u
             let y = restore(mut k, g, s, b, mut done)?
             k.node(s, .Pi(x, y))?
         },
-        .Let(a, b, c) => {
+        .Let(a, b, c) | .Have(a, b, c) => {
             let x = restore(mut k, g, s, a, mut done)?
             let y = restore(mut k, g, s, b, mut done)?
             let z = restore(mut k, g, s, c, mut done)?
-            k.node(s, .Let(x, y, z))?
+            k.node(s, local_binding(node is .Have(_, _, _), x, y, z))?
         },
         .Proj(a, i, e) => {
             let x = restore(mut k, g, s, e, mut done)?

@@ -95,8 +95,8 @@ priv fn key_closure(mut k: Machine, s: Store, t: u32, env: u32, v: u32) -> u32 f
 // The key of `t` under `d` of its own binders, for value `v` whose frame
 // is `f`. Values never mention a binder, so nothing needs shifting.
 priv fn key_term(mut k: Machine, s: Store, t: u32, f: Frame, d: u32, v: u32) -> u32 fails { Problem } {
-    let loose = s.rows[t.to_u64()].loose
-    let node = s.rows[t.to_u64()].node
+    let loose = s.flags_at(t.to_u64())
+    let node = s.term(t)
     match node {
         .Var(i) => {
             if i < d { return key_node(mut k, .Var(i))? }
@@ -115,7 +115,7 @@ priv fn key_term(mut k: Machine, s: Store, t: u32, f: Frame, d: u32, v: u32) -> 
         at = pair(t, if (loose & HAS_LEVELS) != 0 { f.context } else { 0 })
         let hit = k.fixed_keys.get(at)
         if hit != NONE { return hit }
-    } else if d > 0 && free_of(s, t, d) && !(node is .Let(_, _, _)) {
+    } else if d > 0 && free_of(s, t, d) && !(node is .Let(_, _, _) | .Have(_, _, _)) {
         // It mentions none of the binders passed, so it is a value of its own,
         // and that keeps its key wherever else it turns up.
         let env = close_under(mut k, s, t, f, d)?
@@ -124,7 +124,7 @@ priv fn key_term(mut k: Machine, s: Store, t: u32, f: Frame, d: u32, v: u32) -> 
         let x = k.delay(s, t, g)?
         k.stack.truncate(mark)
         return k.key(s, x)?
-    } else if s.rows[t.to_u64()].uses > 1 {
+    } else if s.rows[t.to_u64()].repeated() {
         // Few terms stand under more than 30 binders, but those that do share
         // much. There the value and the depth are first made one id.
         at = if d < 31 { (t.to_u64() << 33) | (v.to_u64() << 5) | (d + 1).to_u64() }
@@ -149,11 +149,11 @@ priv fn key_term(mut k: Machine, s: Store, t: u32, f: Frame, d: u32, v: u32) -> 
             let y = key_term(mut k, s, b, f, d + 1, v)?
             key_node(mut k, .Pi(x, y))?
         },
-        .Let(a, b, c) => {
+        .Let(a, b, c) | .Have(a, b, c) => {
             let x = key_term(mut k, s, a, f, d, v)?
             let y = key_term(mut k, s, b, f, d, v)?
             let z = key_term(mut k, s, c, f, d + 1, v)?
-            key_node(mut k, .Let(x, y, z))?
+            key_node(mut k, local_binding(node is .Have(_, _, _), x, y, z))?
         },
         .Proj(n, i, e) => { let x = key_part(mut k, s, e, f, d, v)?; key_node(mut k, .Proj(n, i, x))? },
         _ => { fail bad("variable in a stored term") },
@@ -165,17 +165,17 @@ priv fn key_term(mut k: Machine, s: Store, t: u32, f: Frame, d: u32, v: u32) -> 
 
 @inline
 priv fn free_of(s: Store, t: u32, d: u32) -> bool {
-    let mask = s.rows[t.to_u64()].mask
+    let mask = s.mask_of(s.rows[t.to_u64()])
     let one: u64 = 1
     d < 63 && (mask >> 63) == 0 && (mask & ((one << d.to_u64()) - 1)) == 0
 }
 
 // The environment of a term that stands under `d` binders and mentions none.
 priv fn close_under(mut k: Machine, s: Store, t: u32, f: Frame, d: u32) -> u32 fails { Problem } {
-    let context: u32 = if (s.rows[t.to_u64()].loose & HAS_LEVELS) != 0 { f.context } else { 0 }
+    let context: u32 = if s.rows[t.to_u64()].has_levels() { f.context } else { 0 }
     k.tmp.clear()
     k.tmp.push(context)
-    let rest = s.rows[t.to_u64()].mask
+    let rest = s.mask_of(s.rows[t.to_u64()])
     while rest != 0 {
         let v = variable(k, s, f, rest.trailing_zeros().to_u32() - d)?
         rest = rest & (rest - 1)
@@ -187,8 +187,8 @@ priv fn close_under(mut k: Machine, s: Store, t: u32, f: Frame, d: u32) -> u32 f
 // The key of an argument. Outside of binders it is a value of its own,
 // which keeps its key for when a comparison gets that far.
 priv fn key_part(mut k: Machine, s: Store, t: u32, f: Frame, d: u32, v: u32) -> u32 fails { Problem } {
-    if d == 0 && (s.rows[t.to_u64()].loose & LOOSE) != 0 {
-        if s.rows[t.to_u64()].node is .App(_, _) | .Lam(_, _) | .Pi(_, _) | .Proj(_, _, _) {
+    if d == 0 && s.rows[t.to_u64()].bits != 0 {
+        if s.rows[t.to_u64()].tag is .App | .Lam | .Pi | .Proj {
             let x = k.delay(s, t, f)?
             return k.key(s, x)?
         }
@@ -269,8 +269,8 @@ priv fn outline(k: Machine, s: Store, v: u32) -> (u32, u64) {
         .Const(name, _) => (name, n),
         .Thunk(t, _) if n == 0 => {
             let e = t
-            while s.rows[e.to_u64()].node is .App(f, _) { e = f; n += 1 }
-            if s.rows[e.to_u64()].node is .Const(name, _) { (name, n) } else { (NONE, 0) }
+            while s.rows[e.to_u64()].tag == .App { e = s.rows[e.to_u64()].first; n += 1 }
+            if s.rows[e.to_u64()].tag == .Const { (s.rows[e.to_u64()].first, n) } else { (NONE, 0) }
         },
         _ => (NONE, 0),
     }

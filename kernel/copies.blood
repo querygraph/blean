@@ -128,15 +128,16 @@ priv struct Sides { u: u64, v: u64, i: u64, j: u64, even: bool }
 pub fn Copies.compare(mut c: Copies, s: Store, t: u32, x: u32) -> bool {
     if c.same(t, x) { return true }
     let (p, q) = (s.rows[t.to_u64()], s.rows[x.to_u64()])
-    let (m, n) = (p.mask, q.mask)
+    let (m, n) = (s.mask_of(p), s.mask_of(q))
     if (m | n) >= TOP || m.popcount() != n.popcount() { return false }
     let (a, b) = (m.trailing_zeros(), n.trailing_zeros())
     let (i, j) = if a < b { (b - a, 0u64) } else { (0u64, a - b) }
     let w = Sides { u: m, v: n, i, j, even: (m << i) == (n << j) }
-    let yes = match p.node {
-        .Lam(a, b) => match q.node { .Lam(d, e) => c.bound_alike(s, w, a, d, b, e, 0), _ => false },
-        .Pi(a, b) => match q.node { .Pi(d, e) => c.bound_alike(s, w, a, d, b, e, 0), _ => false },
-        .App(a, b) => match q.node { .App(d, e) => c.applied_alike(s, w, a, d, b, e, 0) && c.alike(s, w, b, e, 0), _ => false },
+    if p.tag != q.tag { return false }
+    let (a, b, d, e) = (p.first, p.second, q.first, q.second)
+    let yes = match p.tag {
+        .Lam | .Pi => c.bound_alike(s, w, a, d, b, e, 0),
+        .App => c.applied_alike(s, w, a, d, b, e, 0) && c.alike(s, w, b, e, 0),
         _ => false,
     }
     if yes { c.found[t.to_u64() & (FOUND - 1)] = (t, c.first(x)) }
@@ -150,7 +151,7 @@ pub fn Copies.compare(mut c: Copies, s: Store, t: u32, x: u32) -> bool {
 @inline(always)
 priv fn may_match(s: Store, a: u32, b: u32) -> bool {
     let (p, q) = (s.rows[a.to_u64()], s.rows[b.to_u64()])
-    if p.mask == 0 || q.mask == 0 { a == b } else { p.plain == q.plain && p.args == q.args }
+    if p.bits == 0 || q.bits == 0 { a == b } else { p.size() == q.size() && p.args == q.args }
 }
 
 @inline
@@ -162,10 +163,12 @@ priv fn Copies.bound_alike(mut c: Copies, s: Store, w: Sides, a: u32, d: u32, b:
 priv fn Copies.applied_alike(mut c: Copies, s: Store, w: Sides, f: u32, g: u32, y: u32, z: u32, deep: u32) -> bool {
     if !may_match(s, f, g) || !may_match(s, y, z) || c.left == 0 { return false }
     let p = s.rows[f.to_u64()]
-    if p.mask == 0 { return true }
+    if p.bits == 0 { return true }
     c.left -= 1
-    let .App(a, b) = p.node else { return c.alike(s, w, f, g, deep) }
-    let .App(d, e) = s.rows[g.to_u64()].node else { return false }
+    if p.tag != .App { return c.alike(s, w, f, g, deep) }
+    let (a, b) = p.parts()
+    if s.rows[g.to_u64()].tag != .App { return false }
+    let (d, e) = s.rows[g.to_u64()].parts()
     c.applied_alike(s, w, a, d, b, e, deep) && c.alike(s, w, b, e, deep)
 }
 
@@ -175,30 +178,40 @@ priv fn Copies.alike(mut c: Copies, s: Store, w: Sides, t: u32, x: u32, deep: u3
     let (a, b, d) = (t, x, deep)
     loop {
         let (p, q) = (s.rows[a.to_u64()], s.rows[b.to_u64()])
-        let (m, n) = (p.mask, q.mask)
+        let (m, n) = (s.mask_of(p), s.mask_of(q))
         if m == 0 || n == 0 { return a == b }
         if (m | n) >= TOP || c.left == 0 { return false }
         c.left -= 1
         if a == b { return moves(w, m, m, d) }
-        match p.node {
-            .Var(_) => { return q.node is .Var(_) && moves(w, m, n, d) },
+        match p.tag {
+            .Var => { return q.tag == .Var && moves(w, m, n, d) },
             // Copies on their own, and the same variables.
-            .Lam(_, _) | .Pi(_, _) => { return moves(w, m, n, d) && c.compare(s, a, b) },
-            .App(f, y) => {
-                let .App(g, z) = q.node else { return false }
-                if p.plain >= LARGE { return moves(w, m, n, d) && c.compare(s, a, b) }
+            .Lam | .Pi => { return moves(w, m, n, d) && c.compare(s, a, b) },
+            .App => {
+                let (f, y) = (p.first, p.second)
+                if q.tag != .App { return false }
+                let (g, z) = (q.first, q.second)
+                if p.size() >= LARGE { return moves(w, m, n, d) && c.compare(s, a, b) }
                 if !c.applied_alike(s, w, f, g, y, z, d) { return false }
                 a = y
                 b = z
             },
-            .Proj(k, i, y) => {
-                let .Proj(l, j, z) = q.node else { return false }
+            .Proj => {
+                let (k, i) = s.details[p.first.to_u64()]
+                let y = p.second
+                if q.tag != .Proj { return false }
+                let (l, j) = s.details[q.first.to_u64()]
+                let z = q.second
                 if k != l || i != j || !may_match(s, y, z) { return false }
                 a = y
                 b = z
             },
-            .Let(y, z, r) => {
-                let .Let(k, l, o) = q.node else { return false }
+            .Let | .Have => {
+                let (y, z) = s.details[p.first.to_u64()]
+                let r = p.second
+                if q.tag != p.tag { return false }
+                let (k, l) = s.details[q.first.to_u64()]
+                let o = q.second
                 if !may_match(s, r, o) || !may_match(s, y, k) || !may_match(s, z, l) { return false }
                 if !c.alike(s, w, y, k, d) || !c.alike(s, w, z, l, d) { return false }
                 a = r

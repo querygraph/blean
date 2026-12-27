@@ -202,18 +202,18 @@ pub fn Checker.enter(mut k: Checker) fails { Problem } {
 
 @inline
 pub fn Checker.at(k: Checker, s: Store, t: u32) -> Node {
-    if t < k.base { s.rows[t.to_u64()].node } else { k.nodes[(t - k.base).to_u64()] }
+    if t < k.base { s.term(t) } else { k.nodes[(t - k.base).to_u64()] }
 }
 
 @inline
 pub fn Checker.flags(k: Checker, s: Store, t: u32) -> u32 {
-    if t < k.base { s.rows[t.to_u64()].loose } else { k.loose[(t - k.base).to_u64()] }
+    if t < k.base { s.flags_at(t.to_u64()) } else { k.loose[(t - k.base).to_u64()] }
 }
 
 pub fn Checker.node(mut k: Checker, s: Store, n: Node) -> u32 fails { Problem } {
     let shared = match n {
         .App(a, b) | .Lam(a, b) | .Pi(a, b) => a < k.base && b < k.base,
-        .Let(a, b, c) => a < k.base && b < k.base && c < k.base,
+        .Let(a, b, c) | .Have(a, b, c) => a < k.base && b < k.base && c < k.base,
         .Proj(_, _, e) => e < k.base,
         .Local(_) => false,
         .Nat(i) => i < BIG || (i - BIG).to_u64() < s.nats.len(),
@@ -235,7 +235,7 @@ pub fn Checker.node(mut k: Checker, s: Store, n: Node) -> u32 fails { Problem } 
     }
     let flags = match n {
         .App(a, b) | .Lam(a, b) | .Pi(a, b) => flags_of(n, k.flags(s, a), k.flags(s, b), 0),
-        .Let(a, b, c) => flags_of(n, k.flags(s, a), k.flags(s, b), k.flags(s, c)),
+        .Let(a, b, c) | .Have(a, b, c) => flags_of(n, k.flags(s, a), k.flags(s, b), k.flags(s, c)),
         .Proj(_, _, e) => k.flags(s, e),
         .Sort(l) => if k.level_open(s, l) { HAS_LEVELS } else { 0 },
         .Const(_, us) => {
@@ -499,11 +499,11 @@ priv fn substitute(mut k: Checker, s: Store, t: u32, d: u32, base: u64, n: u64) 
             let y = substitute(mut k, s, b, d + 1, base, n)?
             k.node(s, .Pi(x, y))?
         },
-        .Let(a, b, c) => {
+        .Let(a, b, c) | .Have(a, b, c) => {
             let x = substitute(mut k, s, a, d, base, n)?
             let y = substitute(mut k, s, b, d, base, n)?
             let z = substitute(mut k, s, c, d + 1, base, n)?
-            k.node(s, .Let(x, y, z))?
+            k.node(s, local_binding(node is .Have(_, _, _), x, y, z))?
         },
         .Proj(a, i, e) => {
             let x = substitute(mut k, s, e, d, base, n)?
@@ -553,11 +553,11 @@ priv fn abstracted(mut k: Checker, s: Store, t: u32, d: u32) -> u32 fails { Prob
             let y = abstracted(mut k, s, b, d + 1)?
             k.node(s, .Pi(x, y))?
         },
-        .Let(a, b, c) => {
+        .Let(a, b, c) | .Have(a, b, c) => {
             let x = abstracted(mut k, s, a, d)?
             let y = abstracted(mut k, s, b, d)?
             let z = abstracted(mut k, s, c, d + 1)?
-            k.node(s, .Let(x, y, z))?
+            k.node(s, local_binding(node is .Have(_, _, _), x, y, z))?
         },
         .Proj(a, i, e) => {
             let x = abstracted(mut k, s, e, d)?
@@ -608,7 +608,8 @@ priv fn instantiate(mut k: Checker, s: Store, t: u32, params: u32, us: u32, id: 
     let hit = k.instances.get(key)
     if hit != NONE { return hit }
     k.enter()?
-    let r = match k.at(s, t) {
+    let node = k.at(s, t)
+    let r = match node {
         .Sort(l) => { let x = level_instance(mut k, s, l, params, us)?; k.node(s, .Sort(x))? },
         .Const(name, ls) => {
             let out: Vec<u32> = []
@@ -633,11 +634,11 @@ priv fn instantiate(mut k: Checker, s: Store, t: u32, params: u32, us: u32, id: 
             let y = instantiate(mut k, s, b, params, us, id)?
             k.node(s, .Pi(x, y))?
         },
-        .Let(a, b, c) => {
+        .Let(a, b, c) | .Have(a, b, c) => {
             let x = instantiate(mut k, s, a, params, us, id)?
             let y = instantiate(mut k, s, b, params, us, id)?
             let z = instantiate(mut k, s, c, params, us, id)?
-            k.node(s, .Let(x, y, z))?
+            k.node(s, local_binding(node is .Have(_, _, _), x, y, z))?
         },
         .Proj(a, i, e) => {
             let x = instantiate(mut k, s, e, params, us, id)?
@@ -729,6 +730,10 @@ priv fn identical(mut k: Checker, s: Store, a: u32, b: u32) -> bool fails { Prob
         },
         .Let(x, y, z) => {
             let .Let(u, v, w) = k.at(s, b) else { return false }
+            identical(mut k, s, x, u)? && identical(mut k, s, y, v)? && identical(mut k, s, z, w)?
+        },
+        .Have(x, y, z) => {
+            let .Have(u, v, w) = k.at(s, b) else { return false }
             identical(mut k, s, x, u)? && identical(mut k, s, y, v)? && identical(mut k, s, z, w)?
         },
         .Proj(m, i, x) => {
