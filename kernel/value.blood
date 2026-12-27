@@ -52,8 +52,8 @@ pub struct Memo {
 @derive(Copy)
 pub struct Rec {
     val: Val = .Sort(0), memo: Memo = Memo {}, link: u32 = 0, given: u32 = 0, age: u32 = 0,
-    // Fills the line.
-    spare: u32 = 0,
+    // The closure made before this one over the same environment.
+    prior: u32 = 0,
 }
 
 priv const PROP_KNOWN: u32 = 2
@@ -110,8 +110,9 @@ priv const BROAD_USED: u64 = 16
 
 // An environment is known by its place in `cells`. There stand the number of
 // its cells, the highest rank of its values, and the application whose
-// arguments they are, or 0. Then come the cells: the universe context or, for
-// arguments, the head they are applied to, and the values.
+// arguments they are or, with the mark `LAST`, the last closure over it, or 0.
+// Then come the cells: the universe context or, for arguments, the head they
+// are applied to, and the values.
 priv const HEADER: u32 = 3
 
 @inline
@@ -124,7 +125,7 @@ priv fn size_of(k: Machine, e: u32) -> u64 { k.cells[e.to_u64()].to_u64() }
 priv fn rank_of(k: Machine, e: u32) -> u32 { k.cells[e.to_u64() + 1] }
 
 @inline
-priv fn app_of(k: Machine, e: u32) -> u32 { k.cells[e.to_u64() + 2] }
+priv fn app_of(k: Machine, e: u32) -> u32 { let x = k.cells[e.to_u64() + 2]; if x < LAST { x } else { 0 } }
 
 pub struct Machine {
     recs: Vec<Rec> = [],
@@ -229,6 +230,7 @@ pub struct Machine {
     branches: Vec<Branch> = [],
     // By declaration, which arguments are proofs. Bit 63 marks the known.
     proofs: Vec<u64> = [],
+    copies: Copies = Copies {},
 }
 
 priv const PLAIN_SIZE: u16 = 1000
@@ -324,6 +326,7 @@ pub fn Machine.reset(mut k: Machine, s: Store) {
     }
     if k.ops.is_empty() {
         k.proofs = Vec.filled(s.decls.len(), 0)
+        k.copies.start()
         for o in OPERATIONS { k.ops.push(s.child(s.known.nat, o)) }
     }
     forget_open(mut k)
@@ -468,6 +471,12 @@ pub fn Machine.intern(mut k: Machine, v: Val) -> u32 fails { Problem } {
     }
     let (i, known) = seek(k, k.slots, h, v)
     if known != 0 { return known }
+    open_value(mut k, v, rank, i, h)?
+}
+
+// Store a new open value, for which `slots` has place `i`.
+@inline
+priv fn open_value(mut k: Machine, v: Val, rank: u32, i: u64, h: u64) -> u32 fails { Problem } {
     let id = k.recs.len().to_u32()
     if id >= ID { fail limit("value arena") }
     k.recs.push(Rec { val: v, memo: Memo { rank }, link: id })
@@ -1039,8 +1048,8 @@ pub fn Machine.eval(mut k: Machine, s: Store, t: u32, f: Frame) -> u32 fails { P
 priv fn eval_other(mut k: Machine, s: Store, t: u32, f: Frame) -> u32 fails { Problem } {
     match s.rows[t.to_u64()].node {
         .Var(_) | .App(_, _) => { fail bad("unreachable term") },
-        .Lam(_, _) => { let env = k.close(s, t, f)?; k.intern(.Lam(t, env))? },
-        .Pi(_, _) => { let env = k.close(s, t, f)?; k.intern(.Pi(t, env))? },
+        .Lam(_, _) => { let env = k.close(s, t, f)?; k.bind(s, .Lam(t, env))? },
+        .Pi(_, _) => { let env = k.close(s, t, f)?; k.bind(s, .Pi(t, env))? },
         .Const(n, us) => {
             let c: u32 = if (s.rows[t.to_u64()].loose & HAS_LEVELS) != 0 { frame_context(k, f) } else { 0 }
             let key = pair(t, c)
