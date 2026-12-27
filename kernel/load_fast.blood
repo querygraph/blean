@@ -30,81 +30,120 @@ pub struct Rows {
     // Lines of other kinds, with how many rows came before each. They are
     // copied to `text`, since what was read is gone when they are needed.
     others: Vec<Other> = [],
-    text: Vec<u8> = [],
-    // How an application line ends when its id is `tail_for`: `},"ie":` with
-    // the id's first digit, then its other digits with the closing brace.
-    // The id of a line is known beforehand, so its text is compared and not
-    // read. `tail_left` ids more can be written by counting the last digit
-    // up, and `tail_left2` times the digit before it can.
-    tail_for: u64 = NO_TAIL,
-    tail_head: u64 = 0,
-    tail_rest: u64 = 0,
-    tail_mask: u64 = 0,
-    tail_digits: u64 = 0,
-    tail_unit: u64 = 0,
-    tail_left: u64 = 0,
-    tail_left2: u64 = 0,
+    text: std.bytes.Bytes = std.bytes.Bytes.new(),
 }
 
-priv const NO_TAIL: u64 = 18446744073709551615
-// `},"ie":` as eight bytes read at once, with room for a digit on top.
-priv const TAIL_HEAD: u64 = 16363367600106621
+// The id of the next term as text. Ids count up, so it is known beforehand,
+// and what a line says there is compared and not read.
+priv struct Next {
+    // How the line of an application, a function type, a constant or a
+    // variable ends: `},"ie":`, the id, a brace and a newline. `care` has all
+    // bits set where that counts, and `head` in the part from the quote to the
+    // id. Before the first id of a chunk they fit no text.
+    tail: simd<u8, 32> = std.simd.u8x32.splat(1),
+    care: simd<u8, 32> = std.simd.u8x32.splat(0),
+    head: simd<u8, 32> = std.simd.u8x32.splat(255),
+    size: u64 = 0,
+    // The id itself, or 0 before the first.
+    id: u64 = 0,
+    // What to add for the id after it, up to `turn`. There the last digit goes
+    // from nine to zero, and `tens` times that changes only the digit before.
+    one: simd<u8, 32> = std.simd.u8x32.splat(0),
+    ten: simd<u8, 32> = std.simd.u8x32.splat(0),
+    turn: u64 = 1,
+    tens: u64 = 0,
+    seen: Vec<u32> = [],
+}
 
-// Write the tail for `id`. Ids of one digit or of ten are read the long way.
+// Write it afresh for `id`.
 @inline(never)
-priv fn retail(mut r: Rows, id: u64) {
-    if id < 10 || id >= 1000000000 {
-        r.tail_for = NO_TAIL
-        r.tail_left = 0
-        r.tail_left2 = 0
-        return
-    }
-    let n = id
-    let rest: u64 = 0
+priv fn Next.set(mut x: Next, id: u64) {
+    let (tail, care, head): ([u8; 32], [u8; 32], [u8; 32]) = ([0; 32], [0; 32], [0; 32])
+    let (one, ten): ([u8; 32], [u8; 32]) = ([0; 32], [0; 32])
     let m: u64 = 0
-    while n >= 10 {
-        rest = (rest << 8) | (48 + n % 10)
-        n = n / 10
-        m += 1
-    }
-    r.tail_head = TAIL_HEAD | ((48 + n) << 56)
-    // With nine digits the brace is the seventeenth byte, and looked at apart.
-    if m < 8 { rest = rest | (125 << (8 * m)) }
-    r.tail_rest = rest
-    r.tail_mask = if m >= 7 { NO_TAIL } else { (1 << (8 * (m + 1))) - 1 }
-    r.tail_digits = m
-    r.tail_unit = 1 << (8 * (m - 1))
-    r.tail_left = 9 - id % 10
-    r.tail_left2 = if m >= 2 { 9 - (id / 10) % 10 } else { 0 }
-    r.tail_for = id
+    let rest = id
+    loop { rest = rest / 10; m += 1; if rest == 0 { break } }
+    let front: [u8] = "},\"ie\":"
+    for i in 0..7 { tail[i] = front[i] }
+    rest = id
+    for i in 0..m { tail[6 + m - i] = (48 + rest % 10).to_u8(); rest = rest / 10 }
+    tail[7 + m] = 125
+    tail[8 + m] = 10
+    for i in 0..9 + m { care[i] = 255 }
+    for i in 2..7 + m { head[i] = 255 }
+    one[6 + m] = 1
+    // Nine less for the last digit, modulo 256, and one more before it.
+    if m > 1 { ten[5 + m] = 1; ten[6 + m] = 247 }
+    x.tail = std.simd.u8x32.from_array(tail)
+    x.care = std.simd.u8x32.from_array(care)
+    x.head = std.simd.u8x32.from_array(head)
+    x.one = std.simd.u8x32.from_array(one)
+    x.ten = std.simd.u8x32.from_array(ten)
+    x.size = 9 + m
+    x.id = id
+    x.turn = id + 10 - id % 10
+    x.tens = if m > 1 { 9 - (id / 10) % 10 } else { 0 }
 }
 
-// Is the tail at `p`? It reads seventeen bytes from there.
-@inline
-priv fn tail_at(r: Rows, b: [u8], p: u64) -> bool {
-    std.bytes.load_u64_le(b, p) == r.tail_head
-        && (std.bytes.load_u64_le(b, p + 8) & r.tail_mask) == r.tail_rest
-        && (r.tail_digits < 8 || b[p + 16] == 125)
+// Go on to `id`, the first of the chunk or one with a zero at its end.
+@inline(never)
+priv fn Next.turn_digit(mut x: Next, id: u64) {
+    if x.tens == 0 { x.set(id); return }
+    x.tens -= 1
+    x.id = id
+    x.turn += 10
+    x.tail = std.simd.u8x32.wrapping_add(x.tail, x.ten)
 }
 
-// Make the tail that of `id`, which is mostly the one after.
-@inline
-priv fn tail_to(mut r: Rows, id: u64) {
-    let behind = id.wrapping_sub(r.tail_for)
-    if behind == 0 { return }
-    if behind <= r.tail_left {
-        r.tail_rest += r.tail_unit * behind
-        r.tail_left -= behind
-        r.tail_for = id
-    } else if behind == r.tail_left + 1 && r.tail_left2 > 0 {
-        // The last digit turns to zero and the one before it counts up.
-        r.tail_rest = r.tail_rest - (9 - r.tail_left) * r.tail_unit + (r.tail_unit >> 8)
-        r.tail_left = 9
-        r.tail_left2 -= 1
-        r.tail_for = id
+// Is the ending at `p`? This looks at 32 bytes from there.
+@inline(always)
+priv fn Next.ends(x: Next, b: [u8], p: u64) -> bool {
+    ((std.simd.u8x32.load_slice(b, p) & x.care) == x.tail).all()
+}
+
+// Is `{"ie":` and the id behind `p`, where the line before ends? The brace is
+// for the caller to look at, since `tail` has another there.
+@inline(always)
+priv fn Next.starts(x: Next, b: [u8], p: u64) -> bool {
+    (((std.simd.u8x32.load_slice(b, p) ^ x.tail) & x.head) == std.simd.u8x32.splat(0)).all()
+}
+
+// Count a reference to `t` with two bits: none, one and more. For the terms of
+// this chunk `uses` has room.
+@inline(always)
+priv fn count(mut r: Rows, mut next: Next, t: u32) {
+    let i = t.to_u64().wrapping_sub(r.first_node)
+    if i < r.uses.len() { r.uses[i] = (2 * r.uses[i] + 1) & 3; return }
+    // `seen` has the last references outside the chunk, by their low bits. A
+    // term that was just seen twice, or in an earlier chunk, needs no more.
+    let j = (t.to_u64() & (SEEN - 1)) * 2
+    if next.seen[j] == t {
+        if next.seen[j + 1] == t { return }
+        next.seen[j + 1] = t
     } else {
-        retail(mut r, id)
+        next.seen[j] = t
+        next.seen[j + 1] = NONE
     }
+    r.outside.push(t)
+}
+
+priv const SEEN: u64 = 8192
+
+// Add a term, and go on to the next id.
+@inline(always)
+@overflow(wrap)
+priv fn add(mut r: Rows, mut next: Next, node: Node) {
+    match node {
+        .App(a, b) | .Lam(a, b) | .Pi(a, b) => { count(mut r, mut next, a); count(mut r, mut next, b) },
+        .Let(a, b, c) => { count(mut r, mut next, a); count(mut r, mut next, b); count(mut r, mut next, c) },
+        .Proj(_, _, e) => { count(mut r, mut next, e) },
+        _ => {},
+    }
+    r.nodes.push(node)
+    let id = next.id + 1
+    if id == next.turn { next.turn_digit(r.first_node + r.nodes.len()); return }
+    next.id = id
+    next.tail = std.simd.u8x32.wrapping_add(next.tail, next.one)
 }
 
 @derive(Copy)
@@ -219,38 +258,138 @@ priv fn passed_on(b: [u8], p: u64) -> bool {
         starts(b, p, "{\"opaque\":") || starts(b, p, "{\"quot\":")
 }
 
-@inline
-priv fn application_line(mut r: Rows, b: [u8], mut p: u64) fails { Irregular } {
+// The number whose `k` digits are at `p`, one to eight of them.
+@inline(always)
+@overflow(wrap)
+priv fn value_at(b: [u8], p: u64, k: u64) -> u64 {
+    let x = (std.bytes.load_u64_le(b, p) ^ 3472328296227680304) << (64 - 8 * k)
+    x = ((x * 2561) >> 8) & 71777214294589695
+    x = ((x * 6553601) >> 16) & 281470681808895
+    (x * 42949672960001) >> 32
+}
+
+// Are the first eight bytes of `w` at `p`?
+@inline(always)
+priv fn eight(b: [u8], p: u64, w: [u8]) -> bool {
+    std.bytes.load_u64_le(b, p) == std.bytes.load_u64_le(w, 0)
+}
+
+// The bytes that one look at an application line needs: the text before two
+// numbers of up to nine digits, that between them, and 32 more.
+priv const SPAN: u64 = 72
+
+// Read the application line at `at` at once. False, and nothing is changed,
+// if it has another form, or a number that is longer or starts with a zero.
+// Such a line is read step by step, which also says if it is irregular.
+@inline(always)
+@overflow(wrap)
+priv fn application_at(mut r: Rows, mut next: Next, b: [u8], mut at: u64) -> bool {
+    let l = b[at..at + SPAN]
+    if !eight(l, 0, "{\"app\":{") || !eight(l, 6, ":{\"arg\":") { return false }
+    let digit = std.simd.u8x32.in_range(std.simd.u8x32.load_slice(l, 14), 48, 57).bitmask()
+    let other = digit ^ 4294967295
+    let i = other.trailing_zeros().to_u64()
+    if i == 0 || i > 9 || l[14] == 48 { return false }
+    let p = 14 + i
+    if (std.bytes.load_u64_le(l, p) << 16) != (std.bytes.load_u64_le("..,\"fn\":", 0) & 18446744073709486080) { return false }
+    let j = (other >> (i + 6).to_u32()).trailing_zeros().to_u64()
+    let q = p + 6
+    if j == 0 || j > 9 || l[q] == 48 || !next.ends(l, q + j) { return false }
+    let a = if i == 9 { value_at(l, 14, 8) * 10 + (l[22] - 48).to_u64() } else { value_at(l, 14, i) }
+    let f = if j == 9 { value_at(l, q, 8) * 10 + (l[q + 8] - 48).to_u64() } else { value_at(l, q, j) }
+    if std.num.max(a, f) >= next.id { return false }
+    at += q + j + next.size
+    add(mut r, mut next, .App(f.to_u32(), a.to_u32()))
+    true
+}
+
+// Read up to eight digits at `p` and go behind them. What the caller then
+// expects there shows that the number had no more. Without a digit, or with a
+// zero in front of others, the result is ABSENT, which is no id.
+@inline(always)
+@overflow(wrap)
+priv fn short(b: [u8], mut p: u64) -> u64 {
+    // A byte of `x` is 0 to 9 if it was a digit. Those that were not get
+    // their top bit set in `other`; only the first of them counts.
+    let x = std.bytes.load_u64_le(b, p) ^ 3472328296227680304
+    let other = (((x & 9187201950435737471) + 8536140394893047414) | x) & 9259542123273814144
+    let k = other.trailing_zeros() / 8
+    if k == 0 || ((x & 255) == 0 && k > 1) { return ABSENT }
+    let n = value_at(b, p, k)
+    p += k
+    n
+}
+
+priv const ABSENT: u64 = 9223372036854775807
+
+// The bytes that one look at a line of a function or a function type needs:
+// all of its text, or for the second the text before its id and 32 more.
+priv const FAR: u64 = 136
+
+// Read the line of a function or a function type at `at` at once, or return
+// false as above.
+@inline(always)
+@overflow(wrap)
+priv fn binder_at(mut r: Rows, mut next: Next, b: [u8], mut at: u64) -> bool {
+    let l = b[at - 1..at + FAR]
+    let p: u64 = 27
+    let lam = l[1] == 123 && next.starts(l, 0)
+    if lam {
+        p = next.size - 2
+        if !eight(l, p, ",\"lam\":{") || !eight(l, p + 8, "\"binderI") || !eight(l, p + 14, "rInfo\":\"") { return false }
+        p += 22
+    } else if !eight(l, 1, "{\"forall") || !eight(l, 9, "E\":{\"bin") || !eight(l, 17, "derInfo\"") || !eight(l, 19, "rInfo\":\"") {
+        return false
+    }
+    if eight(l, p, "default\"") { p += 8 }
+    else if eight(l, p, "implicit") && l[p + 8] == 34 { p += 9 }
+    else if eight(l, p, "instImpl") && eight(l, p + 5, "mplicit\"") { p += 13 }
+    else { return false }
+    if !eight(l, p, ",\"body\":") { return false }
+    p += 8
+    let c = short(l, mut p)
+    if !eight(l, p, ",\"name\":") { return false }
+    p += 8
+    let v = short(l, mut p)
+    if !eight(l, p, ",\"type\":") { return false }
+    p += 8
+    let a = short(l, mut p)
+    if std.num.max(a, c) >= next.id || v == ABSENT { return false }
+    if lam {
+        if l[p] != 125 || l[p + 1] != 125 || l[p + 2] != 10 { return false }
+        p += 3
+    } else {
+        if !next.ends(l, p) { return false }
+        p += next.size
+    }
+    if r.names.is_empty() { r.need_names = std.num.max(r.need_names, v + 1) }
+    else if v >= r.first_name + r.names.len() { return false }
+    at += p - 1
+    add(mut r, mut next, if lam { Node.Lam(a.to_u32(), c.to_u32()) } else { Node.Pi(a.to_u32(), c.to_u32()) })
+    true
+}
+
+@inline(never)
+priv fn application_line(mut r: Rows, mut next: Next, b: [u8], mut p: u64) fails { Irregular } {
     p += 14
     let a = digits(b, mut p)?
     word(b, mut p, ",\"fn\":")?
     let f = digits(b, mut p)?
-    if !r.nodes.is_empty() {
-        // The id must be the next one, so the line can only end one way.
-        let id = r.first_node + r.nodes.len()
-        tail_to(mut r, id)
-        if r.tail_for == id && p + 17 <= b.len() {
-            if !tail_at(r, b, p) { fail Irregular {} }
-            p += r.tail_digits + 9
-            r.nodes.push(.App(below(f, id)?, below(a, id)?))
-            return
-        }
-    }
     word(b, mut p, "},\"ie\":")?
     let id = term_id(mut r, b, mut p)?
     word(b, mut p, "}")?
-    r.nodes.push(.App(below(f, id)?, below(a, id)?))
+    add(mut r, mut next, .App(below(f, id)?, below(a, id)?))
 }
 
 // A line of any other form.
 @inline
-priv fn parse_line(mut r: Rows, b: [u8], from: u64, to: u64) fails { Irregular, Problem } {
+priv fn parse_line(mut r: Rows, mut next: Next, b: [u8], from: u64, to: u64) fails { Irregular, Problem } {
     let p = from
     if from == 0 && !passed_on(b, 0) { fail Irregular {} }
     if starts(b, p, "{\"ie\":") {
         p += 6
         let id = term_id(mut r, b, mut p)?
-        rest_of_term(mut r, b, mut p, id, to)?
+        rest_of_term(mut r, mut next, b, mut p, id, to)?
     } else if starts(b, p, "{\"forallE\":{\"binderInfo\":\"") {
         p += 26
         binder_info(b, mut p)?
@@ -263,7 +402,7 @@ priv fn parse_line(mut r: Rows, b: [u8], from: u64, to: u64) fails { Irregular, 
         word(b, mut p, "},\"ie\":")?
         let id = term_id(mut r, b, mut p)?
         word(b, mut p, "}")?
-        r.nodes.push(.Pi(below(a, id)?, below(c, id)?))
+        add(mut r, mut next, .Pi(below(a, id)?, below(c, id)?))
     } else if starts(b, p, "{\"const\":{\"name\":") {
         p += 17
         let n = name_ref(mut r, b, mut p)?
@@ -282,7 +421,7 @@ priv fn parse_line(mut r: Rows, b: [u8], from: u64, to: u64) fails { Irregular, 
             r.lists.push(us.clone())
             r.list_ids.insert(move us, list)
         }
-        r.nodes.push(.Const(n, list))
+        add(mut r, mut next, .Const(n, list))
     } else if starts(b, p, "{\"bvar\":") {
         p += 8
         let i = digits(b, mut p)?
@@ -290,7 +429,7 @@ priv fn parse_line(mut r: Rows, b: [u8], from: u64, to: u64) fails { Irregular, 
         let _ = term_id(mut r, b, mut p)?
         word(b, mut p, "}")?
         if i >= 1000000000 { fail Irregular {} }
-        r.nodes.push(.Var(i.to_u32()))
+        add(mut r, mut next, .Var(i.to_u32()))
     } else if starts(b, p, "{\"in\":") {
         p += 6
         let n = digits(b, mut p)?
@@ -316,7 +455,7 @@ priv fn parse_line(mut r: Rows, b: [u8], from: u64, to: u64) fails { Irregular, 
         // thread that joins the chunks, which does not own those ids.
         if !passed_on(b, p) { fail Irregular {} }
         let start = r.text.len()
-        for c in b[from..to] { r.text.push(c) }
+        r.text.push_bytes(b[from..to])
         r.others.push(Other { from: start, to: r.text.len(), nodes: r.nodes.len(), names: r.names.len(), levels: r.levels })
         if starts(b, p, "{\"il\":") {
             p += 6
@@ -331,7 +470,7 @@ priv fn parse_line(mut r: Rows, b: [u8], from: u64, to: u64) fails { Irregular, 
 }
 
 // A term line that starts with its id.
-priv fn rest_of_term(mut r: Rows, b: [u8], mut p: u64, id: u64, to: u64) fails { Irregular, Problem } {
+priv fn rest_of_term(mut r: Rows, mut next: Next, b: [u8], mut p: u64, id: u64, to: u64) fails { Irregular, Problem } {
     if starts(b, p, ",\"lam\":{\"binderInfo\":\"") {
         p += 22
         binder_info(b, mut p)?
@@ -342,7 +481,7 @@ priv fn rest_of_term(mut r: Rows, b: [u8], mut p: u64, id: u64, to: u64) fails {
         word(b, mut p, ",\"type\":")?
         let a = digits(b, mut p)?
         word(b, mut p, "}}")?
-        r.nodes.push(.Lam(below(a, id)?, below(c, id)?))
+        add(mut r, mut next, .Lam(below(a, id)?, below(c, id)?))
     } else if starts(b, p, ",\"proj\":{\"idx\":") {
         p += 15
         let i = digits(b, mut p)?
@@ -352,7 +491,7 @@ priv fn rest_of_term(mut r: Rows, b: [u8], mut p: u64, id: u64, to: u64) fails {
         let n = name_ref(mut r, b, mut p)?
         word(b, mut p, "}}")?
         if i > 1000000 { fail Irregular {} }
-        r.nodes.push(.Proj(n, i.to_u32(), below(e, id)?))
+        add(mut r, mut next, .Proj(n, i.to_u32(), below(e, id)?))
     } else if starts(b, p, ",\"letE\":{\"body\":") {
         p += 16
         let c = digits(b, mut p)?
@@ -365,12 +504,12 @@ priv fn rest_of_term(mut r: Rows, b: [u8], mut p: u64, id: u64, to: u64) fails {
         word(b, mut p, ",\"value\":")?
         let v = digits(b, mut p)?
         word(b, mut p, "}}")?
-        r.nodes.push(.Let(below(a, id)?, below(v, id)?, below(c, id)?))
+        add(mut r, mut next, .Let(below(a, id)?, below(v, id)?, below(c, id)?))
     } else if starts(b, p, ",\"sort\":") {
         p += 8
         let l = level_ref(mut r, b, mut p)?
         word(b, mut p, "}")?
-        r.nodes.push(.Sort(l))
+        add(mut r, mut next, .Sort(l))
     } else if starts(b, p, ",\"natVal\":\"") {
         p += 11
         let start = p
@@ -378,55 +517,20 @@ priv fn rest_of_term(mut r: Rows, b: [u8], mut p: u64, id: u64, to: u64) fails {
         if p == start || (b[start] == 48 && p > start + 1) { fail Irregular {} }
         if p - start < 10 {
             let q = start
-            r.nodes.push(.Nat(digits(b, mut q)?.to_u32()))
+            add(mut r, mut next, .Nat(digits(b, mut q)?.to_u32()))
         } else {
             let t = try { b[start..p].to_str()? } catch { std.Malformed { .. } => { fail Irregular {} } }
             r.nats.push(try { std.bigint.BigInt.parse(t)? } catch { std.Malformed { .. } => { fail Irregular {} } })
-            r.nodes.push(.Nat(BIG + r.nats.len().to_u32() - 1))
+            add(mut r, mut next, .Nat(BIG + r.nats.len().to_u32() - 1))
         }
         word(b, mut p, "\"}")?
     } else if starts(b, p, ",\"strVal\":") {
         p += 10
         r.strings.push(text(b, mut p)?)
         word(b, mut p, "}")?
-        r.nodes.push(.Str(r.strings.len().to_u32() - 1))
+        add(mut r, mut next, .Str(r.strings.len().to_u32() - 1))
     } else { fail Irregular {} }
     if p != to { fail Irregular {} }
-}
-
-// `seen` has the last references outside the chunk, by their low bits.
-// Counts stop at two, so a term just seen twice need not be passed on.
-@inline
-priv fn count_use(mut r: Rows, mut seen: Vec<u32>, t: u32) {
-    if t.to_u64() < r.first_node {
-        let i = (t.to_u64() & (SEEN - 1)) * 2
-        if seen[i] == t {
-            if seen[i + 1] == t { return }
-            seen[i + 1] = t
-        } else {
-            seen[i] = t
-            seen[i + 1] = NONE
-        }
-        r.outside.push(t)
-        return
-    }
-    let i = t.to_u64() - r.first_node
-    if r.uses[i] < 2 { r.uses[i] += 1 }
-}
-
-priv const SEEN: u64 = 8192
-
-priv fn count_uses(mut r: Rows) {
-    let seen: Vec<u32> = Vec.filled(SEEN * 2, NONE)
-    r.uses = Vec.filled(r.nodes.len(), 0)
-    for i in 0..r.nodes.len() {
-        match r.nodes[i] {
-            .App(a, b) | .Lam(a, b) | .Pi(a, b) => { count_use(mut r, mut seen, a); count_use(mut r, mut seen, b) },
-            .Let(a, b, c) => { count_use(mut r, mut seen, a); count_use(mut r, mut seen, b); count_use(mut r, mut seen, c) },
-            .Proj(_, _, e) => { count_use(mut r, mut seen, e) },
-            _ => {},
-        }
-    }
 }
 
 // Read chunk `index` with the byte before it, and on to the end of the last
@@ -448,31 +552,39 @@ priv fn read_chunk(fd: std.os.Fd, size: u64, index: u64, mut into: std.bytes.Byt
 
 // Parse the lines that start inside chunk `index`. It is at the start of `b`
 // after the last byte of the chunk before, and ends at `end`.
-priv fn parse_chunk(b: [u8], index: u64, end: u64) -> Rows {
-    let r = Rows { index }
+priv fn parse_chunk(b: [u8], index: u64, end: u64, mut seen: Vec<u32>) -> Rows {
+    // The line of a term has more than sixteen bytes.
+    let r = Rows { index, uses: Vec.filled(end / 16 + 1, 0) }
     let at: u64 = 0
     if index > 0 { at = std.bytes.find_byte(b, 0, b.len(), 10) + 1 }
-    r.nodes.reserve(CHUNK / 32)
+    r.nodes.reserve(end / 32)
+    let next = Next { seen: std.mem.take(mut seen) }
+    // From here on there is not enough text to read a line at once.
+    let near = std.num.min(end, b.len() - std.num.min(b.len(), FAR))
     try {
         while at < end {
-            // Six lines in seven are applications. Their form says where they
+            // Four lines in five are applications. Their form says where they
             // end, so the end is not looked for first.
+            if at > 0 {
+                while at < near && (application_at(mut r, mut next, b, mut at) || binder_at(mut r, mut next, b, mut at)) {}
+            }
+            if at >= end { break }
             if at > 0 && starts(b, at, "{\"app\":{\"arg\":") {
                 let p = at
-                application_line(mut r, b, mut p)?
+                application_line(mut r, mut next, b, mut p)?
                 if p < b.len() && b[p] != 10 { fail Irregular {} }
                 at = p + 1
                 continue
             }
             let stop = std.bytes.find_byte(b, at, b.len(), 10)
-            if stop > at { parse_line(mut r, b, at, stop)? }
+            if stop > at { parse_line(mut r, mut next, b, at, stop)? }
             at = stop + 1
         }
     } catch {
         Irregular {} => { r.regular = false },
         Problem { .. } => { r.regular = false },
     }
-    count_uses(mut r)
+    seen = move next.seen
     r
 }
 
@@ -493,16 +605,20 @@ pub struct Batch {
 // The names of the file in order, and their index. None if one repeats.
 priv struct Named { names: Vec<Component>, slots: Vec<u32> }
 
-priv fn index_names(more: std.sync.Channel<Vec<Component>>) -> Option<Named> needs { std.tasks.Tasks } {
+priv fn index_names(more: std.sync.Channel<Vec<Component>>, chunks: u64) -> Option<Named> needs { std.tasks.Tasks } {
     let s = Store.new(false)
+    // Large files have about 1,500 names in each chunk. More make it grow.
+    let slots = s.name_slots.len()
+    while slots < chunks * 4096 { slots *= 2 }
+    s.name_slots = Vec.filled(slots, 0)
     let good = true
     loop {
         let q = try { more.recv()? } catch { std.sync.ChannelClosed {} => { break } }
         if !good { continue }
         try {
-            for c in q {
+            for c in move q {
                 let n = s.names.len().to_u32()
-                if s.name(c.clone())? != n { good = false; break }
+                if s.name(move c)? != n { good = false; break }
             }
         } catch { Problem { .. } => { good = false } }
     }
@@ -526,19 +642,75 @@ priv fn build_rows(batches: std.sync.Channel<Batch>, chunks: u64) -> Option<Vec<
         for us in q.new_lists { s.lists.push(us.clone()) }
         for t in q.outside { used(mut s, t) }
         try {
+            if s.rows.len() + q.nodes.len() > 2147483648 { fail limit("expression") }
+            let uses = q.uses.view_of()[0..q.nodes.len()]
             for i in 0..q.nodes.len() {
+                if q.nodes[i] is .App(a, b) { s.append_app(a, b, uses[i]); continue }
                 let m: Node = match q.nodes[i] {
                     .Const(name, us) => .Const(name, q.lists[us.to_u64()]),
                     .Nat(n) if n >= BIG => .Nat(q.nats[(n - BIG).to_u64()]),
                     .Str(n) => .Str(q.strings[n.to_u64()]),
                     other => other,
                 }
-                let _ = s.append_counted(m, q.uses[i])?
+                let _ = s.append_counted(m, uses[i])?
             }
         } catch { Problem { .. } => { good = false } }
     }
     let Store { rows, .. } = move s
     if good { .Some(rows) } else { .None }
+}
+
+// Names up to a closing bracket.
+priv fn name_list(l: Loader, b: [u8], mut p: u64, mut out: Vec<u32>) fails { Irregular } {
+    out.clear()
+    while p < b.len() && b[p] != 93 {
+        if !out.is_empty() { word(b, mut p, ",")? }
+        out.push(below(digits(b, mut p)?, l.names.plain)?)
+    }
+    word(b, mut p, "]")?
+}
+
+// A theorem or a definition as lean4export writes it, with its parameters in
+// `us`. Any other is irregular here and left to `record`.
+priv fn plain_declaration(l: Loader, b: [u8], mut us: Vec<u32>) -> Decl fails { Irregular } {
+    let theorem = starts(b, 0, "{\"thm\":{\"all\":[")
+    if !theorem && !starts(b, 0, "{\"def\":{\"all\":[") { fail Irregular {} }
+    let p: u64 = 15
+    name_list(l, b, mut p, mut us)?
+    let height: u32 = 0
+    if !theorem {
+        word(b, mut p, ",\"hints\":")?
+        if starts(b, p, "{\"regular\":") {
+            p += 11
+            let n = digits(b, mut p)?
+            if n >= 4294967290 { fail Irregular {} }
+            height = n.to_u32() + 1
+            word(b, mut p, "}")?
+        } else if starts(b, p, "\"abbrev\"") { p += 8; height = NONE } else { word(b, mut p, "\"opaque\"")? }
+    }
+    word(b, mut p, ",\"levelParams\":[")?
+    name_list(l, b, mut p, mut us)?
+    word(b, mut p, ",\"name\":")?
+    let name = below(digits(b, mut p)?, l.names.plain)?
+    if !theorem { word(b, mut p, ",\"safety\":\"safe\"")? }
+    word(b, mut p, ",\"type\":")?
+    let ty = below(digits(b, mut p)?, l.exprs.plain)?
+    word(b, mut p, ",\"value\":")?
+    let body = below(digits(b, mut p)?, l.exprs.plain)?
+    word(b, mut p, "}}")?
+    if p != b.len() { fail Irregular {} }
+    if theorem { Decl { name, kind: .Theorem, params: 0, ty, body } }
+    else { Decl { name, kind: .Def, params: 0, ty, body, height } }
+}
+
+// Read what is not a term, a name or a level.
+priv fn declare_line(mut l: Loader, b: [u8], mut us: Vec<u32>) fails { Problem } {
+    let d = try { plain_declaration(l, b, mut us)? } catch { Irregular {} => { record(mut l, b)?; return } }
+    if !us.is_empty() { d.params = l.store.list(us.clone()) }
+    l.closed.push(d.ty)
+    l.closed.push(d.body)
+    let id = l.store.declare(d)?
+    l.store.tasks.push(.Declare(id))
 }
 
 // How much of the store the row builder has been told about.
@@ -561,7 +733,7 @@ priv fn join_rows(mut l: Loader, mut sent: Sent, batches: std.sync.Channel<Batch
     // Levels first, since terms look at them. Then terms, then the rest.
     let level: u64 = levels
     for o in r.others {
-        if !starts(r.text, o.from, "{\"il\":") { continue }
+        if !starts(r.text.view_of(), o.from, "{\"il\":") { continue }
         l.names.plain = names + o.names
         l.levels.plain = level
         let line = r.text.view_of()[o.from..o.to]
@@ -598,12 +770,13 @@ priv fn join_rows(mut l: Loader, mut sent: Sent, batches: std.sync.Channel<Batch
         strings: move strings, level_params: move level_params, new_lists: move new_lists,
     }
     let _ = batches.send(move q)
+    let us: Vec<u32> = []
     for o in others {
-        if starts(b, o.from, "{\"il\":") { continue }
+        if starts(b.view_of(), o.from, "{\"il\":") { continue }
         l.names.plain = names + o.names
         l.levels.plain = levels + o.levels
         l.exprs.plain = nodes + o.nodes
-        record(mut l, b.view_of()[o.from..o.to])?
+        declare_line(mut l, b.view_of()[o.from..o.to], mut us)?
     }
     true
 }
@@ -640,23 +813,24 @@ priv fn load_open(fd: std.os.Fd, size: u64, workers: u64) -> Option<Store> needs
         for _ in 0..jobs {
             parsers.push_linear(fork {
                 let buffer = std.bytes.Bytes.with_capacity(CHUNK + 65536)
+                let seen: Vec<u32> = Vec.filled(SEEN * 2, NONE)
                 loop {
                     let _ = try { turns.recv()? } catch { std.sync.ChannelClosed {} => { break } }
                     let i = next.fetch_add(1, .Relaxed)
                     if i >= chunks { break }
                     let r = try {
                         let end = read_chunk(fd, size, i, mut buffer)?
-                        parse_chunk(buffer.view_of(), i, end)
+                        parse_chunk(buffer.view_of(), i, end, mut seen)
                     } catch { std.sys.IoError { .. } => Rows { index: i, regular: false } }
                     let _ = done.send(move r)
                 }
             })
         }
         let builder = fork { build_rows(batches, chunks) }
-        let namer = fork { index_names(more) }
+        let namer = fork { index_names(more, chunks) }
         let waiting: Map<u64, Rows> = Map.new()
         for want in 0..chunks {
-            while waiting.lookup(want) is .None {
+            while !waiting.contains(want) {
                 let r = try { done.recv()? } catch { std.sync.ChannelClosed {} => { good = false; break } }
                 let at = r.index
                 waiting.insert(at, move r)
@@ -693,50 +867,4 @@ priv fn load_open(fd: std.os.Fd, size: u64, workers: u64) -> Option<Store> needs
     for t in types { if (store.rows[t.to_u64()].loose & LOOSE) != 0 { return .None } }
     try { finish(mut store)? } catch { Problem { .. } => { return .None } }
     .Some(store)
-}
-
-priv fn same_tail(a: Rows, b: Rows) -> bool {
-    a.tail_for == b.tail_for && (a.tail_for == NO_TAIL || (a.tail_head == b.tail_head && a.tail_rest == b.tail_rest &&
-        a.tail_mask == b.tail_mask && a.tail_digits == b.tail_digits && a.tail_unit == b.tail_unit &&
-        a.tail_left == b.tail_left && a.tail_left2 == b.tail_left2))
-}
-
-test "the end of an application line is the text of its id" {
-    let r = Rows {}
-    let starts: Vec<u64> = [0, 85, 960, 9940, 99930, 999920, 9999910, 99999900, 999999890, 123456780, 2147483600]
-    for from in starts {
-        for step in 1..24 {
-            let id = from
-            while id < from + 260 {
-                // Counted up to, as while reading, and written afresh.
-                tail_to(mut r, id)
-                let fresh = Rows {}
-                retail(mut fresh, id)
-                assert same_tail(r, fresh)
-                if id < 10 || id >= 1000000000 {
-                    assert r.tail_for == NO_TAIL
-                } else {
-                    assert r.tail_for == id
-                    let t: Vec<u8> = []
-                    t.push_str("},\"ie\":${id}}")
-                    let n = t.len()
-                    assert n == r.tail_digits + 9
-                    t.push_str("\n{\"app\":{\"arg\":1")
-                    assert tail_at(r, t.view_of(), 0)
-                    // Every byte of it counts, and none after it.
-                    for i in 0..n {
-                        let u = t.clone()
-                        u[i] = u[i] ^ 1
-                        assert !tail_at(r, u.view_of(), 0)
-                    }
-                    for i in n..n + 9 {
-                        let u = t.clone()
-                        u[i] = u[i] ^ 1
-                        assert tail_at(r, u.view_of(), 0)
-                    }
-                }
-                id += step
-            }
-        }
-    }
 }

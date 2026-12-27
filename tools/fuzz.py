@@ -1,12 +1,15 @@
 """Change valid exports and compare the fast kernel with the reference.
 
-Two kinds of trial, in equal numbers unless --kind says otherwise:
+Three kinds of trial, in equal numbers unless --kind says otherwise:
 
   corrupt  Change a few references. The two kernels must agree.
   layout   Rewrite records without changing what they mean: other key orders,
            spaces, ids with gaps. The verdict must stay that of the original.
            Half of these are also corrupted, and a few repeat an id or refer
            forward, which must not be accepted.
+  text     Remove, double or replace a byte, a number or a word, or a line. The
+           two readers must agree, so nothing is accepted that the strict one
+           refuses.
 
 With --lean COMMAND, stock Lean checks each input too, and must accept
 whatever BLean accepts. Its version must match the exports. It reads only
@@ -135,6 +138,23 @@ def broken_ids(lines, rng):
     return lines
 
 
+def scribble(lines, rng):
+    """One change to the text, wherever it may be."""
+    lines = list(lines)
+    i = rng.choice([i for i, l in enumerate(lines) if l])
+    l = lines[i]
+    if rng.random() < 0.1:
+        lines[i:i + 1] = rng.choice(([], [l, l], [l + b"".join(lines[i + 1:i + 2])], [l, b""], [l[:rng.randrange(len(l))]]))
+        return lines
+    pattern = rng.choice((rb".", rb"\d+", rb"\d+", rb'\w+|[^\w]', rb'"\w+":'))
+    spots = [m.span() for m in re.finditer(pattern, l, re.S)] or [(0, 1)]
+    x, y = rng.choice(spots)
+    other = bytes([rng.choice(b'0123456789"{}[]:,. -+eE\\\t\0\xff')])
+    new = rng.choice((b"", b"", l[x:y] * 2, other, l[x:y] + other, other + l[x:y]))
+    lines[i] = l[:x] + new + l[y:]
+    return lines
+
+
 def run(command, seconds, **extra):
     env = {k: v for k, v in os.environ.items() if k not in MODES}
     env.update(extra)
@@ -160,6 +180,8 @@ def trial(job):
             new, what = layout(corrupt(lines, rng), rng, not a.lean), "both"
         else:
             new, want = layout(lines, rng, not a.lean), 0
+    elif kind == "text":
+        new = scribble(lines, rng)
     else:
         new = corrupt(lines, rng)
     if new == lines:
@@ -173,8 +195,13 @@ def trial(job):
     if a.lean:
         z, _ = run([*shlex.split(a.lean), path], a.timeout * 3)
     codes = [c for c in (x, y, z) if c is not None]
+    apart = False
+    if kind == "text":
+        c, said = run([a.binary, "native", "-j", "2", path], a.timeout, BLEAN_COMPARE_READERS="1")
+        apart = "different" in said or x == 0 and c != 0
+        codes.append(c)
     # Declining is always allowed. A verdict must be the right one.
-    wrong = any(str(c).startswith("crash") for c in codes)
+    wrong = apart or any(str(c).startswith("crash") for c in codes)
     wrong |= {x, y} == {0, 1} or (x == 0 and z not in (0, None, "timeout"))
     wrong |= want == 0 and 1 in (x, y) or want == "not accepted" and 0 in (x, y)
     if wrong:
@@ -197,12 +224,12 @@ def trial(job):
 def main():
     p = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
     p.add_argument("--binary", required=True)
-    p.add_argument("--trials", type=int, default=2000)
+    p.add_argument("--trials", type=int, default=3000)
     p.add_argument("--seed", type=int, default=1)
     p.add_argument("--jobs", type=int, default=6)
     p.add_argument("--timeout", type=float, default=20)
     p.add_argument("--max-bytes", type=int, default=400_000)
-    p.add_argument("--kind", choices=("corrupt", "layout", "all"), default="all")
+    p.add_argument("--kind", choices=("corrupt", "layout", "text", "all"), default="all")
     p.add_argument("--lean", help="command that checks an export with stock Lean")
     p.add_argument("--match", default="", help="only exports whose first line contains this")
     p.add_argument("--keep", help="directory for inputs that disagree or do not finish")
@@ -222,7 +249,7 @@ def main():
     if not good:
         sys.exit("no accepted exports. `make corpus` prepares build/current")
     rng = random.Random(a.seed)
-    kinds = ("corrupt", "layout") if a.kind == "all" else (a.kind,)
+    kinds = ("corrupt", "layout", "text") if a.kind == "all" else (a.kind,)
     jobs = [(a, rng.choice(good), a.seed * 1_000_000 + i, kinds[i % len(kinds)]) for i in range(a.trials)]
     with concurrent.futures.ThreadPoolExecutor(a.jobs) as pool:
         done = list(pool.map(trial, jobs))

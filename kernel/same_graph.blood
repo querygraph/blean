@@ -46,6 +46,18 @@ pub fn graph_difference(a: Store, b: Store) -> str {
         at.push(t)
     }
     for i in 0..seen.len() { if !seen[i] { return "a missing term, $i" } }
+    // How often a term is used, up to twice.
+    let uses: Vec<u8> = Vec.filled(a.rows.len(), 0)
+    for r in a.rows {
+        let (x, y, z) = match r.node {
+            .App(x, y) | .Lam(x, y) | .Pi(x, y) => (x, y, NONE),
+            .Let(x, y, z) => (x, y, z),
+            .Proj(_, _, e) => (e, NONE, NONE),
+            _ => (NONE, NONE, NONE),
+        }
+        for t in [x, y, z] { if t != NONE && uses[t.to_u64()] < 2 { uses[t.to_u64()] += 1 } }
+    }
+    for i in 0..uses.len() { if std.num.min(a.rows[i].uses, 2) != uses[i] { return "uses of term $i" } }
     if a.decls.len() != b.decls.len() || a.decl_of != b.decl_of { return "declarations" }
     for i in 0..a.decls.len() {
         let (x, y) = (a.decls[i], b.decls[i])
