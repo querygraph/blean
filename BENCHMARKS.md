@@ -45,14 +45,21 @@ Both used their published commands, including `--lean=format` for
 Orleans. The [Lean Kernel Arena](https://arena.lean-lang.org/) uses its
 own host and ranks by virtual time based on retired instructions.
 
-The kernel here is later than closer18 and has not been timed this way yet. We
-counted instructions of x86-64 builds with one worker under QEMU, with the
-compiler and the training file of `tools/arena-build.sh`. All of Mathlib took
-249.8 billion for trial16, 236.6 billion for closer18 and 228.3 billion for the
-kernel here without its last three changes: marks on constants, hashes of
-environments folded while they are collected, and constructors opened once. On
-the first 104,226 declarations the first of the three saves another 1.2%
-(22.08 to 21.81 billion).
+The submitted kernel is newer than closer18. For a separate comparison
+we counted x86-64 instructions under QEMU with one worker, Blood 0.0.25,
+Clang 21, thin LTO and the same training file. Full Mathlib took 249.8
+billion instructions for trial16 and 236.6 billion for closer18. Comparing
+common arguments and reusing evaluations brought the count to 228.3 billion.
+Keeping more information about constants and hashing environments as we
+collected them brought it to 224.6 billion. That last count predates the
+change to open each constructor once. These are local counts. The wall
+times above belong to the earlier builds.
+
+The complete kernel passed all 502 scored cases on macOS with one worker.
+On x86-64 Linux we used the Arena's Nix shell and eight workers. That
+checkout contained 501 scored cases and 12 marked `either`. The 501 were
+correct. The same executable accepted the remaining `init-prelude` export
+separately, checking 2,296 declarations.
 
 To repeat the two BLean runs, put the export in `build/mathlib.ndjson`.
 The launcher sets `GLIBC_TUNABLES` only for the checker and only when

@@ -403,3 +403,27 @@ test "failure after opening a binder preserves the enclosing locals" {
         release_locals(mut k, 1)
     }
 }
+
+test "a single key, a quiet session and a table that grew" {
+    let s = Store.new(true)
+    let k = Machine { fence: MACHINE_FUEL }
+    k.reset(s)
+    k.reset(s)
+    // The first id is the same after either way out of a session.
+    for i in 0u32..4 {
+        assert k.keys.len() == 1
+        for x in k.key_slots { assert x == 0 }
+        if i != 1 {
+            assert key_node(mut k, .Var(21))? == 1
+            assert key_node(mut k, .Var(21))? == 1
+        }
+        if i == 2 {
+            for x in 0u32..40000 { let _ = key_node(mut k, .Var(x))? }
+            assert k.key_slots.len() > KEPT
+        }
+        renew(mut k, s)
+    }
+    assert k.keys.len() == 1
+    for x in k.key_slots { assert x == 0 }
+    assert key_node(mut k, .Var(16))? == 1
+}

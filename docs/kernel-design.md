@@ -232,9 +232,12 @@ pattern this code uses.
   them, and those were evaluated. Lean infers them from the terms as written. The two
   are equal by reduction, so this could matter only where Lean's algorithm stops half
   way. We know of no file that shows it.
-- Lean computes `Nat.add` and its like by name alone. If a file defines one of them
-  in another way, both kernels here unfold that definition, and Lean still computes
-  what the name says. So the verdicts can differ, in both directions.
+- If a copy of the prelude changes the body of `Nat.add` to return zero, both
+  BLean kernels follow the supplied definition. Lean 4.37.0 and 4.38.0-rc1
+  still compute the usual sum. With that artificial change, BLean accepts
+  `Nat.add 2 3 = 0` by reflexivity and refuses the proof for 5. Lean accepts
+  the proof for 5 and refuses the one for 0. On the ordinary prelude all
+  three accept only the proof for 5.
 - In `mk (x : Key T (f (T.leaf 0))) : T` a parameter of the nested occurrence uses an
   earlier constructor of the same type. Lean 4.36 and 4.37 accept that. Lean 4.38
   rejects it, and BLean does for both formats.
@@ -704,9 +707,10 @@ Other builds look again at what a shortcut skipped: every closure that was given
 back for a copy, every domain that was not checked, and at the end of each session
 everything that was kept. They find nothing on the libraries.
 
-`tests/test_blocks.py` has 42 inductive blocks for each format, right ones and ones with
-one mistake: a recursor's binders, fields in another order, a wrong result, a wrong
-universe, an occurrence that is not positive. Stock Lean 4.37 and 4.38 say the same.
+`tests/test_blocks.py` checks 42 exports for each format. It varies the binders of
+a recursor, field order, result types, universes and positivity. Lean 4.38.0-rc1
+agrees on all 42. Lean 4.37.0 accepts one extra file, `constructor-in-key`,
+the nested occurrence in section 8.
 Four mistakes planted in the code for blocks were first noticed by the other exports
 only, so twelve cases were added, and now these tests notice all four. Another 18
 planted in the comparison of applications, the marks of constants and the hashes of
@@ -761,8 +765,10 @@ Measured on Init and Mathlib, and taken out again:
   the next session.
 - Sharing checked closed terms between workers. Checking them again takes
   about 1% of the steps on Mathlib, so this was measured and not built.
-- Term rows of 16, 20 or 24 bytes instead of 32. The 24-byte row saves 0.9 GB
-  on Mathlib but takes 2% longer, because its facts must be unpacked.
+- The first attempts to fit terms in 16, 20 or 24 bytes instead of 32. The
+  24-byte row saved 0.9 GB on Mathlib but took 2% longer because its facts
+  had to be unpacked. The current 16-byte row has a different layout
+  (section 1).
 - Remembering the last delayed value of a term, as is done for evaluated ones.
 - Building applications and environments from an argument's value when it is
   already known.
