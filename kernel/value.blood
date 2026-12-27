@@ -167,7 +167,7 @@ pub struct Machine {
     list_ids: Map<Vec<u32>, u32> = Map.new(),
     // The last value of a sort, constant or closed application by term and context,
     // at a slot of its own.
-    constants: [(u64, u32); 8192] = no_constants(),
+    constants: [(u64, u32); 65536] = no_constants(),
     contexts: Vec<(u32, u32)> = [],
     context_ids: Table = Table {},
     level_memo: Table = Table {},
@@ -241,7 +241,7 @@ pub struct Machine {
     copies: Copies = Copies {},
 }
 
-priv fn no_constants() -> [(u64, u32); 8192] { [(0, 0); 8192] }
+priv fn no_constants() -> [(u64, u32); 65536] { [(0, 0); 65536] }
 priv fn nothing_broad() -> [(u32, u32, u32); 2048] { [(NONE, 0, 0); 2048] }
 priv fn no_prefixes() -> [Prefix; 4096] { [Prefix {}; 4096] }
 priv fn nothing_evaluated() -> [Recent; 4096] { [Recent {}; 4096] }
@@ -1154,7 +1154,7 @@ priv fn delay_other(mut k: Machine, s: Store, t: u32, f: Frame) -> u32 fails { P
     }
 }
 
-priv const FIXED: u64 = 8192
+priv const FIXED: u64 = 65536
 
 @inline
 priv fn fixed_slot(t: u32, c: u32) -> u64 { (t.to_u64() ^ (c.to_u64() * 61)) & (FIXED - 1) }
@@ -1486,14 +1486,16 @@ priv fn local_for(mut k: Machine, s: Store, ty: u32, floor: u32) -> u32 fails { 
     let rank = std.num.max(floor, k.rank(ty)) + 1
     let hit = k.named.get(pair(rank, ty))
     if hit != NONE { return hit }
-    let name = pair(rank, k.key(s, ty)? | BIG)
-    let v = k.named.get(name)
+    // Equal types can have different ids. A long declaration looks for that.
+    let long = steps(k) > SMALL
+    let name: u64 = if long { pair(rank, k.key(s, ty)? | BIG) } else { 0 }
+    let v = if long { k.named.get(name) } else { NONE }
     if v == NONE {
         let i = k.locals.len().to_u32()
         k.locals.push(ty)
         k.ranks.push(rank)
         v = k.intern(.Local(i))?
-        k.named.put(name, v)
+        if long { k.named.put(name, v) }
     }
     k.named.put(pair(rank, ty), v)
     v
