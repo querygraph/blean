@@ -109,7 +109,11 @@ pub fn Machine.infer(mut k: Machine, s: Store, t: u32, f: Frame, check: bool) ->
         .App(_, _) | .Lam(_, _) | .Pi(_, _) | .Let(_, _, _) | .Proj(_, _, _) => {},
         _ => { let v = k.eval(s, t, f)?; return k.type_of(s, v)? },
     }
-    if check && verifiable(k, s, t, f) { let v = k.delay(s, t, f)?; return verify(mut k, s, v)? }
+    // verifiable has already done both tests in delay for an application.
+    if check && verifiable(k, s, t, f) {
+        let v = eval_application(mut k, s, t, f)?
+        return verify(mut k, s, v)?
+    }
     if !check && node is .Lam(_, _) { let env = k.close(s, t, f)?; return k.bind(s, .PiOf(t, env))? }
     // A term used once is found through the term that uses it.
     let key: u64 = 0
@@ -610,7 +614,7 @@ priv fn infer_application(mut k: Machine, s: Store, t: u32, f: Frame, check: boo
                 continue
             }
             let have = if verifiable(k, s, a, f) {
-                if k.stack[base + i] == 0 { k.stack[base + i] = k.delay(s, a, f)? }
+                if k.stack[base + i] == 0 { k.stack[base + i] = eval_application(mut k, s, a, f)? }
                 verify(mut k, s, k.stack[base + i])?
             } else { k.infer(s, a, f, true)? }
             // Most of the time the domain is that very value, and need not
