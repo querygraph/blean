@@ -161,6 +161,21 @@ pub fn Machine.infer(mut k: Machine, s: Store, t: u32, f: Frame, check: bool) ->
     r
 }
 
+// Plain applications are checked by value. Keep the value for the
+// binder as well, even where it would not enter the term cache.
+@inline
+priv fn infer_domain(mut k: Machine, s: Store, t: u32, f: Frame, check: bool) -> (u32, u32) fails { Problem } {
+    if check && verifiable(k, s, t, f) {
+        let x = eval_application(mut k, s, t, f)?
+        let ty = verify(mut k, s, x)?
+        let u = k.sort_of(s, ty)?
+        return (u, x)
+    }
+    let ty = k.infer(s, t, f, check)?
+    let u = k.sort_of(s, ty)?
+    (u, k.eval(s, t, f)?)
+}
+
 // The type of a function whose parts are checked.
 @inline(never)
 priv fn infer_function(mut k: Machine, s: Store, t: u32, f: Frame) -> u32 fails { Problem } {
@@ -172,9 +187,7 @@ priv fn infer_function(mut k: Machine, s: Store, t: u32, f: Frame) -> u32 fails 
     let g = enter(mut k, s, t, env)
     let base = k.stack.len()
     while s.rows[e.to_u64()].node is .Lam(a, b) {
-        let ty = k.infer(s, a, g, true)?
-        let _ = k.sort_of(s, ty)?
-        let d = k.eval(s, a, g)?
+        let (_, d) = infer_domain(mut k, s, a, g, true)?
         let x = local_for(mut k, s, d, floor)?
         k.stack.push(x)
         g = g.with(1)
@@ -200,10 +213,8 @@ priv fn infer_arrow(mut k: Machine, s: Store, t: u32, f: Frame, check: bool) -> 
     let e = t
     let g = enter(mut k, s, t, env)
     while s.rows[e.to_u64()].node is .Pi(a, b) {
-        let ty = k.infer(s, a, g, check)?
-        let u = k.sort_of(s, ty)?
+        let (u, d) = infer_domain(mut k, s, a, g, check)?
         k.terms.push(u)
-        let d = k.eval(s, a, g)?
         let x = local_for(mut k, s, d, floor)?
         k.stack.push(x)
         g = g.with(1)
@@ -268,8 +279,10 @@ priv fn check_function(mut k: Machine, s: Store, t: u32, f: Frame, w: u32) -> bo
         // The function's type is known to be one, so a domain that is the
         // very one there has been checked with it.
         let known = a == c && reads_alike(k, s, a, g, h)
-        if !known { let ty = k.infer(s, a, g, true)?; let _ = k.sort_of(s, ty)? }
-        let have = k.eval(s, a, g)?
+        let have = if known { k.eval(s, a, g)? } else {
+            let (_, value) = infer_domain(mut k, s, a, g, true)?
+            value
+        }
         if !known {
             let need = k.eval(s, c, h)?
             if have != need && !k.equal(s, have, need)? { k.stack.truncate(base); higher_up(mut k); return false }
