@@ -340,13 +340,17 @@ priv fn lazy_values(mut k: Machine, s: Store, a: u32, b: u32) -> (u32, u32, Prog
     if d == NONE && e == NONE { return (a, b, .Stuck) }
     let left = true
     let right = true
+    // One side that takes no more steps can only be met by the other one's normal
+    // form. Next to a number single steps stay, for `offset_values`.
     if e == NONE {
         let r = step_projected(mut k, s, b)?
         if r != NONE { y = r; left = false }
+        else if !k.lazy && !numeric(k, s, b) { x = k.whnf(s, a)?; left = false }
         right = false
     } else if d == NONE {
         let r = step_projected(mut k, s, a)?
         if r != NONE { x = r; right = false }
+        else if !k.lazy && !numeric(k, s, a) { y = k.whnf(s, b)?; right = false }
         left = false
     } else {
         let (m, n) = (s.decls[d.to_u64()].height, s.decls[e.to_u64()].height)
@@ -562,6 +566,11 @@ priv fn successor_value(mut k: Machine, s: Store, v: u32) -> u32 fails { Problem
 
 priv fn zero_value(k: Machine, s: Store, v: u32) -> bool {
     k.at(v) == .Nat(0) || is_value_const(k, v, s.known.zero)
+}
+
+// Is this a literal, zero or a successor?
+priv fn numeric(k: Machine, s: Store, v: u32) -> bool {
+    k.at(v) is .Nat(_) || is_value_const(k, v, s.known.zero) || is_value_const(k, k.head(v), s.known.succ)
 }
 
 priv fn offset_values(mut k: Machine, s: Store, a: u32, b: u32) -> Answer fails { Problem } {
