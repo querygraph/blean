@@ -162,17 +162,30 @@ cause a decline.
 
 ## 7. Reading and scheduling
 
-The file is read in chunks (section 10). `load_fast.blood` accepts only what lean4export
-writes: its exact spacing and key order, with ids counting up. Chunks of 2 MiB
-are parsed in parallel, at most four per worker ahead of the one being joined.
-Then one thread adds levels and declarations in file order, another indexes the
-names, and another builds the term rows. Each kind of id has one owner. The
-joining thread takes only the header, at the first byte, levels and
+The file is read in blocks of 32,768 terms (section 10). `load_fast.blood` accepts
+only what lean4export writes: its exact spacing and key order, with ids counting up.
+The last term tells how many there are, so their table can be made at once. A look at
+one place in every 2 MiB and a short search from there find where each block starts.
+Each block is read by one thread, which completes its rows in their place. As many
+blocks are read at a time as there are workers. One more thread adds levels and
+declarations in file order, and another indexes the names. Each kind of id has one
+owner. The joining thread takes only the header, at the first byte, levels and
 declarations. Any other record in an unusual form sends the whole file to
 `load.blood`, which reads it on one thread, accepts keys in any order, and
 rejects unknown or repeated keys, bad UTF-8, lone surrogates, forward
 references and duplicate ids. Unused metadata may repeat. A second `format` is
 declined.
+
+Where the blocks start is only a plan. Each block must begin behind a newline and end
+where the next one begins, and have the terms with exactly its ids. If one does not,
+the strict reader takes the file.
+
+A row needs the masks, the flags and the size of its parts. These stand in one word per
+term, which the thread with that term's line writes once and all others can read. The word says
+everything by itself, so it does not matter when another thread sees it. If it is not
+there yet, because that block is still being read, the row waits until the rest of its
+own block is done. Threads wait only for earlier blocks, so there is always one that
+does not wait. With eight workers this happens to about one row in seven on Mathlib.
 
 The common application line has two numeric operands. The positions of
 the commas select a proposed layout for the two numbers. The 81 pairs of
@@ -189,7 +202,7 @@ because a term with swapped keys got the id of another one (`ASTRA-REVIEW2.md`).
 `graph_difference` now compares what the two readers build: names, levels,
 terms, declarations, blocks and task order. `BLEAN_COMPARE_READERS=1` runs it.
 They agree on Init, Std, Cedar, con-leche, all of Mathlib, and every small
-case that the fast reader takes.
+case that the fast reader takes, there also with blocks of 1, 10 and 1,000 terms.
 
 Checking has two passes. In the first, the fast kernel checks all tasks.
 
@@ -280,7 +293,7 @@ From `LEAN-KERNEL-ARENA-RUST-LEADERS.md`:
 | Flat applications | Done in the fast kernel |
 | Skip arguments that are proofs | Done, by the constant's own type |
 | Keep facts between declarations | Done within a worker, for 30,000 values |
-| Read large files in parallel | Done. Mathlib takes 1.9 s. |
+| Read large files in parallel | Done, see section 7 |
 | Share closed, checked facts between workers | Measured and dropped, see section 13 |
 | Test levels against an independent oracle | Not started |
 
@@ -296,7 +309,7 @@ From `ASTRA-REVIEW2.md`:
 | Reserved words as names in source | Fixed for all 115 or so that Lean 4.37 refuses |
 | Read-ahead, shared levels, case chains, parameter lists | Bounded or remembered |
 | Notes for every phase, also on failure | Done, `BLEAN_NOTES=1` |
-| Test that delays the first chunk | Not done. The bound follows from how turns are given out. |
+| Test that delays the first block | Not done. No more blocks are read at a time than there are buffers for. |
 | Levels with more than 128 parameters in the reference | Not done, declined |
 | `discarded-argument-chain` | Fixed. Once comparing arguments goes too deep, unfolding comes first for the rest of the declaration. |
 | 2 GiB stacks | Open |
@@ -327,33 +340,33 @@ declarations, buffers and workers' tables also contribute to the peak.
   for a full count when the exact arity matters. Sizes from 4,095 on
   saturate, above the evaluator's cutoff of 4,000. A function or a `let`
   has size 1, since as an argument it is one closure. One bit says that the
-  head may reduce. Both encodings of repeated use (2 from the builder, 3
-  within a parser) mean the same.
+  head may reduce. Both encodings of repeated use (2 from the strict reader, 3
+  from the parallel one) mean the same.
 
 Its 4.8 million names are found through a table of ids that compares with the
 names themselves. A map with the names as keys held each of them twice, which
 took 250 MB more.
 
-The export is read in chunks of 2 MiB into a buffer per parser and never held
+Each thread reads the text of a block into its own buffer, so the export is never held
 whole. Mapping it instead made its pages count as BLean's memory, 12.5 GB on
 Mathlib instead of 5.8 GB, and took twice as long to read Std. Only the strict
 reader still maps the file.
 
-Between the parser and the row builder, an application travels as two
-32-bit ids. Both ids must be below 2³¹. Setting the first high bit marks
-a lambda, setting the second marks a function type, and setting both
-identifies an index into the batch's table of all other terms. The builder
-restores the tag before packing a row. For a lambda or function type
-whose children use only indices below 31, it shifts the body's variable
-mask by one and combines it with the domain mask. Larger indices still
-use the full masks and bounds. A chunk reserves space according to
-its byte count. All the vectors can still grow.
+The word that other rows see of a term (section 7) has its mask in the lower half, or the
+index of a long one. The upper half has the flags, the size that counts at the head
+of an application, the number of arguments, and the index if the term is a variable.
+Two additions make the upper half of an application's word from those of its parts, and
+the row follows from the word. For a lambda or function type whose children use only
+indices below 31, the body's mask is shifted by one and combined with the domain's.
+Larger indices still use the full masks and bounds. The words take 8 bytes per term
+until the file is read. There is room for as many long masks as there are terms. Those
+of a block come first in its part of that table, and memory that nobody writes to costs
+nothing.
 
 Numbers are read eight digits at a time and fixed words eight bytes at a time.
-A parser counts references to terms in its own chunk. For older terms it
-remembers the two most recent uses per slot. A collision can send extra
-references to the builder, which stops counting at two. The parser never
-drops a first or second use of a term.
+A thread counts the references to terms of its own block in their rows, up to two. For
+those of other blocks it sets one of two bits in the term's word, and both counts are
+put together at the end.
 
 ## 11. The fast kernel
 
@@ -475,7 +488,7 @@ came to is kept by their operands from session to session, and so is
 the environment of each universe context, which gives a parameter its level. Lists
 of levels are found by a hash over their cells, in a table that holds only their
 numbers. The lists themselves stand one after the other in one vector, and the reader
-keeps those of a chunk in the same way.
+keeps those of a block in the same way.
 
 **Variables.** A variable is named by its exact type id and its position
 among the variables of that type in scope. In `fun (x y : Nat) => x` the
@@ -516,7 +529,8 @@ pairs are remembered. A wrong "unequal" could only cause a fallback.
 Most comparisons are of this kind, with nothing noted yet about either side. One look
 at both records says so, and then the arguments come at once (`shared_head`). The
 general way asks the same questions one by one. Astra ran all 7,059,233 such comparisons
-of Mathlib both ways. The answers, the steps and the state after each were the same.
+of Mathlib both ways and recorded 41 fields at each return. All of them agreed,
+including the answer and the step counts.
 
 Two different applications are also equal if they are proofs of the same thing. To
 see that, their type is worked out. On Mathlib this was done 6.6 million times and
@@ -902,10 +916,20 @@ measured by taking them out of the compiler's output. They are spread over the
 whole kernel, and a proof checker should keep them. By an estimate for x86-64 they
 are 8% of the instructions on Mathlib now, and overflow checks 2%.
 
-Reading Mathlib takes 1.6 of the 9.5 seconds. The parsers wait half of that for
-the one thread that builds the rows. Only 1% of the rows can be finished within
-their own chunk, because terms refer to earlier ones all over the file, so that
-work cannot simply move to the parsers.
+Reading Mathlib takes 1.7 of 11.2 seconds with eight workers in a shared virtual machine
+with x86-64 processors. While one thread built all rows it was 4.0 of 13.3 seconds, since
+the parsers waited for that thread.
+
+The system only promises the memory of a large new table. If a page of it is read before
+it is written, it first shows a page of zeros that all share. The first write has to put
+another one in its place, and every processor that runs a thread of the process must
+forget the old one. In that virtual machine, with Linux 6.8 and eight threads, this took
+270 microseconds a page. A page that is written first took 4. A table that is looked up by
+hash is always read first, and the words that the threads of the reader tell each other
+often are. So a new table of this kind gets one write to each page before its first use
+(`zeros`, `Board.prepare`), and the workers have fewer of them. With both changes Mathlib took
+13.3 seconds instead of 16.4 there, with 4 instead of 16 seconds of processor time in the
+system.
 
 On Mathlib two thirds of the steps are comparisons, but only 7% of those
 repeat an earlier one of the same worker. Declarations that take over 20 ms

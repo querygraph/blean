@@ -67,8 +67,10 @@ The version after it takes 203.8 billion, 8.6% less:
 - The reader works out both operands of an application together and notes
   the index of a variable beside its id (1.6%).
 
-The next version takes 198.2 billion, another 2.8% less:
+The next version takes 191.8 billion, another 5.9% less:
 
+- The reader fills the table of terms directly, a block for each thread, and
+  reads applications, functions and function types in one loop (2.7%).
 - The loop over the arguments of an application borrows the terms once, and
   the compiler can prove its bounds (1.2%).
 - A new application of a constant is stored together with its arguments, and
@@ -77,12 +79,21 @@ The next version takes 198.2 billion, another 2.8% less:
   takes the counts of a chunk once (0.5%).
 - The value of a closed term takes one word, with room for twice as many
   terms (0.4%).
+- Levels have small tables of a fixed size, and a value is stored at once
+  where its place is already known (0.5%).
+
+It also takes a quarter less time. In a shared virtual machine with x86-64
+processors and eight workers, Mathlib took 11.2 s instead of 14.9 s. These
+are the medians of seven runs of each, taken in turn. The best runs took 10.5
+and 14.5 s. The time in the system went from 13.5 s to 5.3 s, because new tables
+are now written to before they are read. That may matter less on other hosts.
+The peak of memory grew by 0.65 GB, to 4.2 GB.
 
 Two builds from the same source can differ by 0.3%. The training run reads
 its file with several threads, and the compiler goes by what they counted.
 
-Apart from the Arena's own numbers these are local counts. The wall
-times above belong to the earlier builds.
+Apart from the Arena's own numbers these are local measurements. The
+table above belongs to the earlier builds.
 
 To repeat the two BLean runs, put the export in `build/mathlib.ndjson`.
 The launcher sets `GLIBC_TUNABLES` only for the checker and only when
