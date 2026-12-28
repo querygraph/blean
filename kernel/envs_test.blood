@@ -1,0 +1,45 @@
+namespace blean.kernel
+
+// An environment is found again whichever way it is put together, or equal closures
+// would be two values.
+test "a closure has the environment with the values of its variables" {
+    let s = Store.new(true)
+    let sort = s.node(.Sort(0))?
+    let k = Machine { fence: MACHINE_FUEL }
+    prepare_machine(mut k, s)
+    let values: Vec<u32> = []
+    for i in 0u32..40 { values.push(k.intern(.Str(i + 1))?) }
+    // The last value is variable 0.
+    for v in values { k.stack.push(v)? }
+    let sets: Vec<Vec<u32>> = [
+        [0], [1], [5], [0, 1], [0, 2, 3], [1, 4, 9, 10], [0, 1, 2, 3, 4, 5, 6], [0, 1, 2, 3, 4, 5, 6, 7], [3, 4, 5, 6, 7, 8, 9, 10, 20],
+        [0, 1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12, 30], [0, 1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12, 13, 39],
+        [0, 1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12, 13, 14, 15, 16, 17, 38],
+    ]
+    let terms: Vec<u32> = []
+    for vars in sets {
+        // λ, whose body names them all.
+        let t = sort
+        for i in vars { t = s.node(.App(t, s.node(.Var(i + 1))?))? }
+        terms.push(s.node(.Lam(sort, t))?)
+    }
+    let seen: Vec<u32> = []
+    for j in 0..sets.len() {
+        let f = Frame { at: k.stack.height - 1, context: 0, term: terms[j], env: 0, origin: 0 }
+        let env = k.close(s, terms[j], f)?
+        let n = sets[j].len() + 1
+        k.tmp.clear()
+        k.tmp.push(0)
+        for i in sets[j] { k.tmp.push(values[39 - i.to_u64()]) }
+        assert size_of(k, env) == n
+        for i in 0..n { assert k.cells[start_of(env) + i] == k.tmp[i] }
+        assert intern_env(mut k)? == env && k.close(s, terms[j], f)? == env
+        if n <= 16 {
+            let xs: [u32; 16] = [0; 16]
+            for i in 0..n { xs[i] = k.cells[start_of(env) + i] }
+            assert short_env(mut k, xs, n)? == env
+        }
+        for e in seen { assert e != env }
+        seen.push(env)
+    }
+}

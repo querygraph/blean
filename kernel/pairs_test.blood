@@ -22,19 +22,20 @@ priv fn a_definition(mut s: Store, text: str, ty: u32, body: u32, height: u32) -
 }
 
 // A machine that knows all of `s` and is past its first session.
-priv fn a_machine(s: Store) -> Machine {
-    let k = Machine { fence: MACHINE_FUEL }
+// The large arrays in a Machine can exhaust an 8 MiB test stack if a
+// helper returns it by value. Initialize the caller's machine in place.
+priv fn prepare_machine(mut k: Machine, s: Store) {
     k.reset(s)
     k.reset(s)
     k.limit = s.decls.len().to_u32()
-    k
 }
 
 priv fn value_in(mut k: Machine, s: Store, t: u32) -> u32 fails { Problem } { k.eval(s, t, enter(mut k, s, t, 0))? }
 
 test "an odd equality is kept for its pair, a regular one joins sets" {
     let s = Store.new(true)
-    let k = a_machine(s)
+    let k = Machine { fence: MACHINE_FUEL }
+    prepare_machine(mut k, s)
     let (a, b, c) = (k.intern(.Str(1))?, k.intern(.Str(2))?, k.intern(.Str(3))?)
     note_same(mut k, a, b, true)
     note_same(mut k, b, c, true)
@@ -50,7 +51,8 @@ test "an odd equality is kept for its pair, a regular one joins sets" {
 
 test "an odd pair is found again by its keys, and is still odd" {
     let s = Store.new(true)
-    let k = a_machine(s)
+    let k = Machine { fence: MACHINE_FUEL }
+    prepare_machine(mut k, s)
     let (a, b, c) = (k.intern(.Str(1))?, k.intern(.Str(2))?, k.intern(.Str(3))?)
     for v in [a, b, c] { let _ = k.key(s, v)? }
     note_same(mut k, a, b, true)
@@ -87,7 +89,8 @@ test "two proofs, eta and what rests on them are odd, the rest is not" {
     let gi = s.append(.App(g, ia))?
     let fx = s.append(.App(f, v0))?
     let long = s.append(.Lam(claim, fx))?
-    let k = a_machine(s)
+    let k = Machine { fence: MACHINE_FUEL }
+    prepare_machine(mut k, s)
     let odd: u64 = 0
     // Each odd pair is one more, the first time and again.
     for (x, y) in [(p, q), (fp, fq), (gp, gq), (long, f)] {
@@ -101,23 +104,35 @@ test "two proofs, eta and what rests on them are odd, the rest is not" {
     odd = k.odd
     let (u, v) = (value_in(mut k, s, gi)?, value_in(mut k, s, ga)?)
     assert u != v && k.equal(s, u, v)? && k.odd == odd && k.root(u) == k.root(v)
-    // A comparison that fails leaves no trace of the odd ones on its way.
+}
+
+test "a comparison that fails leaves no trace of the odd pairs on its way" {
+    let s = Store.new(true)
+    let prop = s.append(.Sort(0))?
+    let one = s.level(.Succ(0))
+    let sort = s.append(.Sort(one))?
+    let claim = an_axiom(mut s, "P", prop)?
+    let p = an_axiom(mut s, "p", claim)?
+    let q = an_axiom(mut s, "q", claim)?
+    let of_proof = s.append(.Pi(claim, sort))?
+    let a = an_axiom(mut s, "A", sort)?
     let two = s.append(.Pi(sort, of_proof))?
     let h = an_axiom(mut s, "H", two)?
     let hp = s.append(.App(h, a))?
     let hq = s.append(.App(h, sort))?
     let left = s.append(.App(hp, p))?
     let right = s.append(.App(hq, q))?
-    k = a_machine(s)
+    let k = Machine { fence: MACHINE_FUEL }
+    prepare_machine(mut k, s)
     let (l, r) = (value_in(mut k, s, left)?, value_in(mut k, s, right)?)
     assert !k.equal(s, l, r)? && k.odd == 0
     // The same with a variable for the function, whose arguments are all compared.
     let both = s.append(.Pi(claim, two))?
     let more = value_in(mut k, s, s.append(.Pi(claim, both))?)?
-    let x = local_for(mut k, s, more, 0)?
+    let x = take_local(mut k, more)?
     let (u, v) = (value_in(mut k, s, p)?, value_in(mut k, s, q)?)
     let (c, d) = (value_in(mut k, s, a)?, value_in(mut k, s, sort)?)
-    k.stack = [u, u, c, u, v, v, d, v]
+    k.stack.hold([u, u, c, u, v, v, d, v])?
     let y = k.join(x, 0, 4)?
     let z = k.join(x, 4, 4)?
     assert !k.equal(s, y, z)? && k.odd == 0
@@ -178,7 +193,8 @@ test "odd arguments are enough where Lean compares them or finds the same" {
     let rpp = s.append(.App(rp, v0))?
     let through = s.append(.Lam(claim, rpp))?
     let hands = a_definition(mut s, "hands", of_proof, through, NONE)?
-    let k = a_machine(s)
+    let k = Machine { fence: MACHINE_FUEL }
+    prepare_machine(mut k, s)
     assert enough(mut k, s, f, p, q)? && enough(mut k, s, regular, p, q)?
     assert enough(mut k, s, shorthand, p, q)? && enough(mut k, s, fine, p, q)? && enough(mut k, s, stops, p, q)?
     assert !enough(mut k, s, cast, p, q)? && !enough(mut k, s, hidden, p, q)? && !enough(mut k, s, nested, p, q)?
@@ -193,7 +209,7 @@ test "odd arguments are enough where Lean compares them or finds the same" {
     let b2 = k.join_one(b, y)?
     assert !in_order(mut k, s, a2, b2)?
     // A variable is no constant that Lean would look at before reducing.
-    let local = local_for(mut k, s, value_in(mut k, s, of_proof)?, 0)?
+    let local = take_local(mut k, value_in(mut k, s, of_proof)?)?
     let c = k.join_one(local, x)?
     let d = k.join_one(local, y)?
     assert !in_order(mut k, s, c, d)?
@@ -218,12 +234,13 @@ test "of closed numbers Lean computes the result before it compares arguments" {
     let around = a_definition(mut s, "around", unary, calls, NONE)?
     let a = an_axiom(mut s, "a", n)?
     let b = an_axiom(mut s, "b", n)?
-    let k = a_machine(s)
+    let k = Machine { fence: MACHINE_FUEL }
+    prepare_machine(mut k, s)
     assert !enough(mut k, s, op, a, b)? && enough(mut k, s, other, a, b)? && !enough(mut k, s, around, a, b)?
     // With a variable among the arguments there is nothing to compute, unless
     // the declaration wants its variables reduced as well.
     let h = value_in(mut k, s, op)?
-    let x = local_for(mut k, s, value_in(mut k, s, n)?, 0)?
+    let x = take_local(mut k, value_in(mut k, s, n)?)?
     let y = value_in(mut k, s, a)?
     let (u, v) = (k.join_one(h, x)?, k.join_one(h, y)?)
     assert in_order(mut k, s, u, v)? && in_order(mut k, s, v, u)?

@@ -21,28 +21,28 @@ test "selecting a field respects the frame and leaves the whole record alone" {
     let d = s.declare(Decl { name: swap, kind: .Def, params, ty: a, body })?
     let k = Machine { fence: MACHINE_FUEL }
     k.reset(s)
-    k.limit = d + 1
-    let val = k.intern(.Const(swap, k.level_list([0])))?
+    k.limit = d
+    let val = k.intern(.Const(swap, k.lists.number([0])))?
     let left = k.intern(.Nat(13))?
     let right = k.intern(.Nat(27))?
     let one = k.join_one(val, left)?
     let two = k.join_one(one, right)?
     let three = k.join_one(two, right)?
-    k.stack.push(left)
+    k.stack.push(left)?
+    // Not known yet. Until the machine is emptied the limit only grows.
+    assert project_body(mut k, s, family, 0, two)? == NONE
+    k.limit = d + 1
     assert project_body(mut k, s, family, 0, one)? == NONE
     assert project_body(mut k, s, family, 0, three)? == NONE
     assert project_body(mut k, s, family, 2, two)? == NONE
     assert project_body(mut k, s, ctor, 0, two)? == NONE
-    k.limit = d
-    assert project_body(mut k, s, family, 0, two)? == NONE
-    k.limit = d + 1
     let proj = k.intern(.Proj(family, 0, two))?
     assert k.core(s, proj, true)? == proj
     assert k.whnf(s, proj)? == right
     assert project_body(mut k, s, family, 1, two)? == left
     let reversed = k.join_one(k.join_one(val, right)?, left)?
     assert project_body(mut k, s, family, 1, reversed)? == right
-    assert k.stack.len() == 1 && k.stack[0] == left && k.room == MACHINE_DEPTH
+    assert k.stack.len() == 1 && k.stack.at(0) == left && k.room == MACHINE_DEPTH
     assert k.recs[two.to_u64()].memo.delta == 0 && k.recs[two.to_u64()].memo.full == 0
     let whole = k.whnf(s, two)?
     assert project_value(mut k, s, family, 0, whole)? == right
@@ -75,10 +75,10 @@ test "projected lambdas and suspended fields keep the producer frame" {
     k.limit = d + 1
     let saved: Vec<(u32,u32,u32,u32)> = []
     let other = k.intern(.Nat(79))?
-    k.stack.push(other)
+    k.stack.push(other)?
     for level in [1u32, 7] {
         for arg in [13u32, 29] {
-            let val = k.intern(.Const(make, k.level_list([level])))?
+            let val = k.intern(.Const(make, k.lists.number([level])))?
             let x = k.intern(.Nat(arg))?
             let app = k.join_one(val, x)?
             for i in 0u32..2 {
@@ -90,15 +90,15 @@ test "projected lambdas and suspended fields keep the producer frame" {
             }
         }
     }
-    assert k.stack.len() == 1 && k.stack[0] == other
+    assert k.stack.len() == 1 && k.stack.at(0) == other
     k.stack.clear()
     renew(mut k, s)
-    k.stack = [other, other]
+    k.stack.hold([other, other])?
     for (field, x, level, app) in saved {
         let fun = k.force(s, field)?
         let .Lam(t, e) = k.at(fun) else { fail bad("lambda expected") }
         let (dom, _) = binder(s, t)
-        let ty = k.eval(s, dom, enter(mut k, s, t, e))?
+        let ty = k.eval(s, dom, enter(mut k, s, t, e)?)?
         assert k.at(ty) == .Sort(level)
         assert k.apply(s, fun, 1, 1)? == x
         let i: u32 = if k.at(field) is .Thunk(_, _) { 1 } else { 0 }
@@ -127,12 +127,12 @@ test "projection bounds the two walks and restores state on a failed guess" {
     let val = k.intern(.Const(make, 0))?
     let arg = k.intern(.Nat(41))?
     let one = k.join_one(val, arg)?
-    k.stack = [arg]
+    k.stack.hold([arg])?
     k.room = MACHINE_DEPTH - 3
     for budget in 0i64..5 {
         stop_at(mut k, steps(k) + budget)
         let stopped = try { let _ = project_body(mut k, s, family, 0, one)?; false } catch { Problem { .. } => true }
-        assert stopped && k.room == MACHINE_DEPTH - 3 && k.stack.len() == 1 && k.stack[0] == arg
+        assert stopped && k.room == MACHINE_DEPTH - 3 && k.stack.len() == 1 && k.stack.at(0) == arg
     }
     stop_at(mut k, steps(k) + 5)
     assert project_body(mut k, s, family, 0, one)? == arg

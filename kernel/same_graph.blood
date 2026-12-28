@@ -27,11 +27,12 @@ pub fn graph_difference(a: Store, b: Store) -> str {
     at.reserve(a.rows.len())
     let seen: Vec<bool> = Vec.filled(b.rows.len(), false)
     for i in 0..a.rows.len() {
-        let n: Node = match a.rows[i].node {
+        let n: Node = match a.unpack(a.rows[i]) {
             .App(x, y) => .App(at[x.to_u64()], at[y.to_u64()]),
             .Lam(x, y) => .Lam(at[x.to_u64()], at[y.to_u64()]),
             .Pi(x, y) => .Pi(at[x.to_u64()], at[y.to_u64()]),
             .Let(x, y, z) => .Let(at[x.to_u64()], at[y.to_u64()], at[z.to_u64()]),
+            .Have(x, y, z) => .Have(at[x.to_u64()], at[y.to_u64()], at[z.to_u64()]),
             .Proj(name, j, e) => .Proj(name, j, at[e.to_u64()]),
             .Const(name, us) => .Const(name, lists[us.to_u64()]),
             .Nat(x) if x >= BIG => .Nat(nats[(x - BIG).to_u64()]),
@@ -41,7 +42,14 @@ pub fn graph_difference(a: Store, b: Store) -> str {
         let t = b.lookup_node(n)
         if t == NONE { return "term $i" }
         let (x, y) = (a.rows[i], b.rows[t.to_u64()])
-        if x.mask != y.mask || x.loose != y.loose || x.plain != y.plain { return "what is known of term $i" }
+        if a.mask_of(x) != b.mask_of(y) || a.flags_at(i) != b.flags_at(t.to_u64()) ||
+            x.size() != y.size() || x.args != y.args { return "what is known of term $i" }
+        // What stands for the argument may also have its number, if it is a
+        // variable.
+        if x.tag == .App {
+            let v = a.rows[x.operand().to_u64()]
+            if x.payload != (if v.tag == .Var { as_argument(x.operand(), v.first) } else { x.operand() }) { return "argument of term $i" }
+        }
         seen[t.to_u64()] = true
         at.push(t)
     }
@@ -49,15 +57,15 @@ pub fn graph_difference(a: Store, b: Store) -> str {
     // How often a term is used, up to twice.
     let uses: Vec<u8> = Vec.filled(a.rows.len(), 0)
     for r in a.rows {
-        let (x, y, z) = match r.node {
+        let (x, y, z) = match a.unpack(r) {
             .App(x, y) | .Lam(x, y) | .Pi(x, y) => (x, y, NONE),
-            .Let(x, y, z) => (x, y, z),
+            .Let(x, y, z) | .Have(x, y, z) => (x, y, z),
             .Proj(_, _, e) => (e, NONE, NONE),
             _ => (NONE, NONE, NONE),
         }
         for t in [x, y, z] { if t != NONE && uses[t.to_u64()] < 2 { uses[t.to_u64()] += 1 } }
     }
-    for i in 0..uses.len() { if std.num.min(a.rows[i].uses, 2) != uses[i] { return "uses of term $i" } }
+    for i in 0..uses.len() { if a.rows[i].uses() != uses[i] { return "uses of term $i" } }
     if a.decls.len() != b.decls.len() || a.decl_of != b.decl_of { return "declarations" }
     for i in 0..a.decls.len() {
         let (x, y) = (a.decls[i], b.decls[i])
@@ -112,12 +120,22 @@ pub fn graph_difference(a: Store, b: Store) -> str {
     ""
 }
 
-// For tests: which reader takes a file, and whether both agree on it.
+// For tests: which reader takes a file, and whether both agree on it. A small
+// file is also read in small blocks, down to a single term each.
 pub fn compare_readers(file: str, workers: u64) -> str
     needs { std.sys.Fs, std.tasks.Tasks } fails { Problem, std.sys.IoError } {
-    let fast = load_fast(file, workers)
     let strict = load_file(file)?
-    match fast {
+    let all = compare_blocks(file, workers, TERMS, strict)
+    for block in [1000u64, 10, 1] {
+        if strict.rows.len() > 1000 * block { continue }
+        let said = compare_blocks(file, workers, block, strict)
+        if said != all { return "$all, but in blocks of $block: $said" }
+    }
+    all
+}
+
+priv fn compare_blocks(file: str, workers: u64, block: u64, strict: Store) -> str needs { std.sys.Fs, std.tasks.Tasks } {
+    match load_blocks(file, workers, block) {
         .Some(s) => {
             let d = graph_difference(s, strict)
             if d.is_empty() { "same" } else { "different: $d" }

@@ -1,7 +1,8 @@
 # A general Lean kernel in Blood
 
-December 27, 2026. This describes the code in `kernel/`. Numbers were
-measured on one 10-core Apple laptop with other programs running.
+December 27, 2026. The implementation is in `kernel/`. Historical
+measurements below identify the versions they cover. See
+[BENCHMARKS.md](../BENCHMARKS.md) for the Blood 0.0.25 comparisons.
 
 ## Goal and status
 
@@ -53,10 +54,14 @@ format 3.1 use the 4.37 rules where the two differ.
 - `Machine` is the fast kernel. It evaluates with closures and keeps what it
   learns. Section 11 describes it.
 
-The fast kernel is only ever asked to accept a definition, theorem, opaque or
-axiom. Whatever it rejects, cannot finish or does not support is left for the
-reference, whose answer stands. Inductive blocks, quotients and the admission
-of native operations always use the reference.
+The fast kernel checks declarations and the types in safe inductive
+blocks. In each such block it sees only earlier declarations while checking
+the families, then the families as opaque constants while checking the
+constructors. It can use the constructors when checking the recursors.
+The reference kernel checks the rest of the block, including positivity,
+uniform parameters, the generated recursors and their rules. It also
+checks quotients and admits native operations. If the fast kernel cannot
+finish or disagrees, the reference kernel rechecks the whole task.
 
 So a mistake in the fast kernel that makes it say no costs time. A mistake
 that makes it say yes is a soundness bug, and both kernels have to be trusted
@@ -65,9 +70,9 @@ for that. None of the files in the table needs the reference as a fallback.
 ## 1. Terms
 
 `store.blood` holds what the file declares and is read-only while checking.
-Names of bound variables and binder annotations are not stored. A term is a
-32-byte row: the node, which variables it uses, its loose-variable bound,
-whether it is shared, and its size if no reduction can start in it.
+Binder names and annotations are omitted. Each term has a 16-byte row
+with its operands, variable information, use count, arity and size. Two
+side tables hold extra operands and full masks as needed (section 10).
 
 For the reference, terms are interned by structure, so equal terms have equal
 ids. The fast kernel does not rely on that. Its store skips the index, and
@@ -120,6 +125,14 @@ constructors, and the supplied ones must have the same ids. Nested occurrences
 become added families and are restored before comparing. The flags in format
 3.2 are inputs that must be allowed, not values to recompute.
 
+Each constructor is opened once. Its fields then serve the positivity check, the
+minor premises and the computation rules. A recursor's type and each rule are
+closed in one pass, and the parameters, motives and minor premises that all of
+them share only once for the block.
+
+Both kernels use this code, so comparing them says nothing about it. Only exports
+with a known verdict do (`tests/test_blocks.py`, section 12).
+
 ## 6. Native arithmetic
 
 Native operations are shortcuts for the file's own definitions.
@@ -138,26 +151,58 @@ and holds data, but matches no pin, is declined. A type that holds no data is
 no Lean version's, and the literal is rejected. Operations on large numbers are
 charged for their size before they run. Blood's SHA-256 has not been audited.
 
+Lean 4.37 and 4.38 also estimate the size of a power or a left shift
+before computing it. For example, a one-word base of 2 and an exponent
+of 16,777,216 use the full allowance of 134,217,728 bytes in that estimate.
+An exponent one larger fails. A speculative comparison might ask for a
+number Lean would never compute, so a worker that encounters this limit
+retries the declaration in the reference kernel. Only a required computation
+can cause a rejection. Exceeding BLean's own resource budget can still
+cause a decline.
+
 ## 7. Reading and scheduling
 
-The file is read in chunks (section 10). `load_fast.blood` accepts only what lean4export
-writes: its exact spacing and key order, with ids counting up. Chunks of 2 MiB
-are parsed in parallel, at most four per worker ahead of the one being joined.
-Then one thread adds levels and declarations in file order, another indexes the
-names, and another builds the term rows. Each kind of id has one owner. The
-joining thread takes only the header, at the first byte, levels and
+The file is read in blocks of 32,768 terms (section 10). `load_fast.blood` accepts
+only what lean4export writes: its exact spacing and key order, with ids counting up.
+The last term tells how many there are, so their table can be made at once. A look at
+one place in every 2 MiB and a short search from there find where each block starts.
+Each block is read by one thread, which completes its rows in their place. As many
+blocks are read at a time as there are workers. One more thread adds levels and
+declarations in file order, and another indexes the names. Each kind of id has one
+owner. The joining thread takes only the header, at the first byte, levels and
 declarations. Any other record in an unusual form sends the whole file to
 `load.blood`, which reads it on one thread, accepts keys in any order, and
 rejects unknown or repeated keys, bad UTF-8, lone surrogates, forward
 references and duplicate ids. Unused metadata may repeat. A second `format` is
 declined.
 
-This rule was missing at first, and an ill-typed definition was accepted
+Where the blocks start is only a plan. Each block must begin behind a newline and end
+where the next one begins, and have the terms with exactly its ids. If one does not,
+the strict reader takes the file.
+
+A row needs the masks, the flags and the size of its parts. These stand in one word per
+term, which the thread with that term's line writes once and all others can read. The word says
+everything by itself, so it does not matter when another thread sees it. If it is not
+there yet, because that block is still being read, the row waits until the rest of its
+own block is done. Threads wait only for earlier blocks, so there is always one that
+does not wait. With eight workers this happens to about one row in seven on Mathlib.
+
+The common application line has two numeric operands. The positions of
+the commas select a proposed layout for the two numbers. The 81 pairs of
+widths from one through nine have distinct indices. Other text can give the
+same index, so the parser still checks the punctuation, each digit, leading
+zeros, the expected id, the newline and the bounds on both operands. It
+advances only after those checks. Both numbers are then worked out together
+from the 32 bytes just checked: one shuffle puts each digit in its place,
+with zeros in front of a short number, and two rounds of multiplying and
+adding neighbours do the rest. The slower path handles other layouts.
+
+The original reader missed a key-order check and accepted an ill-typed definition
 because a term with swapped keys got the id of another one (`ASTRA-REVIEW2.md`).
 `graph_difference` now compares what the two readers build: names, levels,
 terms, declarations, blocks and task order. `BLEAN_COMPARE_READERS=1` runs it.
 They agree on Init, Std, Cedar, con-leche, all of Mathlib, and every small
-case that the fast reader takes.
+case that the fast reader takes, there also with blocks of 1, 10 and 1,000 terms.
 
 Checking has two passes. In the first, the fast kernel checks all tasks.
 
@@ -181,9 +226,15 @@ everything is checked again. The earliest failure
 is the verdict. If the first pass wastes much work on failures, the file is
 probably wrong, and everything not yet checked goes to the second pass.
 
-Workers are OS threads with 2 GiB of reserved stack. Blood 0.0.23 is the
-minimum version. It fixes a miscompile of triangular pair loops, a pattern
-this code uses.
+Once a declaration looks wrong, the workers put off all tasks behind it, and a
+reduction that has begun there stops. The proofs that use a wrong definition can take
+very long. The reference then decides about what was left up to that place. If it
+finds an error there, that is the verdict. If not, both passes start again and put nothing
+off. So a suspicion can cost time, but it never decides anything.
+
+Workers are OS threads with 2 GiB of reserved stack. The build pins Blood
+0.0.25. This includes the fix in 0.0.23 for triangular pair loops, a
+pattern this code uses.
 
 ## 8. Known differences from Lean
 
@@ -203,6 +254,23 @@ this code uses.
   them, and those were evaluated. Lean infers them from the terms as written. The two
   are equal by reduction, so this could matter only where Lean's algorithm stops half
   way. We know of no file that shows it.
+- The variable of a `let` has the type of its value here. For Lean it has the type that
+  the `let` states. The two are equal, but in Lean 4.37 two types that both equal a third
+  need not be equal to each other, since `Acc.rec` can look into a proof. So with
+  format 3.1 a `let` in the place of a proof can be accepted here and refused by Lean.
+  Astra made such a file. What it states is true.
+- `imax u (max v u)` and `max u v` have the same value for all `u` and `v`. Both kernels
+  here see that, as Lean 4.38.0-rc1 does. Lean 4.36.0 to 4.37.1 refuse a declaration that needs
+  it. The same goes for a few similar levels.
+- If a copy of the prelude changes the body of `Nat.add` to return zero, both
+  BLean kernels follow the supplied definition. Lean 4.37.0 and 4.38.0-rc1
+  still compute the usual sum. With that artificial change, BLean accepts
+  `Nat.add 2 3 = 0` by reflexivity and refuses the proof for 5. Lean accepts
+  the proof for 5 and refuses the one for 0. On the ordinary prelude all
+  three accept only the proof for 5.
+- In `mk (x : Key T (f (T.leaf 0))) : T` a parameter of the nested occurrence uses an
+  earlier constructor of the same type. Lean 4.36 and 4.37 accept that. Lean 4.38
+  rejects it, and BLean does for both formats.
 - Lean's reader wants consecutive ids. Gaps are accepted here.
 - An inductive block without its recursors is declined. Lean adds them.
 - Lean refuses to compute numbers over 128 MB even where the statement is true
@@ -233,7 +301,7 @@ From `LEAN-KERNEL-ARENA-RUST-LEADERS.md`:
 | Flat applications | Done in the fast kernel |
 | Skip arguments that are proofs | Done, by the constant's own type |
 | Keep facts between declarations | Done within a worker, for 30,000 values |
-| Read large files in parallel | Done. Mathlib takes 1.9 s. |
+| Read large files in parallel | Done, see section 7 |
 | Share closed, checked facts between workers | Measured and dropped, see section 13 |
 | Test levels against an independent oracle | Not started |
 
@@ -249,48 +317,90 @@ From `ASTRA-REVIEW2.md`:
 | Reserved words as names in source | Fixed for all 115 or so that Lean 4.37 refuses |
 | Read-ahead, shared levels, case chains, parameter lists | Bounded or remembered |
 | Notes for every phase, also on failure | Done, `BLEAN_NOTES=1` |
-| Test that delays the first chunk | Not done. The bound follows from how turns are given out. |
+| Test that delays the first block | Not done. No more blocks are read at a time than there are buffers for. |
 | Levels with more than 128 parameters in the reference | Not done, declined |
 | `discarded-argument-chain` | Fixed. Once comparing arguments goes too deep, unfolding comes first for the rest of the declaration. |
 | 2 GiB stacks | Open |
 
 ## 10. Size on Mathlib
 
-Mathlib has 113,031,998 terms, 3.6 GB at 32 bytes each. The peak is 5.5 GB. The
-rest is names, declarations, parsing buffers and the workers' tables.
+The Mathlib 4.38 export has 113,031,998 term records. A 16-byte row
+takes the main table from 3.62 GB to 1.81 GB. The reader adds four rows
+for built-in types in this file. The two extra tables below, names, levels,
+declarations, buffers and workers' tables also contribute to the peak.
+
+- Two 32-bit operands and a tag cover every form except `let` and projection.
+  For those, the first operand indexes the first two fields in `details`.
+  The second holds the last field. The file needs 305,989 such pairs.
+- An application whose last argument is a variable with an index below 63
+  has that index in the same word as the argument's id, if the id is below
+  2²⁵. The evaluator and the check of a wanted type then read the value off
+  the stack without a look at the variable's row. Everyone else gets the id.
+- A 32-bit word holds the mask for loose variables 0 through 30. A set top
+  bit indexes `upper`, which holds the 64-bit mask and the exact bound
+  together with the universe flag. An application reuses a child's entry
+  when all three agree. In this file that cuts the table from 8,729,767
+  entries to 4,369,268. Two bounds above 63 can give the same mask,
+  so the bound needs its own check. The separate lists for indices 63
+  and up still apply.
+- The remaining 24 bits hold the application arity, the universe flag,
+  the use count and the size used by the evaluator. An arity of 255 asks
+  for a full count when the exact arity matters. Sizes from 4,095 on
+  saturate, above the evaluator's cutoff of 4,000. A function or a `let`
+  has size 1, since as an argument it is one closure. One bit says that the
+  head may reduce. Both encodings of repeated use (2 from the strict reader, 3
+  from the parallel one) mean the same.
 
 Its 4.8 million names are found through a table of ids that compares with the
 names themselves. A map with the names as keys held each of them twice, which
 took 250 MB more.
 
-The export is read in chunks of 2 MiB into a buffer per parser and never held
+Each thread reads the text of a block into its own buffer, so the export is never held
 whole. Mapping it instead made its pages count as BLean's memory, 12.5 GB on
 Mathlib instead of 5.8 GB, and took twice as long to read Std. Only the strict
 reader still maps the file.
 
+The word that other rows see of a term (section 7) has its mask in the lower half, or the
+index of a long one. The upper half has the flags, the size that counts at the head
+of an application, the number of arguments, and the index if the term is a variable.
+Two additions make the upper half of an application's word from those of its parts, and
+the row follows from the word. For a lambda or function type whose children use only
+indices below 31, the body's mask is shifted by one and combined with the domain's.
+Larger indices still use the full masks and bounds. The words take 8 bytes per term
+until the file is read. There is room for as many long masks as there are terms. Those
+of a block come first in its part of that table, and memory that nobody writes to costs
+nothing.
+
 Numbers are read eight digits at a time and fixed words eight bytes at a time.
-Uses of terms from earlier chunks are passed on at most twice for each term,
-through a small table of the last ones, where they were sorted before. Together
-these took a third of the instructions off loading Mathlib, 136 to 88 billion.
+A thread counts the references to terms of its own block in their rows, up to two. For
+those of other blocks it sets one of two bits in the term's word, and both counts are
+put together at the end.
 
 ## 11. The fast kernel
 
 **Values.** A closure pairs a stored term with an environment of just the
 variables that term uses. Values and environments are interned. An
-application is one head and one interned list of arguments. Arguments of up to
-1,000 nodes that cannot reduce are built at once, and the others wait
-unevaluated. The limit was 12 at first, and then 100. Building more of them lets
-equal arguments have equal ids, and their values can be checked (below). Each
-step saved 4% of the instructions or cycles on Mathlib. The
-head is the first cell of the interned list, so finding the list finds the
-application.
+application is one head and one interned list of arguments. An argument of up to
+4,000 nodes whose head cannot reduce is built at once, and any other waits
+unevaluated. The limit was 12 at first, then 100 and 1,000. Building more of them
+lets equal arguments have equal ids, and their values can be checked (below). The
+first two steps saved 4% of the instructions or cycles on Mathlib each, and the last
+one 1.8%. The head is the first cell of the interned list, so finding the list finds
+the application.
+
+Every argument sees to itself. A function, a `let` or an application that may reduce
+waits where it stands, and what contains it is built all the same. A projection is
+built with what it is taken from. All of these once held up everything around them.
+Asking only the head saved another 0.8%.
 
 A variable applied to arguments used to wait as well, in case it stands for a
 function. While checking it seldom does, so the worker looks: if its value is
 another variable, a constant or an application, nothing can reduce at that head,
-and the application is built now. Each row says whether its term is plain apart
-from such heads. This took 1.2% of the instructions and 2% of the cycles off
-Mathlib.
+and the application is built now. This took 1.2% of the instructions
+and 2% of the cycles off Mathlib. Only the head of the application can
+require that lookup. In `c (x y)` with `c` a constant, the worker can start
+building the outer application immediately. It checks the variable `x`
+when deciding whether to delay the argument `x y`.
 
 An environment lists the variables its term uses, in order. The term's mask
 gives those below index 63. For the others the worker works out a list per
@@ -306,27 +416,63 @@ gap. That a term has no variable without a value is tested once, where it enters
 outside (`outside`): each binder adds a value, and a closure is made of values that are
 there. This took 2.5% of the instructions off Init and Std.
 
+The worker reserves 262,144 slots for values in a frame. A push that
+would exceed this capacity fails. The worker records the failure even
+when an attempted comparison catches it. The reference kernel then
+decides the declaration. This limit applies to the fast pass only.
+
+A short push writes a whole block if 16 slots are free. When fewer are
+free, it checks the requested length and writes just that many, or
+leaves the height unchanged on failure. Slots above the current height
+may still contain ids from an earlier session. Advancing the height
+without writing each new slot could bring back a discarded local.
+
 Environments and applications of up to 16 cells, which are nearly all, are put
 together in an array on the native stack. They go to the arena as one block of
 fixed size, for which there is always room, and are then cut to length. Together
-this took 7% of the instructions off Mathlib. They are looked up by a hash that takes
-in two cells with one multiplication.
+this took 7% of the instructions off Mathlib. The cells are collected from the last to
+the first, and the hash to look them up is folded on the way, for the arguments of an
+application as well as for the variables of a closure. A list that is found by its hash
+is still compared cell by cell.
 
 **Copies.** An export writes a function again with other variable numbers when it
 stands under other binders. If numbering the variables in order makes two terms
 equal, they are copies. A closure is a term and the values of its variables in
 order, so copies over the same environment mean the same, and only the first is
-made. The closures over an environment form a chain, and a new one is compared
-with the last 16 of it. What was found out about two terms holds as long as the
-store does, so it outlives sessions, and a machine must serve one store only.
-This took 5% of the instructions off Mathlib.
+made. A worker compares a new closure with the most recent 16 over
+its environment. The chain links those closures in insertion order.
+A table remembers the exact identity of every closure that falls out
+of that search. Inserting the seventeenth moves the first to the table.
+An environment can also serve as the arguments of an application.
+If that happens, the application takes the place of the chain head
+and the table takes over exact lookup. The worker can miss a copy
+beyond the search limit. It still checks every returned id.
 
-One closure can still come back under a second id, since the chain is not searched
-to its end. That is no mistake here or anywhere else in this kernel: equal ids mean
-equal values, and different ids mean nothing.
+Two applications are compared with all their arguments side by side. Each pair first
+gets a look at its kind, its size and its number of arguments, and variables are
+settled with that. Most differences show there, before anything is compared in depth.
 
-**Sessions.** A worker forgets what it learned once it has 30,000 values, so
-that its tables fit in cache. But a value that mentions no variable is closed: it
+Two equal ids denote equal values. Different ids may also denote
+equal values. Results of comparing the terms that underlie closures
+can outlive a session. They refer to the rows of one store, so a
+worker must stay with that store.
+
+**Shared binders.** The type and body of a declaration often start with
+the same domains. For example, in `id : (α : Type) → α → α` with body
+`fun (α : Type) (x : α) => x`, both lists start with `Type` and then `α`.
+The worker first checks the entire type, including every domain, the result
+sort and the proposition requirement for a theorem. It keeps the locals
+for the common prefix and checks the rest of the body in that frame.
+Only identical stored domain ids extend the prefix. A different domain,
+even one definitionally equal, ends it.
+
+A domain unused in a function type still needs its sort. Once outside the
+shared prefix the worker may leave a gap for that local if the body cannot
+read it. This exception never applies to a shared binder, since the value
+may use a variable absent from its type.
+
+**Sessions.** After more than 30,000 open values a worker starts a fresh
+session at the next declaration to keep its tables small. But a value that mentions no variable is closed: it
 means the same in every declaration, and large files use the same ones all over.
 So each worker keeps up to 262,144 closed values, with all it found out about
 them, and a session ends by wiping the others. This took 5% of the instructions
@@ -340,30 +486,37 @@ full, everything is wiped. The first session goes without a closed part, so a
 small file does not pay for one.
 
 A guess that takes too long is given up in the middle. Whoever catches that
-cuts two stacks back to where they were, and nothing else on the machine may hold
-what the given-up work left. A list of universe levels once did, in a version that
+restores the argument and term stacks. Scope exits also return the locals
+taken during the guess. A list of universe levels once did, in a version that
 was never published, and a wrong definition passed (`tests/test_nested.py`).
 
 **Universe parameters** are numbered by position, so facts about one
-declaration's parameters hold for the next one's. What `max`, `imax`, `succ` and
-parameters came to is kept by their operands from session to session, and so is
-the environment of each universe context.
+declaration's parameters hold for the next one's. What `max`, `imax` and `succ`
+came to is kept by their operands from session to session, and so is
+the environment of each universe context, which gives a parameter its level. Lists
+of levels are found by a hash over their cells, in a table that holds only their
+numbers. The lists themselves stand one after the other in one vector, and the reader
+keeps those of a block in the same way.
 
-**Variables.** Each value has a rank, the highest rank of the variables it
-mentions, or zero. A variable for a new binder is named by its type and by a
-rank just above both that type and every value the binder's body can mention.
-Two consequences follow:
+**Variables.** A variable is named by its exact type id and its position
+among the variables of that type in scope. In `fun (x y : Nat) => x` the
+two locals have different names, even if only one is used. Opening the
+same binders again gives back the same names. A binder of an unrelated
+type leaves those names alone.
 
-- It is fresh. A value cannot mention a variable that ranks above it, and
-  neither can the types of its variables. Evaluation and inference add none.
-- Opening the same binder again gives the same variable, so earlier results
-  are found again. On one Mathlib declaration this cut the time from 92 s to
-  4 s.
+Each type keeps a list of free locals. The worker takes the first one, or
+makes a new one, and records it on a stack of active locals. Every scope
+returns its locals in reverse order on success and on failure. The caller
+owns the shared binders of a declaration until it has checked the body.
+A result that still depends on an inner binder must retain the binder in
+a closure. For a lambda, the worker caches the type of its fully
+applied body on the function type only when that result contains no local.
 
-The type is told by its id. Equal types can have different ids, and then their
-variables differ too, which can only cost time. A declaration that has taken
-50,000 steps also looks by key (below). Doing that for every variable took a walk
-over its type.
+The low bit of `Memo.pool` says whether a value contains a local. The
+remaining bits hold the head of its free list. Only the worker can follow
+that list. Before it wipes open values it cuts all such links from closed
+types, including those left after an abandoned check. See
+`tests/test_binders.py` and `kernel/value_test.blood`.
 
 **Keys.** Equal terms can be split over environments in many ways, and so have
 different ids. A key names the term with its environment substituted in. Keys
@@ -380,6 +533,12 @@ arguments first, within the probe's limit. An argument is skipped if the
 constant's type makes it a proof: when the other arguments agree, both proofs
 have the same type. After the probe the order is the reference's. Unequal
 pairs are remembered. A wrong "unequal" could only cause a fallback.
+
+Most comparisons are of this kind, with nothing noted yet about either side. One look
+at both records says so, and then the arguments come at once (`shared_head`). The
+general way asks the same questions one by one. Astra ran all 7,059,233 such comparisons
+of Mathlib both ways and recorded 41 fields at each return. All of them agreed,
+including the answer and the step counts.
 
 Two different applications are also equal if they are proofs of the same thing. To
 see that, their type is worked out. On Mathlib this was done 6.6 million times and
@@ -424,9 +583,9 @@ Arithmetic on literals usually comes before unfolding, but a summand can take
 long to evaluate when the two sums are equal term by term. So an operation gets
 2,000 steps in a comparison. If that is too few, the worker first tries to decide
 the pair by unfolding, passing over such operations, for at most 50,000 steps. It
-trusts only a "yes" from that attempt and records no "no". The Arena's
-`unfold-before-literal` went from 5.7 seconds to 4 ms, and the libraries cost the
-same as before.
+trusts only a "yes" from that attempt, and no odd one. Nothing else is noted, about
+this pair or its parts. The Arena's `unfold-before-literal` went from 5.7 seconds to
+4 ms, and the libraries cost the same as before.
 
 **Unfolding by cases** (`value_cases.blood`). A match unfolds to a `casesOn`,
 that to a recursor, and its rule to one case applied to a constructor's fields.
@@ -441,17 +600,62 @@ structure at once, evaluates only the field that is asked for. Native arithmetic
 still comes first, and nothing is remembered about the structure. This took 1%
 of the instructions off Mathlib.
 
-A shared application or function also remembers its last value with the variables it
-had then, so evaluating it again needs no environment. Applications with 6 to 16
-variables have a small table of their own, since wider entries for all cost more in
-cache misses than they saved. Each application's row holds its number of arguments,
-so its head is found on the one walk that evaluates them. This took 6% of the
-instructions off Mathlib. The types of terms with up to 5 variables are looked up the
-same way.
+When a definition selects a field of its last argument, the worker can
+follow a chain of such projections and cache the final field. It checks
+the structure name, field index and number of arguments at each step.
+It still applies any remaining arguments to the selected field. If the
+shortest valid chain needs more arguments than the call supplies, the
+worker uses ordinary reduction.
 
-Evaluating an application is the operation done most, 400 million times on
-Mathlib. It handles variables, plain applications and constant heads itself. This
-and the same care in `verify` and `whnf` took 8% of the instructions off Mathlib.
+An entry for a previously evaluated term holds its id, the universe
+context, the variable values it read and the result. There are 16,384 of
+them for applications, and for functions and function types that the export
+uses more than once: to look here costs less than to collect the variables
+of a closure. For a compact mask
+that fits in eight consecutive positions, the worker can compare all
+eight values on the stack at once. Only the positions selected by the
+mask have to match. The order of the bits is reversed because de Bruijn
+index zero is at the top of the stack. Sixteen padding slots below the
+stack allow a full read even at its lower boundary. The same comparison
+is available for an inferred type. Changing a used variable or the
+universe context defeats the lookup.
+
+Repeated applications outside that first table have another one. A
+span of sixteen slots takes two comparisons. A wider span needs a
+walk through the mask, and an entry has room for at most sixteen
+variables. An application with more of them, or with variable 63 or higher,
+goes to a third table of 1,024 entries. It compares up to 32 values and
+finds an entry by a hash over all of them. Few applications are like
+that, but some deep proofs evaluated the same ones thousands of times.
+A collision can trigger another evaluation. All three tables forget
+their contents at the session boundary. The first table also keeps applications that
+the export uses only once: the function around them is often entered again with the
+same values.
+
+A closed term reads no values. Another table has the last value for each of its 131,072
+places. The place says the lower bits of the term, and one word has the others, the
+universe context and the value. It outlives a session, as closed values do.
+
+The value of a constant keeps where its declaration is and what the constant does:
+whether it unfolds, reduces by a rule, computes on literals or makes a structure. So
+a reduction step finds that with the head and asks nothing else. A task sees only
+earlier declarations. The number a worker may see grows until it starts from nothing,
+so what it found about a constant stays true until then.
+
+Each application row holds its argument count. The evaluator walks
+the spine once, from the last argument to the first, handling variables, small
+applications and constant heads directly. The caller has read the first row
+already and passes it on. Only the variables mentioned in a closure's mask
+have to be supplied. Those from 63 on are in a sorted list, and the environment has
+its own in the same order, so one walk along both lists collects them. For a checked application, the worker advances
+one frame as it consumes arguments and compares a shared prefix with
+the previous application eight values at a time.
+
+Place zero in the list of structural keys is a placeholder and has no
+bucket. A real key gets one as soon as it is made. So if a session ends with
+only the placeholder, there is nothing to clear. The open value table starts with
+16,384 places and grows as before. The environment table starts with
+65,536.
 
 **Checking.** A lambda is checked against a function type binder by binder, so
 its body is inferred once. That type is known to be one. If a domain is the very
@@ -478,13 +682,20 @@ stored type. It skips about a quarter of the argument checks on Mathlib.
 Values share their first arguments too. The type wanted for an argument depends on
 the head and the arguments before it, and on nothing else. So the arguments that an
 application has in common with the last checked one of the same head, from the first
-on, are known to fit.
+on, are known to fit. They lie side by side in the arena, and eight are compared at
+a time.
 
 The type wanted for an argument is first compared with the type found without
 building it (`stands`). A yes needs the same heads, arguments, universe levels
 and environments that building it would give. A no only means it is built.
 This settled 52% of the arguments on Mathlib. Sorts, a further 28%, were added
 after that count.
+
+The worker checks a run of arguments under a single function type. It
+pushes the arguments once and advances a frame by one for each binder.
+Only an exactly matching, already checked prefix can skip argument checks.
+When the next binder needs reduction, the worker computes the intermediate
+result, checks that it is a function type and starts another run.
 
 **Calls.** A problem is one pointer to its text, so that results come back in
 registers. Tables with a slot for each term are arrays of a fixed size inside the
@@ -563,20 +774,32 @@ Other builds look again at what a shortcut skipped: every closure that was given
 back for a copy, every domain that was not checked, and at the end of each session
 everything that was kept. They find nothing on the libraries.
 
+`tests/test_blocks.py` checks 42 exports for each format. It varies the binders of
+a recursor, field order, result types, universes and positivity. Lean 4.38.0-rc1
+agrees on all 42. Lean 4.37.0 accepts one extra file, `constructor-in-key`,
+the nested occurrence in section 8.
+Four mistakes planted in the code for blocks were first noticed by the other exports
+only, so twelve cases were added, and now these tests notice all four. Another 18
+planted in the comparison of applications, the marks of constants and the hashes of
+environments are noticed too.
+
 Astra, an OpenAI Codex agent, reviewed these parts with tests of its own. Several of them
 stay: `tests/test_nested.py` for guesses given up inside function types,
 `tests/test_copies.py` for copies whose variables changed places, and those of the
 machine's limits.
 
-`tests/test_sets.py` is Astra's too. It builds 424 small exports on two exports of
+`tests/test_sets.py` is Astra's too. It builds 495 small exports on two exports of
 Init, for Lean 4.37 and 4.38: x equal to y, y to z and then x to z, where one step
 needs eta, proof irrelevance or a type with one value, as one file, as its start only,
 and with a step that is wrong. Both kernels must say at 1, 2 and 8 workers what the
 two Leans say. The fast kernel failed 112 of the first 408 before it told odd equalities
 from others, all of them in the older format. Then 31 mistakes were planted in that part.
-Those that could let something wrong pass are noticed, but for two: when only the first
+Those that could let something wrong pass were noticed, but for two: when only the first
 of several pairs of proofs has its types compared, and when an odd answer about a long
-sum is taken for an ordinary one. There are no files for these yet.
+sum is taken for an ordinary one. Astra's files for these (`proofTwo` and `nativeSum`)
+notice both. They also showed that the kernel itself made a mistake of the second kind.
+It noted the odd answer for the pair and found it there later. So it accepted a sum of
+over 2,000 steps that is true, but that Lean 4.37 and the reference kernel refuse.
 
 Thirty-five more were planted in the code that keeps a closure's values on the stack.
 The tests and exports noticed 26, and `kernel/frames_test.blood` was written for five
@@ -612,14 +835,20 @@ Measured on Init and Mathlib, and taken out again:
   the next session.
 - Sharing checked closed terms between workers. Checking them again takes
   about 1% of the steps on Mathlib, so this was measured and not built.
-- Term rows of 16, 20 or 24 bytes instead of 32. The 24-byte row saves 0.9 GB
-  on Mathlib but takes 2% longer, because its facts must be unpacked.
+- The first attempts to fit terms in 16, 20 or 24 bytes instead of 32. The
+  24-byte row saved 0.9 GB on Mathlib but took 2% longer because its facts
+  had to be unpacked. The current 16-byte row has a different layout
+  (section 1).
 - Remembering the last delayed value of a term, as is done for evaluated ones.
 - Building applications and environments from an argument's value when it is
   already known.
 - Comparing two closures of one term by their variables first. It saved 1%,
   which is not worth another way to say yes.
-- Keeping each table's keys next to its values.
+- Keeping each table's keys next to its values. Tables that are asked much have
+  it now. That saves 0.1%.
+- Environments in the order of the stack, so that the values of a closure without gaps
+  go back as one block. It saves 0.2% of the instructions, but in a few declarations a
+  probe then ran out at another place, and Mathlib took 0.2% more steps.
 - `--opt 3`, which changed nothing. Link-time optimization did not help at first
   either. Later its thin form took 5% off, and the build uses it. The full form
   takes 20% to 24% more instructions than the thin one. Training the build on other
@@ -703,10 +932,20 @@ measured by taking them out of the compiler's output. They are spread over the
 whole kernel, and a proof checker should keep them. By an estimate for x86-64 they
 are 8% of the instructions on Mathlib now, and overflow checks 2%.
 
-Reading Mathlib takes 1.6 of the 9.5 seconds. The parsers wait half of that for
-the one thread that builds the rows. Only 1% of the rows can be finished within
-their own chunk, because terms refer to earlier ones all over the file, so that
-work cannot simply move to the parsers.
+Reading Mathlib takes 1.7 of 11.2 seconds with eight workers in a shared virtual machine
+with x86-64 processors. While one thread built all rows it was 4.0 of 13.3 seconds, since
+the parsers waited for that thread.
+
+The system only promises the memory of a large new table. If a page of it is read before
+it is written, it first shows a page of zeros that all share. The first write has to put
+another one in its place, and every processor that runs a thread of the process must
+forget the old one. In that virtual machine, with Linux 6.8 and eight threads, this took
+270 microseconds a page. A page that is written first took 4. A table that is looked up by
+hash is always read first, and the words that the threads of the reader tell each other
+often are. So a new table of this kind gets one write to each page before its first use
+(`zeros`, `Board.prepare`), and the workers have fewer of them. With both changes Mathlib took
+13.3 seconds instead of 16.4 there, with 4 instead of 16 seconds of processor time in the
+system.
 
 On Mathlib two thirds of the steps are comparisons, but only 7% of those
 repeat an earlier one of the same worker. Declarations that take over 20 ms

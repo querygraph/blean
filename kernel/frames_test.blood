@@ -9,9 +9,9 @@ test "a part that leaves out a variable from 63 on has its own environment" {
     let k = Machine { fence: MACHINE_FUEL }
     k.reset(s)
     k.reset(s)
-    for i in 0u32..66 { k.stack.push(k.intern(.Nat(i))?) }
-    let env = k.close(s, whole, enter_with(mut k, s, whole, 0, 0, 66))?
-    let f = enter(mut k, s, whole, env)
+    for i in 0u32..66 { k.stack.push(k.intern(.Nat(i))?)? }
+    let env = k.close(s, whole, enter_with(mut k, s, whole, 0, 0, 66)?)?
+    let f = enter(mut k, s, whole, env)?
     assert k.close(s, whole, f)? == env
     let e = k.close(s, part, f)?
     assert e != env
@@ -31,17 +31,17 @@ test "a prefix is known only for the same values in the same universe context" {
     k.reset(s)
     k.reset(s)
     let (x, y) = (k.intern(.Nat(1))?, k.intern(.Nat(2))?)
-    let low = k.context(params, k.level_list([0]))?
-    let high = k.context(params, k.level_list([1]))?
+    let low = k.context(params, k.lists.number([0]))?
+    let high = k.context(params, k.lists.number([1]))?
     // The last variable is the only one that differs. It is the lowest on the stack.
     for n in [1u64, 2, 62, 63, 64, 65, 80] {
         let t = s.append(.App(s.append(.App(level, s.append(.Var(0))?))?, s.append(.Var((n - 1).to_u32()))?))?
-        k.stack = Vec.filled(n, x)
-        let f = enter_with(mut k, s, t, low, 0, n)
+        k.stack.hold(Vec.filled(n, x))?
+        let f = enter_with(mut k, s, t, low, 0, n)?
         let env = k.close(s, t, f)?
         assert prefix_matches(mut k, s, t, f, env)?
-        assert !prefix_matches(mut k, s, t, enter_with(mut k, s, t, high, 0, n), env)?
-        k.stack[0] = y
+        assert !prefix_matches(mut k, s, t, enter_with(mut k, s, t, high, 0, n)?, env)?
+        k.stack.put(0, y)
         assert !prefix_matches(mut k, s, t, f, env)?
     }
 }
@@ -50,7 +50,7 @@ test "a term with a loose variable does not enter from outside" {
     let s = Store.new(true)
     let k = Machine { fence: MACHINE_FUEL }
     k.reset(s)
-    k.stack = [k.intern(.Sort(0))?]
+    k.stack.hold([k.intern(.Sort(0))?])?
     for i in [0u32, 1, 62, 63, 64, 200] {
         let t = s.append(.Var(i))?
         assert try { let _ = outside(mut k, s, t, 0, 0)?; false } catch { Problem { .. } => true }
@@ -62,8 +62,8 @@ priv fn has_type(mut k: Machine, s: Store, t: u32, ty: u32) -> bool {
     k.stack.clear()
     k.terms.clear()
     try {
-        let want = k.eval(s, ty, enter(mut k, s, ty, 0))?
-        k.check(s, t, enter(mut k, s, t, 0), want)?
+        let want = k.eval(s, ty, enter(mut k, s, ty, 0)?)?
+        k.check(s, t, enter(mut k, s, t, 0)?, want)?
     } catch { Problem { .. } => false }
 }
 
@@ -111,4 +111,56 @@ test "an argument is there for a type that mentions it from far away" {
         assert has_type(mut k, s, good, first) && !has_type(mut k, s, good, other)
         assert !has_type(mut k, s, bad, first) && !has_type(mut k, s, bad, other)
     }
+}
+
+priv fn term_naming(mut s: Store, sort: u32, vars: [u32]) -> u32 fails { Problem } {
+    let t = sort
+    for i in vars { t = s.node(.App(t, s.node(.Var(i))?))? }
+    t
+}
+
+// One walk along two sorted lists has to find what looking up each variable finds,
+// for the frame's own binders and for those its closure has kept.
+test "the values of far variables come together as they do one by one" {
+    let s = Store.new(true)
+    let sort = s.node(.Sort(0))?
+    let k = Machine { fence: MACHINE_FUEL }
+    prepare_machine(mut k, s)
+    let values: Vec<u32> = []
+    for i in 0u32..260 { let v = k.intern(.Str(i + 1))?; values.push(v); k.stack.push(v)? }
+    let own: Vec<u32> = [0, 5, 62, 63, 64, 70, 100, 101, 130, 199, 255]
+    let outer = term_naming(mut s, sort, own)?
+    let env = k.close(s, outer, Frame { at: k.stack.height - 1, context: 0, term: outer, env: 0, origin: 0 })?
+    let seen: u64 = 0
+    for n in [0u32, 1, 30, 62, 63, 64, 90] {
+        let mark = k.stack.height
+        let f = enter(mut k, s, outer, env)?
+        for i in 0..n { k.stack.push(values[i.to_u64()])?; f = f.with(1) }
+        for skip in 0u32..4 {
+            let vars: Vec<u32> = []
+            for i in 0..n { if i % 3 == skip { vars.push(i) } }
+            for j in 0..own.len() { if j % 4 != skip.to_u64() { vars.push(own[j] + n) } }
+            let t = term_naming(mut s, sort, vars)?
+            let w = wide_of(mut k, s, t)?
+            k.tmp.clear()
+            far_values(mut k, s, f, w)?
+            let i: u64 = 0
+            for x in vars {
+                if x < 63 { continue }
+                let v = if x < n { values[(n - 1 - x).to_u64()] } else { values[(259 - (x - n)).to_u64()] }
+                assert k.tmp[i] == v && frame_get(k, s, f, x) == v
+                i += 1
+            }
+            assert i == k.tmp.len() && i > 5
+            seen += i
+        }
+        // A variable that the closure did not keep, in front of the others, between them and behind.
+        for x in [69u32, 71, 131, 198, 254, 256, 300] {
+            let w = wide_of(mut k, s, term_naming(mut s, sort, [63 + n, x + n])?)?
+            k.tmp.clear()
+            assert try { far_values(mut k, s, f, w)?; false } catch { Problem { .. } => true }
+        }
+        k.stack.truncate(mark)
+    }
+    assert seen > 200
 }

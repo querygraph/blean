@@ -24,9 +24,13 @@ make test
 ./blean check build-core.ndjson
 ```
 
-The bootstrap installs [Blood 0.0.23](https://github.com/anomalyco/blood/releases/tag/v0.0.23),
+The bootstrap installs [Blood 0.0.25](https://github.com/anomalyco/blood/releases/tag/v0.0.25),
 Gruszka 0.4.2 and Susz 0.8.1 under `.tools`. With Blood already installed,
-`make` alone builds the binary. After building, `native` and `export` need
+`make` alone builds the binary. The build copies the Blood sources into a
+temporary package so the publication links under `blog/dist` can stay in
+place. For a type check use `sh tools/blood.sh check`.
+
+After building, `native` and `export` need
 no external tools. The `check` command looks up `gruszka` on PATH or uses
 `BLEAN_GRUSZKA`.
 
@@ -44,6 +48,11 @@ its pool width. For an export it is the number of checking threads, each with
 2 GiB of reserved address space, and reading uses a few more. An exit code of 0 means the requested operation succeeded.
 Code 1 indicates a source error or kernel rejection. Code 2 indicates
 usage, an operational failure, a resource limit or a declined check.
+
+For large exports on Linux with glibc, try
+`tools/large-export.sh -j 8 FILE.ndjson`. It runs the same `blean native`
+binary with process-local allocator settings. It preserves any
+`GLIBC_TUNABLES` you already set. See the [time and memory measurements](BENCHMARKS.md#mathlib-on-blood-0025).
 
 ## What the native path understands
 

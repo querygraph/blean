@@ -28,17 +28,40 @@ if [ "${1-}" = leanox ]; then
     exit 0
 fi
 
+version=0.0.25
 case "$platform" in
-  "Darwin arm64") host=macos-arm64; sha=f211878a859e2c230a952092a10b07979783afc18d68ab321f4ea927c3e34355 ;;
-  "Linux x86_64") host=linux-x86_64; sha=22bc7b4896607dfc0d69dab91db54416b94367b81646e77d12054f682866ec9a ;;
-  "Linux aarch64") host=linux-arm64; sha=d91624e00ac7560d213b17b6e0e44bd147710971a15a4fbd6985bf6efb506d7e ;;
-  *) echo "No Blood 0.0.23 archive configured for this host" >&2; exit 1 ;;
+  "Darwin arm64") host=macos-arm64; sha=d480f13c805a11a829297fd5dcc9cb0cef71fbcbbacae87725dd3edaabdbe566 ;;
+  "Linux x86_64") host=linux-x86_64; sha=0c5e90877eda2a174500dbe02f37b35b0c5e771a7e60919b3eb42cb517fd7e84 ;;
+  "Linux aarch64") host=linux-arm64; sha=68a0dd09f4386ee8a39c4120857e015fc94afa1830ca98341bb7a0fb294b2249 ;;
+  *) echo "No Blood $version archive configured for this host" >&2; exit 1 ;;
 esac
-if [ ! -x "$root/blood" ]; then
-    file="blood-0.0.23-$host.tar.gz"
-    fetch_checked "https://github.com/anomalyco/blood/releases/download/v0.0.23/$file"
-    tar xzf "$root/$file" -C "$root"
+# Keep each compiler with its matching standard library. An existing .tools
+# may have a different version at its root from an earlier bootstrap.
+dist="blood-$version-$host"
+installed() {
+    [ -x "$1/blood" ] && [ -x "$1/blood-dev" ] && [ -d "$1/std-store" ] || return 1
+    case "$("$1/blood" --version 2>/dev/null)" in
+        "blood $version "*) return 0 ;;
+        *) return 1 ;;
+    esac
+}
+if ! installed "$root/$dist"; then
+    file="$dist.tar.gz"
+    fetch_checked "https://github.com/anomalyco/blood/releases/download/v$version/$file"
+    stage=$(mktemp -d "$root/.blood.XXXXXX")
+    trap 'rm -rf "$stage"' EXIT
+    tar xzf "$root/$file" -C "$stage"
+    installed "$stage" || { echo "Bad Blood $version installation" >&2; exit 1; }
+    if [ -e "$root/$dist" ] || [ -L "$root/$dist" ]; then
+        # Preserve a partial installation without nesting a fresh one in it.
+        old=$(mktemp -d "$root/.old-blood.XXXXXX")
+        mv "$root/$dist" "$old/"
+    fi
+    mv "$stage" "$root/$dist"
+    trap - EXIT
 fi
+ln -sfn "$dist/blood" "$root/blood"
+ln -sfn "$dist/blood-dev" "$root/blood-dev"
 "$root/blood" --version
 # The compiler alone, to build BLean without the other checkers.
 if [ "${1-}" = blood ]; then exit 0; fi

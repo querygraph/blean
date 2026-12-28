@@ -1,0 +1,241 @@
+namespace blean.kernel
+
+// `c` applied to the variables whose bits are set in `mask`.
+priv fn that_reads(mut s: Store, c: u32, mask: u64) -> u32 fails { Problem } {
+    let t = c
+    let rest = mask
+    while rest != 0 {
+        let v = s.append(.Var(rest.trailing_zeros().to_u32()))?
+        t = s.append(.App(t, v))?
+        rest = rest & rest.wrapping_sub(1)
+    }
+    t
+}
+
+// What the machine remembers for `t` in this frame, asked for as `eval_application` does.
+priv fn remembered(k: Machine, s: Store, t: u32, f: Frame) -> u32 {
+    let bits = s.rows[t.to_u64()].bits
+    if together(bits) { recall(k, t, f, bits) } else { recall_remote(k, s, t, f) }
+}
+
+test "what a term gave is found again exactly if every variable it reads is the same" {
+    let s = Store.new(true)
+    let prop = s.append(.Sort(0))?
+    let c = an_axiom(mut s, "c", prop)?
+    let masks: Vec<u64> = [1, 2, 128, 129, 255, 170, 85, 256, 257, 384, 0x8001, 0xffff, 0x10000, 0x10001, 0x18000, 0x7fff_0000, 0x4000_0001,
+        0x7f80_0000, 0x7f00_0000, 0x8000_0000, 0x8000_0001, 0x1_0000_0000, 0xff_0000_0000, 0xffff_0000_0000, 0x7fff_8000_0000_0000, 0x4000_0000_0000_0000, 0x4000_0000_0000_0001]
+    // More of them, by a simple generator.
+    let x: u64 = 88172645463325252
+    for i in 0..200u64 {
+        x = x ^ (x << 13); x = x ^ (x >> 7); x = x ^ (x << 17)
+        let few = x & (x >> 21) & (x << 9)
+        let m = if i % 4 == 0 { x & 0xff } else if i % 4 == 1 { x & 0xffff } else if i % 4 == 2 { few & 0xffff_ffff } else { few }
+        m = (m << (i % 7)) & ON_STACK
+        if m != 0 { masks.push(m) }
+    }
+    let terms: Vec<u32> = []
+    for m in masks { terms.push(that_reads(mut s, c, m)?) }
+    let k = Machine { fence: MACHINE_FUEL }
+    prepare_machine(mut k, s)
+    let kept: u64 = 0
+    for shift in [0u64, 1, 5] {
+        for i in 0..masks.len() {
+            let (m, t) = (masks[i], terms[i])
+            assert s.mask_of(s.rows[t.to_u64()]) == m
+            // Just as many values as the term needs, and then more below.
+            let n = 64 - m.leading_zeros() + shift
+            let cells: Vec<u32> = []
+            for j in 0..n { cells.push(1000 + j.to_u32()) }
+            k.stack.hold(cells)?
+            let f = Frame { at: n - 1, context: 3, term: NONE, env: 0, origin: n - 1 }
+            let near_enough = together(s.rows[t.to_u64()].bits)
+            keep_value(mut k, s, t, f, if near_enough { s.rows[t.to_u64()].bits } else { KEPT_REMOTE }, 77)
+            let known = near_enough || (m >> m.trailing_zeros()) < 65536 || m.popcount() <= 16
+            // With more than sixteen variables it belongs to `far`.
+            let nothing: u32 = if known { 0 } else { ASK_FAR }
+            assert remembered(k, s, t, f) == (if known { 77 } else { nothing })
+            if known { kept += 1 }
+            // Under other universe parameters it is another term.
+            assert remembered(k, s, t, Frame { context: 4, ..f }) == nothing
+            for j in 0..n {
+                let old = k.place(n - 1 - j)
+                k.stack.put(n - 1 - j, 5)
+                let read = j < 63 && ((m >> j) & 1) != 0
+                assert remembered(k, s, t, f) == (if known && !read { 77 } else { nothing })
+                k.stack.put(n - 1 - j, old)
+            }
+            assert remembered(k, s, t, f) == (if known { 77 } else { nothing })
+        }
+    }
+    assert kept > 500
+}
+
+// Give everything that `far` has for `t` another value, and count it.
+priv fn mark_far(mut k: Machine, t: u32, v: u32) -> u64 {
+    let n: u64 = 0
+    for i in 0..FAR_PLACES {
+        if k.far[i].value != 0 && k.far[i].key == pair(0, t) { k.far[i].value = v; n += 1 }
+    }
+    n
+}
+
+test "a term with far or many variables is found again exactly if every one is the same" {
+    let s = Store.new(true)
+    let prop = s.append(.Sort(0))?
+    let c = an_axiom(mut s, "c", prop)?
+    let lists: Vec<Vec<u32>> = [[63], [0, 63], [62, 64], [63, 64, 65], [100], [1, 70, 130], [5, 63, 200]]
+    // Seventeen in a row, 32 and 33 on both sides of 63, and 32 that are all far.
+    for (first, count) in [(3u32, 17u32), (40, 32), (40, 33), (70, 32), (0, 40)] {
+        let xs: Vec<u32> = []
+        for i in 0..count { xs.push(first + i) }
+        lists.push(xs)
+    }
+    let terms: Vec<u32> = []
+    for xs in lists {
+        let t = c
+        for x in xs { let v = s.append(.Var(x))?; t = s.append(.App(t, v))? }
+        terms.push(t)
+    }
+    let k = Machine { fence: MACHINE_FUEL }
+    k.reset(s)
+    k.reset(s)
+    let (mark, other) = (k.intern(.Str(1))?, k.intern(.Str(2))?)
+    for i in 0..lists.len() {
+        let t = terms[i]
+        let top = lists[i][lists[i].len() - 1].to_u64()
+        let n = top + 3
+        let cells: Vec<u32> = []
+        for j in 0..n { cells.push(k.intern(.Nat(j.to_u32()))?) }
+        k.stack.hold(cells)?
+        let f = enter_with(mut k, s, t, 0, 0, n)?
+        let v = eval_far(mut k, s, t, f)?
+        assert k.arity(v) == lists[i].len()
+        // The same values once more, those from 63 on in an environment.
+        let env = k.close(s, t, f)?
+        let g = enter(mut k, s, t, env)?
+        assert eval_far(mut k, s, t, g)? == v
+        let kept = lists[i].len() <= 32
+        assert mark_far(mut k, t, mark) == (if kept { 1 } else { 0 })
+        let again = if kept { mark } else { v }
+        assert eval_far(mut k, s, t, f)? == again && eval_far(mut k, s, t, g)? == again
+        for j in 0..n {
+            let place = n - 1 - j
+            let old = k.place(place)
+            k.stack.put(place, other)
+            let r = eval_far(mut k, s, t, f)?
+            let read = false
+            for x in lists[i] { if x.to_u64() == j { read = true } }
+            assert if read { r != mark && r != v } else { r == again }
+            k.stack.put(place, old)
+            let _ = mark_far(mut k, t, mark)
+        }
+        // Another session starts without them.
+        if i % 3 == 0 {
+            assert k.far_used
+            forget_open(mut k)
+            assert !k.far_used && mark_far(mut k, t, mark) == 0
+            mark = k.intern(.Str(1))?
+            other = k.intern(.Str(2))?
+        }
+    }
+}
+
+test "the bits of eight variables are turned around" {
+    for b in 0u64..256 {
+        let r: u64 = 0
+        for i in 0u64..8 { if ((b >> i) & 1) != 0 { r = r | (1u64 << (7 - i)) } }
+        assert turned(b).to_u64() == r && turned(b | 0xff00).to_u64() == r
+    }
+}
+
+test "packed application arguments round trip at both boundaries" {
+    for i in [0u32, 1, 2, 15, 31, 32, 60, 61, 62, 63, 64, 1024, 65537] {
+        for id in [0u32, 1, 31, SHORT_ARG - 1, SHORT_ARG, SHORT_ARG + 1, BIG - 1] {
+            for tag in [Form.Var, Form.Lam, Form.Const, Form.App] {
+                let pay = if tag == .Var { as_argument(id, i) } else { id }
+                let row = Row { tag: .App, first: 1, payload: pay, bits: 0, packed: 0 }
+                let (a, b) = row.parts()
+                assert a == 1 && b == id
+                assert (pay >= BIG) == (tag == .Var && i < 63 && id < SHORT_ARG)
+                if pay >= BIG { assert ((pay >> 25) & 63) == i }
+                let other = Row { tag: .Const, first: i, payload: BIG | id, bits: 0, packed: 0 }
+                assert other.operand() == (BIG | id)
+            }
+        }
+    }
+}
+
+// Astra. An application without loose variables may still need its
+// universe context. Test both return paths, including the first long one.
+test "a fixed application is remembered in exactly its universe context" {
+    let s = Store.new(true)
+    let u = s.name(Component { parent: 0, text: "u", number: .None })?
+    let params = s.list([u])
+    let variable = s.append(.Sort(s.level(.Param(u))))?
+    let prop = s.append(.Sort(0))?
+    let c = s.append(.Const(1, 0))?
+    let k = Machine { fence: MACHINE_FUEL }
+    k.reset(s)
+    k.reset(s)
+    let low = k.context(params, k.lists.number([0]))?
+    let high = k.context(params, k.lists.number([1]))?
+    for n in [1u64, 2, 7, 14, 15, 16, 17, 32] {
+        for arg in [variable, prop] {
+            let t = c
+            for _ in 0..n { t = s.append(.App(t, arg))? }
+            let a = enter_with(mut k, s, t, low, 0, 0)?
+            let b = enter_with(mut k, s, t, high, 0, 0)?
+            assert a.context != b.context && a.context != 0 && b.context != 0
+            let x = k.eval(s, t, a)?
+            let parametric = arg == variable
+            let first: u32 = if parametric { a.context } else { 0 }
+            let other: u32 = if parametric { 0 } else { a.context }
+            assert fixed_get(k, t, first) == x && fixed_get(k, t, other) == 0
+            assert fixed_get(k, t, b.context) == 0
+            let y = k.eval(s, t, b)?
+            assert fixed_get(k, t, if parametric { b.context } else { 0 }) == y
+            assert (x != y) == parametric && k.eval(s, t, a)? == x
+            for i in 0..n {
+                assert k.at(k.argument(x, i)) == .Sort(0)
+                assert k.at(k.argument(y, i)) == .Sort(if parametric { 1 } else { 0 })
+            }
+        }
+    }
+}
+
+// The numbers 1, 2 and 3 used to name different ways of keeping a
+// value. Each is also a real mask, as is a single bit at position 30.
+test "an application and a binder remember the same live variables" {
+    let s = Store.new(true)
+    let c = s.append(.Const(1, 0))?
+    let ty = s.append(.Sort(0))?
+    let k = Machine { fence: MACHINE_FUEL }
+    k.reset(s)
+    k.reset(s)
+    let x = k.intern(.Nat(10))?
+    let y = k.intern(.Nat(11))?
+    for bits in [1u32, 2, 3, 5, 129, 255, 0x4000_0000, 0x7f80_0000] {
+        let t = c
+        let body = c
+        for i in 0u32..31 {
+            if (bits & (1u32 << i)) == 0 { continue }
+            t = s.append(.App(t, s.append(.Var(i))?))?
+            body = s.append(.App(body, s.append(.Var(i + 1))?))?
+        }
+        for term in [t, s.append(.Lam(ty, body))?, s.append(.Pi(ty, body))?] {
+            used(mut s, term)
+            used(mut s, term)
+            assert s.rows[term.to_u64()].bits == bits
+            k.stack.hold(Vec.filled(31, x))?
+            let f = enter_with(mut k, s, term, 0, 0, 31)?
+            let v = k.eval(s, term, f)?
+            assert recall(k, term, f, bits) == v
+            for i in 0u64..31 {
+                k.stack.put(30 - i, y)
+                let live = (bits & (1u32 << i.to_u32())) != 0
+                assert recall(k, term, f, bits) == (if live { 0 } else { v })
+                k.stack.put(30 - i, x)
+            }
+        }
+    }
+}

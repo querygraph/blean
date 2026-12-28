@@ -4,7 +4,7 @@ namespace blean.kernel
 // place among the bits of the term's mask. Two terms are copies exactly if this
 // is the same and their masks have as many bits.
 priv fn reading(s: Store, whole: u64, t: u32, deep: u32, mut out: Vec<Node>) {
-    let node = s.rows[t.to_u64()].node
+    let node = s.term(t)
     match node {
         .Var(i) => {
             let one: u64 = 1
@@ -13,8 +13,8 @@ priv fn reading(s: Store, whole: u64, t: u32, deep: u32, mut out: Vec<Node>) {
         .App(a, b) => { out.push(.App(0, 0)); reading(s, whole, a, deep, mut out); reading(s, whole, b, deep, mut out) },
         .Lam(a, b) => { out.push(.Lam(0, 0)); reading(s, whole, a, deep, mut out); reading(s, whole, b, deep + 1, mut out) },
         .Pi(a, b) => { out.push(.Pi(0, 0)); reading(s, whole, a, deep, mut out); reading(s, whole, b, deep + 1, mut out) },
-        .Let(a, b, c) => {
-            out.push(.Let(0, 0, 0))
+        .Let(a, b, c) | .Have(a, b, c) => {
+            out.push(local_binding(s.rows[t.to_u64()].tag == .Have, 0, 0, 0))
             reading(s, whole, a, deep, mut out)
             reading(s, whole, b, deep, mut out)
             reading(s, whole, c, deep + 1, mut out)
@@ -28,10 +28,10 @@ priv fn reading(s: Store, whole: u64, t: u32, deep: u32, mut out: Vec<Node>) {
 // apart, so such terms may be declined.
 priv fn far(s: Store, t: u32) -> bool {
     let row = s.rows[t.to_u64()]
-    if row.mask >= TOP { return true }
-    match row.node {
+    if s.mask_of(row) >= TOP { return true }
+    match s.unpack(row) {
         .App(a, b) | .Lam(a, b) | .Pi(a, b) => far(s, a) || far(s, b),
-        .Let(a, b, c) => far(s, a) || far(s, b) || far(s, c),
+        .Let(a, b, c) | .Have(a, b, c) => far(s, a) || far(s, b) || far(s, c),
         .Proj(_, _, x) => far(s, x),
         _ => false,
     }
@@ -141,7 +141,7 @@ priv fn small_functions(mut s: Store, far: u32) -> Vec<u32> fails { Problem } {
         let a = some_term(mut s, mut d, 1, 0, far)?
         let b = some_term(mut s, mut d, 3, 1, far)?
         let t = s.node(if d.roll(2) == 0 { Node.Lam(a, b) } else { Node.Pi(a, b) })?
-        if s.rows[t.to_u64()].mask != 0 { out.push(t) }
+        if s.rows[t.to_u64()].bits != 0 { out.push(t) }
     }
     out
 }
@@ -157,7 +157,7 @@ test "functions are copies exactly if they read the same by the places of their 
         let may_decline: Vec<bool> = []
         for t in all {
             let out: Vec<Node> = []
-            let mask = s.rows[t.to_u64()].mask
+            let mask = s.mask_of(s.rows[t.to_u64()])
             out.push(.Var(mask.popcount().to_u32()))
             if mask < TOP { reading(s, mask, t, 0, mut out) } else { out.push(.Str(t)) }
             said.push(move out)
@@ -256,12 +256,12 @@ test "closures over one environment are one if their functions are copies" {
         if session == 1 { k.reset(s) }
         if session == 3 { renew(mut k, s) }
         let a = k.intern(.Nat(5))?
-        let b = if session == 2 { local_for(mut k, s, a, 0)? } else { k.intern(.Nat(6))? }
+        let b = if session == 2 { take_local(mut k, a)? } else { k.intern(.Nat(6))? }
         k.tmp = [0, a, b]
         let e = intern_env(mut k)?
         let f = k.bind(s, .Lam(made[0], e))?
         assert k.bind(s, .Lam(made[0], e))? == f && k.bind(s, .Lam(made[2], e))? == f
-        assert k.rank(f) == k.rank(b)
+        assert k.open_value(f) == k.open_value(b)
         // Two variables that changed places.
         let g = k.bind(s, .Lam(made[4], e))?
         assert g != f && k.bind(s, .Lam(made[4], e))? == g
@@ -306,5 +306,32 @@ test "an environment can belong to closures and to an application" {
         assert k.bind(s, .Lam(t, e))? == f && k.join_one(head, a)? == app && k.intern(.App(head, e))? == app
         let g = k.bind(s, .Lam(u, e))?
         assert k.bind(s, .Lam(u, e))? == g && k.join_one(head, a)? == app && app_of(k, e) == app
+    }
+}
+
+test "a closure still has an id after sixteen newer functions have joined its chain" {
+    let s = Store.new(true)
+    let x = s.node(.Var(1))?
+    for local in [true, false] {
+        let k = Machine { fence: MACHINE_FUEL }
+        k.reset(s)
+        k.reset(s)
+        let ty = k.intern(.Sort(0))?
+        let a = if local { take_local(mut k, ty)? } else { ty }
+        k.tmp = [0, a]
+        let e = intern_env(mut k)?
+        let pairs: Vec<(u32, u32)> = []
+        for i in 0u32..35 {
+            let c = s.node(.Const(i + 1, 0))?
+            let t = s.node(.Lam(c, x))?
+            let v = k.bind(s, .Lam(t, e))?
+            assert k.at(v) == .Lam(t, e)
+            pairs.push((t, v))
+            for pair in pairs {
+                let (old, known) = pair
+                let again = k.bind(s, .Lam(old, e))?
+                assert again == known
+            }
+        }
     }
 }

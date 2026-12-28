@@ -3,7 +3,7 @@ namespace blean.kernel
 // Reduction on values. Each rule mirrors the one in reduce.blood.
 
 priv fn list_value(mut k: Machine, s: Store, element: u32, items: Vec<u32>) -> u32 fails { Problem } {
-    let us = k.level_list([0])
+    let us = k.lists.number([0])
     let ty = k.intern(.Const(element, 0))?
     let nil = k.intern(.Const(s.known.nil, us))?
     let cons = k.intern(.Const(s.known.cons, us))?
@@ -64,7 +64,7 @@ priv fn project_value(mut k: Machine, s: Store, name: u32, i: u32, c: u32) -> u3
                 items.push(k.join_one(of_nat, code)?)
             }
             let list = list_value(mut k, s, s.known.uint8, items)?
-            let us = k.level_list([0])
+            let us = k.lists.number([0])
             let mk = k.intern(.Const(s.known.array_mk, us))?
             let ty = k.intern(.Const(s.known.uint8, 0))?
             let f = k.join_one(mk, ty)?
@@ -120,8 +120,9 @@ priv fn expand_value(mut k: Machine, s: Store, r: Recursor, major: u32) -> u32 f
 // Is the family's result sort written as one that is never Prop?
 priv fn never_prop(s: Store, row: u32) -> bool {
     let t = s.decls[s.inductives[row.to_u64()].decl.to_u64()].ty
-    while s.rows[t.to_u64()].node is .Pi(_, b) { t = b }
-    let .Sort(l) = s.rows[t.to_u64()].node else { return false }
+    while s.rows[t.to_u64()].tag == .Pi { t = s.rows[t.to_u64()].operand() }
+    if s.rows[t.to_u64()].tag != .Sort { return false }
+    let l = s.rows[t.to_u64()].first
     s.levels[l.to_u64()] is .Succ(_)
 }
 
@@ -133,13 +134,13 @@ priv fn eliminate_value(mut k: Machine, s: Store, h: u32, base: u64, n: u64) -> 
     if kind == .QuotLift || kind == .QuotInd {
         let at: u64 = if kind == .QuotLift { 5 } else { 4 }
         if n <= at { return NONE }
-        let mk = k.whnf(s, k.stack[base + at])?
+        let mk = k.whnf(s, k.place(base + at))?
         let .Const(made, _) = k.at(k.head(mk)) else { return NONE }
         if k.kind(s, k.find(s, made)) != .QuotMk || k.arity(mk) != 3 { return NONE }
-        let mark = k.stack.len()
-        k.stack.push(k.argument(mk, 2))
-        for i in at + 1..n { k.stack.push(k.stack[base + i]) }
-        let r = k.apply(s, k.stack[base + 3], mark, n - at)?
+        let mark = k.stack.height
+        k.stack.push(k.argument(mk, 2))?
+        for i in at + 1..n { k.stack.push(k.place(base + i))? }
+        let r = k.apply(s, k.place(base + 3), mark, n - at)?
         k.stack.truncate(mark)
         return r
     }
@@ -150,7 +151,7 @@ priv fn eliminate_value(mut k: Machine, s: Store, h: u32, base: u64, n: u64) -> 
     let shared = (r.np + r.motives + r.minors).to_u64()
     let at = shared + r.ni.to_u64()
     if n <= at { return NONE }
-    let major = k.force(s, k.stack[base + at])?
+    let major = k.force(s, k.place(base + at))?
     if k.constructor(s, major) == NONE {
         if r.k { major = by_type_value(mut k, s, r, major)? }
         // A proof is not reduced. It may still expand below.
@@ -178,14 +179,14 @@ priv fn eliminate_value(mut k: Machine, s: Store, h: u32, base: u64, n: u64) -> 
         if rule.ctor != ctor { continue }
         let have = k.arity(major)
         let nf = rule.nf.to_u64()
-        if nf > have || k.lists[us.to_u64()].len() != s.lists[decl.params.to_u64()].len() { return NONE }
-        let mark = k.stack.len()
-        for i in 0..shared { k.stack.push(k.stack[base + i]) }
-        for _ in 0..nf { k.stack.push(0) }
-        for i in 0..nf { k.stack[mark + shared + i] = k.argument(major, have - nf + i) }
-        for i in at + 1..n { k.stack.push(k.stack[base + i]) }
+        if nf > have || k.lists.at(us).len() != s.lists[decl.params.to_u64()].len() { return NONE }
+        let mark = k.stack.height
+        for i in 0..shared { k.stack.push(k.place(base + i))? }
+        for _ in 0..nf { k.stack.push(0)? }
+        for i in 0..nf { k.stack.put(mark + shared + i, k.argument(major, have - nf + i)) }
+        for i in at + 1..n { k.stack.push(k.place(base + i))? }
         let f = instance_value(mut k, s, rule.rhs, decl.params, us)?
-        let out = k.apply(s, f, mark, k.stack.len() - mark)?
+        let out = k.apply(s, f, mark, k.stack.height - mark)?
         k.stack.truncate(mark)
         return out
     }
@@ -200,8 +201,9 @@ priv fn project_body(mut k: Machine, s: Store, name: u32, i: u32, x: u32) -> u32
     if m.full != 0 || m.delta != 0 { return NONE }
     let .App(h, _) = k.at(x) else { return NONE }
     let .Const(fn_name, us) = k.at(h) else { return NONE }
-    let d = k.find(s, fn_name)
-    if k.kind(s, d) != .Def { return NONE }
+    if (k.does(s, h) & UNFOLDS) == 0 { return NONE }
+    let d = k.declared(h)
+    if s.decls[d.to_u64()].kind != .Def { return NONE }
     // The ordinary path tries native_step before unfolding. Leave every
     // possible native head to it, including the operations on bytes.
     let n = k.arity(x)
@@ -211,12 +213,12 @@ priv fn project_body(mut k: Machine, s: Store, name: u32, i: u32, x: u32) -> u32
            s.names[fn_name.to_u64()].parent == s.known.nat { return NONE }
     }
     let decl = s.decls[d.to_u64()]
-    if k.lists[us.to_u64()].len() != s.lists[decl.params.to_u64()].len() { return NONE }
     let root = decl.body
-    if (s.rows[root.to_u64()].loose & LOOSE) != 0 { return NONE }
+    if s.rows[root.to_u64()].bits != 0 { return NONE }
     let t = root
     for _ in 0..n {
-        let .Lam(_, b) = s.rows[t.to_u64()].node else { return NONE }
+        if s.rows[t.to_u64()].tag != .Lam { return NONE }
+        let b = s.rows[t.to_u64()].operand()
         t = b
     }
     // Bound both walks over the application before starting either.
@@ -231,39 +233,92 @@ priv fn project_body(mut k: Machine, s: Store, name: u32, i: u32, x: u32) -> u32
     let field = nth_argument(s, t, count, con.np.to_u64() + i.to_u64())
     // Charge for entering whnf, unfolding, beta, the constructor and
     // advancing whnf. A failed guess must unwind its own frame.
-    let base = k.stack.len()
+    let base = k.stack.height
     let room = k.room
     defer { k.stack.truncate(base); k.room = room }
     spend(mut k, 4)
     deeper(mut k)?
-    let env = if (s.rows[root.to_u64()].loose & HAS_LEVELS) == 0 { 0 } else { k.context(decl.params, us)? }
-    let _ = k.unpack(x)
-    let f = enter_with(mut k, s, root, env, base, n)
+    let env = if !s.rows[root.to_u64()].has_levels() { 0 } else { k.context(decl.params, us)? }
+    let _ = k.unpack(x)?
+    let f = enter_with(mut k, s, root, env, base, n)?
     k.delay(s, field, f)?
 }
 
+// `fun a b => f a b` is `f` wherever it gets both arguments. The function, and how
+// many arguments that takes.
+priv fn shortened(mut k: Machine, s: Store, v: u32) -> (u32, u32) fails { Problem } {
+    let w = k.force(s, v)?
+    let .Lam(t, env) = k.at(w) else { return (w, 0) }
+    let body = t
+    let n: u32 = 0
+    while s.term(body) is .Lam(_, b) { body = b; n += 1 }
+    if n > 60 { return (w, 0) }
+    for i in 0..n {
+        let .App(f, a) = s.term(body) else { return (w, 0) }
+        if !(s.term(a) is .Var(j) && j == i) { return (w, 0) }
+        body = f
+    }
+    let one: u64 = 1
+    if (s.mask_of(s.rows[body.to_u64()]) & ((one << n) - 1)) != 0 { return (w, 0) }
+    let mark = k.stack.height
+    let f = enter(mut k, s, t, env)?
+    for _ in 0..n { k.stack.push(0)? }
+    let r = k.eval(s, body, f.with(n.to_u64()))?
+    k.stack.truncate(mark)
+    (r, n)
+}
+
+@inline
+priv fn field_slot(x: u32, i: u32) -> u64 { (x.to_u64() ^ (i.to_u64() * 61)) & (FIELDS - 1) }
+
+// Field `i` of the structure `x`, or NONE, and what is short for it.
+@inline(never)
+priv fn find_field(mut k: Machine, s: Store, name: u32, i: u32, x: u32) -> (u32, u32, u32) fails { Problem } {
+    let at = field_slot(x, i)
+    let hit = k.fields[at]
+    if hit.key == pair(x, i) && hit.name == name { return (hit.value, hit.short, hit.needs) }
+    let value = project_body(mut k, s, name, i, x)?
+    if value == NONE {
+        let w = k.whnf(s, x)?
+        value = project_value(mut k, s, name, i, w)?
+        if value == NONE { return (NONE, 0, 0) }
+    }
+    let (short, needs) = shortened(mut k, s, value)?
+    k.fields[at] = Field { key: pair(x, i), name, value, short, needs }
+    (value, short, needs)
+}
+
 // One projection or recursor step at the head, or NONE.
+@inline(never)
 priv fn head_step(mut k: Machine, s: Store, v: u32, cheap: bool) -> u32 fails { Problem } {
     let h = k.head(v)
     match k.at(h) {
-        .Const(name, _) => {
-            let d = k.find(s, name)
-            if !(k.kind(s, d) is .Recursor | .QuotLift | .QuotInd) { return NONE }
-            let base = k.stack.len()
-            let (_, n) = k.unpack(v)
+        .Const(_, _) => {
+            if (k.does(s, h) & BY_RULE) == 0 { return NONE }
+            let base = k.stack.height
+            let (_, n) = k.unpack(v)?
             let r = eliminate_value(mut k, s, h, base, n)?
             k.stack.truncate(base)
             r
         },
         .Proj(name, i, x) => {
+            if !cheap && h != v {
+                let (whole, short, needs) = find_field(mut k, s, name, i, x)?
+                if whole == NONE { return NONE }
+                let base = k.stack.height
+                let (_, n) = k.unpack(v)?
+                let r = k.apply(s, if n >= needs.to_u64() { short } else { whole }, base, n)?
+                k.stack.truncate(base)
+                return r
+            }
             let field = if cheap { NONE } else { project_body(mut k, s, name, i, x)? }
             if field == NONE {
                 let w = if cheap { k.core(s, x, true)? } else { k.whnf(s, x)? }
                 field = project_value(mut k, s, name, i, w)?
             }
             if field == NONE || h == v { return field }
-            let base = k.stack.len()
-            let (_, n) = k.unpack(v)
+            let base = k.stack.height
+            let (_, n) = k.unpack(v)?
             let r = k.apply(s, field, base, n)?
             k.stack.truncate(base)
             r
@@ -280,12 +335,9 @@ pub fn Machine.core(mut k: Machine, s: Store, v: u32, cheap: bool) -> u32 fails 
     let m = k.recs[first.to_u64()].memo
     if m.core != 0 { return m.core }
     if cheap && m.cheap != 0 { return m.cheap }
-    if k.at(k.head(first)) is .Const(name, _) {
-        // No other constant takes a step, in either mode.
-        if !(k.kind(s, k.find(s, name)) is .Recursor | .QuotLift | .QuotInd) {
-            k.recs[first.to_u64()].memo.core = first
-            return first
-        }
+    if rests(mut k, s, first) {
+        k.recs[first.to_u64()].memo.core = first
+        return first
     }
     deeper(mut k)?
     let cur = first
@@ -298,6 +350,7 @@ pub fn Machine.core(mut k: Machine, s: Store, v: u32, cheap: bool) -> u32 fails 
         let seen = k.recs[cur.to_u64()].memo
         if seen.core != 0 { cur = seen.core; break }
         if cheap && seen.cheap != 0 { cur = seen.cheap; break }
+        if rests(mut k, s, cur) { break }
     }
     higher_up(mut k)
     if first != cur { k.merge(first, cur) }
@@ -315,30 +368,82 @@ pub fn Machine.core(mut k: Machine, s: Store, v: u32, cheap: bool) -> u32 fails 
 }
 
 // The row of the definition or theorem that unfolds at the head, or NONE.
-pub fn Machine.unfolds(k: Machine, s: Store, v: u32) -> u32 {
-    let .Const(name, us) = k.at(k.head(v)) else { return NONE }
-    let d = k.find(s, name)
-    if !(k.kind(s, d) is .Def | .Theorem) { return NONE }
-    if s.lists[s.decls[d.to_u64()].params.to_u64()].len() != k.lists[us.to_u64()].len() { return NONE }
-    d
+@inline
+pub fn Machine.unfolds(mut k: Machine, s: Store, v: u32) -> u32 {
+    let h = k.head(v)
+    if (k.does(s, h) & UNFOLDS) != 0 { k.declared(h) } else { NONE }
 }
 
+// Is a constant at the head that takes no step without being unfolded?
+@inline
+priv fn rests(mut k: Machine, s: Store, v: u32) -> bool {
+    let h = k.head(v)
+    k.at(h) is .Const(_, _) && (k.does(s, h) & BY_RULE) == 0
+}
+
+// The projections of a structure are definitions like `fun p q x => x.1`. For such
+// a one: the row of its body, and in the low byte how many arguments it takes.
+// NO_PROJECTION for any other definition.
+priv const NO_PROJECTION: u64 = 1
+
+@inline(never)
+priv fn projector(mut k: Machine, s: Store, d: u32) -> u64 {
+    let t = s.decls[d.to_u64()].body
+    let n: u64 = 0
+    while s.term(t) is .Lam(_, b) { t = b; n += 1 }
+    let r = NO_PROJECTION
+    if s.term(t) is .Proj(_, _, x) {
+        if n != 0 && n < 256 && s.term(x) is .Var(0) { r = (t.to_u64() << 8) | n }
+    }
+    k.projectors[d.to_u64()] = r
+    r
+}
+
+// `v` unfolded, for a definition that only projects: no body has to be evaluated.
+priv fn unfold_projection(mut k: Machine, s: Store, v: u32, p: u64) -> u32 fails { Problem } {
+    let need = p & 255
+    let .Proj(name, i, _) = s.unpack(s.rows[p >> 8]) else { fail bad("unreachable term") }
+    let head = k.intern(.Proj(name, i, k.argument(v, need - 1)))?
+    let n = k.arity(v)
+    if n == need { return head }
+    let base = k.stack.height
+    for j in need..n { k.stack.push(k.argument(v, j))? }
+    let r = k.join(head, base, n - need)?
+    k.stack.truncate(base)
+    r
+}
+
+@inline(never)
 pub fn Machine.unfold(mut k: Machine, s: Store, v: u32, d: u32) -> u32 fails { Problem } {
     let hit = k.recs[v.to_u64()].memo.delta
     if hit != 0 { return hit }
+    if k.task_at > s.failed[0].load(.Relaxed) { fail limit("earlier failure") }
     tick(mut k)?
     let h = k.head(v)
     let .Const(_, us) = k.at(h) else { return v }
+    let ordinary = (k.recs[h.to_u64()].memo.cheap & ORDINARY) != 0
+    if !ordinary {
+        let p = projects(mut k, s, d)
+        if p != NO_PROJECTION && k.arity(v) >= p & 255 {
+            let r = unfold_projection(mut k, s, v, p)?
+            k.recs[v.to_u64()].memo.delta = r
+            k.merge(v, r)
+            return r
+        }
+    }
     let value = k.recs[h.to_u64()].memo.delta
     if value == 0 {
         let decl = s.decls[d.to_u64()]
         value = instance_value(mut k, s, decl.body, decl.params, us)?
         k.recs[h.to_u64()].memo.delta = value
+        if k.does(s, h) != COMPUTES && projects(mut k, s, d) == NO_PROJECTION && cases_of(mut k, s, d) == NOT_CASES {
+            k.recs[h.to_u64()].memo.cheap = k.recs[h.to_u64()].memo.cheap | ORDINARY
+        }
     }
     if h == v { return value }
-    let base = k.stack.len()
-    let (_, n) = k.unpack(v)
-    let r = by_cases(mut k, s, d, value, base, n)?
+    let base = k.stack.height
+    let (_, n) = k.unpack(v)?
+    let r = if ordinary { NONE } else { by_cases(mut k, s, d, value, base, n)? }
     if r == NONE { k.stack.truncate(base + n); r = k.apply(s, value, base, n)? }
     k.stack.truncate(base)
     k.recs[v.to_u64()].memo.delta = r
@@ -354,6 +459,57 @@ pub fn Machine.whnf(mut k: Machine, s: Store, v: u32) -> u32 fails { Problem } {
     if k.at(v) is .App(_, _) | .Thunk(_, _) | .Const(_, _) | .Proj(_, _, _) { whnf_new(mut k, s, v)? } else { v }
 }
 
+// Where the projections lead that start with field `i` of `x`: a function that is no
+// other projection with its structure, and how many arguments it must get.
+priv fn chain_end(mut k: Machine, s: Store, name: u32, i: u32, x: u32) -> (u32, u32) fails { Problem } {
+    let at = field_slot(x, i)
+    let hit = k.fields[at]
+    if hit.key == pair(x, i) && hit.name == name && hit.end != 0 { return (hit.end, hit.far) }
+    tick(mut k)?
+    let (value, end, far) = find_field(mut k, s, name, i, x)?
+    if value == NONE { return (k.intern(.Proj(name, i, x))?, 0) }
+    let d = k.unfolds(s, end)
+    if d != NONE {
+        let p = projects(mut k, s, d)
+        if p != NO_PROJECTION && k.arity(end) == p & 255 {
+            let .Proj(m, j, _) = s.unpack(s.rows[p >> 8]) else { fail bad("unreachable term") }
+            deeper(mut k)?
+            let (e, g) = chain_end(mut k, s, m, j, k.argument(end, (p & 255) - 1))?
+            higher_up(mut k)
+            end = e
+            if g > far { far = g }
+        }
+    }
+    let now = k.fields[at]
+    if now.key == pair(x, i) && now.name == name { k.fields[at] = Field { end, far, ..now } }
+    (end, far)
+}
+
+// An application of a projection to a structure and more, with all the
+// projections at its head done, or NONE.
+priv fn along_chain(mut k: Machine, s: Store, v: u32, d: u32) -> u32 fails { Problem } {
+    let p = projects(mut k, s, d)
+    if p == NO_PROJECTION || k.recs[v.to_u64()].memo.delta != 0 { return NONE }
+    let need = p & 255
+    let n = k.arity(v)
+    if n <= need { return NONE }
+    let .Proj(name, i, _) = s.unpack(s.rows[p >> 8]) else { fail bad("unreachable term") }
+    let (end, far) = chain_end(mut k, s, name, i, k.argument(v, need - 1))?
+    if n - need < far.to_u64() { return NONE }
+    let base = k.stack.height
+    for j in need..n { k.stack.push(k.argument(v, j))? }
+    let r = k.apply(s, end, base, n - need)?
+    k.stack.truncate(base)
+    r
+}
+
+@inline
+priv fn projects(mut k: Machine, s: Store, d: u32) -> u64 {
+    let p = k.projectors[d.to_u64()]
+    if p != 0 { p } else { projector(mut k, s, d) }
+}
+
+@inline(never)
 priv fn whnf_new(mut k: Machine, s: Store, v: u32) -> u32 fails { Problem } {
     let first = k.force(s, v)?
     if !(k.at(first) is .App(_, _) | .Proj(_, _, _) | .Const(_, _)) { return first }
@@ -362,14 +518,27 @@ priv fn whnf_new(mut k: Machine, s: Store, v: u32) -> u32 fails { Problem } {
     deeper(mut k)?
     let cur = first
     loop {
-        cur = k.core(s, cur, false)?
+        if !rests(mut k, s, cur) {
+            cur = k.core(s, cur, false)?
+            // Still no constant, or one whose rule does not apply.
+            if !rests(mut k, s, cur) {
+                let known = k.recs[cur.to_u64()].memo.full
+                if known != 0 { cur = known }
+                break
+            }
+        }
         let known = k.recs[cur.to_u64()].memo.full
         if known != 0 { cur = known; break }
-        let r = k.native_step(s, cur)?
-        if r != NONE { cur = r; break }
-        let d = k.unfolds(s, cur)
-        if d == NONE { break }
-        let next = k.unfold(s, cur, d)?
+        let h = k.head(cur)
+        let does = k.does(s, h)
+        if (does & COMPUTES) != 0 {
+            let r = k.native_step(s, cur)?
+            if r != NONE { cur = r; break }
+        }
+        if (does & UNFOLDS) == 0 { break }
+        let d = k.declared(h)
+        let next = if (does & ORDINARY) != 0 { NONE } else { along_chain(mut k, s, cur, d)? }
+        if next == NONE { next = k.unfold(s, cur, d)? }
         cur = k.force(s, next)?
         tick(mut k)?
     }
@@ -391,7 +560,8 @@ priv fn literal_value(mut k: Machine, s: Store, v: u32) -> u32 fails { Problem }
 
 // A native operation on literals, or NONE. See natural.blood.
 pub fn Machine.native_step(mut k: Machine, s: Store, v: u32) -> u32 fails { Problem } {
-    if !(k.at(v) is .App(_, _)) { return NONE }
+    let .App(h, _) = k.at(v) else { return NONE }
+    if (k.does(s, h) & COMPUTES) == 0 { return NONE }
     if s.known.nat == NONE || (k.recs[v.to_u64()].memo.flags & PLAIN) != 0 { return NONE }
     let r = native_value(mut k, s, v)?
     if r == NONE { k.recs[v.to_u64()].memo.flags = k.recs[v.to_u64()].memo.flags | PLAIN }
@@ -449,9 +619,10 @@ priv fn native_value(mut k: Machine, s: Store, v: u32) -> u32 fails { Problem } 
         }
     }
     let (p, q) = (k.big(s, a), k.big(s, b))
+    if refuses(op, p, q) || (op == 3 || op == 12) && exceeds(op, p, q) { k.refused = true; fail limit("literal size") }
     spend(mut k, effort(op, p, q))
     tick(mut k)?
-    let r = compute(op, p, q)?
-    if r.bit_len() > MAX_BITS { fail limit("literal size") }
+    let r = try { compute(op, p, q)? } catch { Problem { why } => { k.refused = true; fail Problem { why } } }
+    if r.bit_len() > MAX_BITS { k.refused = true; fail limit("literal size") }
     k.number(s, r)?
 }

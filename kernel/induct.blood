@@ -40,6 +40,8 @@ pub struct Group {
     impredicative: bool = false,
     large: bool = false,
     recursive: bool = false,
+    // Every constructor's fields, family by family.
+    opened: Vec<Fields> = [],
     replaced: Map<u32, u32> = Map.new(),
     seen: Map<u32, bool> = Map.new(),
 }
@@ -78,14 +80,14 @@ priv fn mentions(mut k: Checker, mut g: Group, s: Store, t: u32) -> bool fails {
             let d = s.decl_of[name.to_u64()]
             return d > g.first && d <= g.end
         },
-        .App(_, _) | .Lam(_, _) | .Pi(_, _) | .Let(_, _, _) | .Proj(_, _, _) => {},
+        .App(_, _) | .Lam(_, _) | .Pi(_, _) | .Let(_, _, _) | .Have(_, _, _) | .Proj(_, _, _) => {},
         _ => { return false },
     }
     if g.seen.lookup(t) is .Some(hit) { return hit }
     k.enter()?
     let r = match k.at(s, t) {
         .App(a, b) | .Lam(a, b) | .Pi(a, b) => mentions(mut k, mut g, s, a)? || mentions(mut k, mut g, s, b)?,
-        .Let(a, b, c) =>
+        .Let(a, b, c) | .Have(a, b, c) =>
             mentions(mut k, mut g, s, a)? || mentions(mut k, mut g, s, b)? || mentions(mut k, mut g, s, c)?,
         .Proj(_, _, e) => mentions(mut k, mut g, s, e)?,
         _ => false,
@@ -132,7 +134,7 @@ priv fn uniform(mut k: Checker, mut g: Group, s: Store, t: u32, d: u32, np: u32,
             uniform(mut k, mut g, s, a, d, np, mut done)?
             uniform(mut k, mut g, s, b, d + 1, np, mut done)?
         },
-        .Let(a, b, c) => {
+        .Let(a, b, c) | .Have(a, b, c) => {
             uniform(mut k, mut g, s, a, d, np, mut done)?
             uniform(mut k, mut g, s, b, d, np, mut done)?
             uniform(mut k, mut g, s, c, d + 1, np, mut done)?
@@ -183,11 +185,11 @@ priv fn unnest(mut k: Checker, mut g: Group, s: Store, t: u32) -> u32 fails { Pr
                 let y = unnest(mut k, mut g, s, b)?
                 k.node(s, .Pi(x, y))?
             },
-            .Let(a, b, c) => {
+            .Let(a, b, c) | .Have(a, b, c) => {
                 let x = unnest(mut k, mut g, s, a)?
                 let y = unnest(mut k, mut g, s, b)?
                 let z = unnest(mut k, mut g, s, c)?
-                k.node(s, .Let(x, y, z))?
+                k.node(s, local_binding(node is .Have(_, _, _), x, y, z))?
             },
             .Proj(a, i, e) => {
                 let x = unnest(mut k, mut g, s, e)?
@@ -290,16 +292,20 @@ priv fn index_args(k: Checker, g: Group, s: Store, i: u32, t: u32) -> Vec<u32> {
     out
 }
 
-priv fn positive(mut k: Checker, mut g: Group, s: Store, t: u32) fails { Problem } {
+priv fn positive(mut k: Checker, mut g: Group, s: Store, t: u32, x: u32, mut fs: Fields) fails { Problem } {
     let cur = k.whnf(s, t)?
+    let vars: Vec<u32> = []
     while mentions(mut k, mut g, s, cur)? {
         let .Pi(d, b) = k.at(s, cur) else {
-            if valid(mut k, mut g, s, cur)? == NONE { fail bad("invalid occurrence of a family being declared") }
+            let target = valid(mut k, mut g, s, cur)?
+            if target == NONE { fail bad("invalid occurrence of a family being declared") }
+            fs.again.push(Again { field: x, binders: move vars, result: cur, target })
             return
         }
         if mentions(mut k, mut g, s, d)? { fail bad("non-positive occurrence of a family being declared") }
-        let x = k.local(s, plain(k, s, d))?
-        let rest = k.subst1(s, b, x)?
+        let y = k.local(s, plain(k, s, d))?
+        vars.push(y)
+        let rest = k.subst1(s, b, y)?
         cur = k.whnf(s, rest)?
     }
 }
@@ -347,11 +353,11 @@ priv fn restore(mut k: Checker, g: Group, s: Store, t: u32, mut done: Map<u32, u
             let y = restore(mut k, g, s, b, mut done)?
             k.node(s, .Pi(x, y))?
         },
-        .Let(a, b, c) => {
+        .Let(a, b, c) | .Have(a, b, c) => {
             let x = restore(mut k, g, s, a, mut done)?
             let y = restore(mut k, g, s, b, mut done)?
             let z = restore(mut k, g, s, c, mut done)?
-            k.node(s, .Let(x, y, z))?
+            k.node(s, local_binding(node is .Have(_, _, _), x, y, z))?
         },
         .Proj(a, i, e) => {
             let x = restore(mut k, g, s, e, mut done)?
@@ -382,8 +388,7 @@ pub fn Checker.check_block(mut k: Checker, s: Store, row: u32) fails { Problem }
         let ind = s.inductives[block.types[i].to_u64()]
         let decl = s.decls[(first + i.to_u32()).to_u64()]
         if decl.params != main.params || ind.np != np { fail mismatch(s, "mismatched block member", decl.name) }
-        let sort = k.check(s, decl.ty)?
-        let _ = k.sort_of(s, sort)?
+        if !k.typed { let sort = k.check(s, decl.ty)?; let _ = k.sort_of(s, sort)? }
         if i == 0 {
             let cur = ty
             let base = k.stack.len()
@@ -434,8 +439,7 @@ pub fn Checker.check_block(mut k: Checker, s: Store, row: u32) fails { Problem }
             if con.name != ind.ctors[j] || con.params != main.params || c.np != np || c.index != j.to_u32() ||
                 c.induct != block.types[i] { fail mismatch(s, "invalid constructor", con.name) }
             uniform(mut k, mut g, s, con.ty, 0, np, mut done)?
-            let sort = k.check(s, con.ty)?
-            let _ = k.sort_of(s, sort)?
+            if !k.typed { let sort = k.check(s, con.ty)?; let _ = k.sort_of(s, sort)? }
             let cur = con.ty
             for p in g.params {
                 let .Pi(d, b) = k.at(s, cur) else { fail bad("wrong number of parameters") }
@@ -547,25 +551,32 @@ priv fn form(mut k: Checker, mut g: Group, s: Store, block: Block, count: u32) f
     for i in 0..m {
         for j in 0..g.families[i].fields.len() {
             let t = g.families[i].fields[j]
-            let sort = k.check(s, t)?
-            let _ = k.sort_of(s, sort)?
-            let n: u32 = 0
+            // Without nested occurrences this is what is left of a
+            // constructor's type, which has been checked.
+            if m != count.to_u64() { let sort = k.check(s, t)?; let _ = k.sort_of(s, sort)? }
+            let fs = Fields {}
+            let base = k.stack.len()
             while k.at(s, t) is .Pi(d, b) {
-                let ty = k.infer(s, d)?
+                let dom = k.subst(s, d, base, fs.all.len())?
+                let ty = k.infer(s, dom)?
                 let l = k.sort_of(s, ty)?
                 let c = k.canon(s, l)?
                 if !g.impredicative && !k.forms.leq(c, g.level)? { fail bad("field universe is too large") }
-                positive(mut k, mut g, s, d)?
-                let x = k.local(s, plain(k, s, d))?
-                t = k.subst1(s, b, x)?
-                n += 1
+                let x = k.local(s, plain(k, s, dom))?
+                positive(mut k, mut g, s, dom, x, mut fs)?
+                fs.all.push(x)
+                k.stack.push(x)
+                t = b
             }
-            if valid(mut k, mut g, s, t)? != i.to_u32() { fail bad("constructor returns the wrong type") }
+            fs.end = k.subst(s, t, base, fs.all.len())?
+            k.stack.truncate(base)
+            if valid(mut k, mut g, s, fs.end)? != i.to_u32() { fail bad("constructor returns the wrong type") }
             if i < count.to_u64() {
                 let ind = s.inductives[block.types[i].to_u64()]
                 let d = s.decl_of[ind.ctors[j].to_u64()] - 1
-                if s.constructors[s.decls[d.to_u64()].extra.to_u64()].nf != n { fail bad("wrong number of fields") }
+                if s.constructors[s.decls[d.to_u64()].extra.to_u64()].nf.to_u64() != fs.all.len() { fail bad("wrong number of fields") }
             }
+            g.opened.push(move fs)
         }
     }
 }
@@ -601,32 +612,20 @@ priv fn derive(mut k: Checker, mut g: Group, s: Store, block: Block) fails { Pro
     let _ = block
 }
 
+// The fields of a constructor, as variables, and the type it returns.
 pub struct Fields {
     all: Vec<u32> = [],
-    // Recursive fields, and for each its own binders and result.
-    again: Vec<u32> = [],
-    binders: Vec<Vec<u32>> = [],
-    results: Vec<u32> = [],
+    again: Vec<Again> = [],
     end: u32 = 0,
 }
 
-priv fn open_fields(mut k: Checker, mut g: Group, s: Store, t: u32) -> Fields fails { Problem } {
-    let r = Fields {}
-    let cur = t
-    while k.at(s, cur) is .Pi(d, b) {
-        let x = k.local(s, plain(k, s, d))?
-        r.all.push(x)
-        let vars: Vec<u32> = []
-        let end = telescope(mut k, s, d, mut vars)?
-        if valid(mut k, mut g, s, end)? != NONE {
-            r.again.push(x)
-            r.binders.push(move vars)
-            r.results.push(end)
-        }
-        cur = k.subst1(s, b, x)?
-    }
-    r.end = cur
-    r
+// A recursive field, the binders of its type, the result, and the family that
+// this belongs to.
+pub struct Again {
+    field: u32,
+    binders: Vec<u32>,
+    result: u32,
+    target: u32,
 }
 
 // The name with an index appended to its last component, or NONE.
@@ -668,8 +667,9 @@ priv fn recursors(mut k: Checker, mut g: Group, s: Store, block: Block, count: u
         let whole = k.apply(s, f.former, f.indices)?
         let major = k.local(s, whole)?
         g.families[i].major = major
-        let inner = k.bind(s, true, [major], sort)?
-        let ty = k.bind(s, true, f.indices, inner)?
+        let vars = f.indices.clone()
+        vars.push(major)
+        let ty = k.bind(s, true, vars, sort)?
         let c = k.local(s, ty)?
         g.families[i].motive = c
         motives.push(c)
@@ -677,25 +677,36 @@ priv fn recursors(mut k: Checker, mut g: Group, s: Store, block: Block, count: u
     let minors: Vec<u32> = []
     for i in 0..m {
         for j in 0..g.families[i].fields.len() {
-            let t = g.families[i].fields[j]
-            let fs = open_fields(mut k, mut g, s, t)?
-            let hyps: Vec<u32> = []
-            for r in 0..fs.again.len() {
-                let target = valid(mut k, mut g, s, fs.results[r])?
-                let head = k.apply(s, motives[target.to_u64()], index_args(k, g, s, target, fs.results[r]))?
-                let x = k.apply(s, fs.again[r], fs.binders[r])?
+            let fs = g.opened[minors.len()].clone()
+            let vars = fs.all.clone()
+            for r in fs.again {
+                let head = k.apply(s, motives[r.target.to_u64()], index_args(k, g, s, r.target, r.result))?
+                let x = k.apply(s, r.field, r.binders)?
                 let body = k.app(s, head, x)?
-                let ty = k.bind(s, true, fs.binders[r], body)?
-                hyps.push(k.local(s, ty)?)
+                let ty = k.bind(s, true, r.binders, body)?
+                vars.push(k.local(s, ty)?)
             }
             let head = k.apply(s, motives[i], index_args(k, g, s, i.to_u32(), fs.end))?
             let made = k.apply(s, g.families[i].makers[j], fs.all)?
             let end = k.app(s, head, made)?
-            let body = k.bind(s, true, hyps, end)?
-            let ty = k.bind(s, true, fs.all, body)?
+            let ty = k.bind(s, true, vars, end)?
             minors.push(k.local(s, ty)?)
         }
     }
+    // From here on a nested occurrence takes the place of the family that
+    // stood for it. Only the types of variables mention one.
+    if m != count.to_u64() {
+        let done: Map<u32, u32> = Map.new()
+        for i in 0..k.locals.len() {
+            let ty = restore(mut k, g, s, k.locals[i], mut done)?
+            k.locals[i] = ty
+        }
+    }
+    // The binders that all recursors and rules begin with.
+    let first = g.params.clone()
+    for x in motives { first.push(x) }
+    for x in minors { first.push(x) }
+    let types = k.types_over(s, first)?
 
     // The supplied recursors must be exactly these, under these names.
     let rec_names: Vec<u32> = []
@@ -705,7 +716,6 @@ priv fn recursors(mut k: Checker, mut g: Group, s: Store, block: Block, count: u
         rec_names.push(name)
     }
     if block.recs.len() != m { fail bad("wrong number of recursors") }
-    let done: Map<u32, u32> = Map.new()
     let base = g.end + block.ctors.len().to_u32()
     let next: u64 = 0
     for i in 0..m {
@@ -723,34 +733,26 @@ priv fn recursors(mut k: Checker, mut g: Group, s: Store, block: Block, count: u
         }
         let head = k.apply(s, f.motive, f.indices)?
         let end = k.app(s, head, f.major)?
-        let t = k.bind(s, true, [f.major], end)?
-        t = k.bind(s, true, f.indices, t)?
-        t = k.bind(s, true, minors, t)?
-        t = k.bind(s, true, motives, t)?
-        t = restore(mut k, g, s, t, mut done)?
-        t = k.bind(s, true, g.params, t)?
+        let vars = f.indices.clone()
+        vars.push(f.major)
+        let t = k.bind_after(s, true, first, types, vars, end)?
         if !k.identical(s, t, decl.ty)? { fail mismatch(s, "invalid recursor type", name) }
         for j in 0..rec.rules.len() {
-            let fs = open_fields(mut k, mut g, s, f.fields[j])?
+            let fs = g.opened[next + j].clone()
             let body = k.apply(s, minors[next + j], fs.all)?
-            for r in 0..fs.again.len() {
-                let target = valid(mut k, mut g, s, fs.results[r])?
-                if rec_names[target.to_u64()] == NONE { fail bad("missing recursor") }
-                let call = k.node(s, .Const(rec_names[target.to_u64()], levels))?
+            for r in fs.again {
+                if rec_names[r.target.to_u64()] == NONE { fail bad("missing recursor") }
+                let call = k.node(s, .Const(rec_names[r.target.to_u64()], levels))?
                 call = k.apply(s, call, g.params)?
                 call = k.apply(s, call, motives)?
                 call = k.apply(s, call, minors)?
-                call = k.apply(s, call, index_args(k, g, s, target, fs.results[r]))?
-                let x = k.apply(s, fs.again[r], fs.binders[r])?
+                call = k.apply(s, call, index_args(k, g, s, r.target, r.result))?
+                let x = k.apply(s, r.field, r.binders)?
                 call = k.app(s, call, x)?
-                let hyp = k.bind(s, false, fs.binders[r], call)?
+                let hyp = k.bind(s, false, r.binders, call)?
                 body = k.app(s, body, hyp)?
             }
-            let rhs = k.bind(s, false, fs.all, body)?
-            rhs = k.bind(s, false, minors, rhs)?
-            rhs = k.bind(s, false, motives, rhs)?
-            rhs = restore(mut k, g, s, rhs, mut done)?
-            rhs = k.bind(s, false, g.params, rhs)?
+            let rhs = k.bind_after(s, false, first, types, fs.all, body)?
             let rule = rec.rules[j]
             if rule.ctor != f.ctors[j] || rule.nf.to_u64() != fs.all.len() || !k.identical(s, rule.rhs, rhs)? {
                 fail mismatch(s, "invalid computation rule in", name)
@@ -762,9 +764,11 @@ priv fn recursors(mut k: Checker, mut g: Group, s: Store, block: Block, count: u
     // Everything matches, so the block may be seen. Its recursor types
     // must be typed even where nested occurrences were restored.
     k.reveal(base, NONE)
-    for r in block.recs {
-        let sort = k.check(s, s.decls[s.recursors[r.to_u64()].decl.to_u64()].ty)?
-        let _ = k.sort_of(s, sort)?
+    if !k.typed {
+        for r in block.recs {
+            let sort = k.check(s, s.decls[s.recursors[r.to_u64()].decl.to_u64()].ty)?
+            let _ = k.sort_of(s, sort)?
+        }
     }
     for f in g.families { if f.nested != NONE { let _ = k.check(s, f.nested)? } }
     let _ = nested

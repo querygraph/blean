@@ -1,0 +1,122 @@
+namespace blean.kernel
+
+// Long applications are compared and checked several arguments at a time. So
+// every argument has its turn here, in applications of many lengths.
+
+priv const LENGTHS: [u32; 15] = [1, 2, 7, 8, 9, 15, 16, 17, 24, 25, 59, 60, 61, 65, 100]
+
+// `f` on `n` times `x`, but `y` in place `j`.
+priv fn applied_but(mut s: Store, f: u32, n: u32, x: u32, j: u32, y: u32) -> u32 fails { Problem } {
+    let t = f
+    for i in 0..n { t = s.node(.App(t, if i == j { y } else { x }))? }
+    t
+}
+
+// An axiom that takes `n` times `x`, but `y` in place `j`, to `r`.
+priv fn axiom_from(mut s: Store, text: str, n: u32, x: u32, j: u32, y: u32, r: u32) -> u32 fails { Problem } {
+    let ty = r
+    for i in 0..n { ty = s.node(.Pi(if n - 1 - i == j { y } else { x }, ty))? }
+    an_axiom(mut s, text, ty)?
+}
+
+priv fn passes(mut k: Machine, s: Store, t: u32) -> bool {
+    k.stack.clear()
+    k.terms.clear()
+    try {
+        let v = value_in(mut k, s, t)?
+        let _ = verify(mut k, s, v)?
+        true
+    } catch { Problem { .. } => false }
+}
+
+test "applications are equal only if every argument is" {
+    let s = Store.new(true)
+    let one = s.level(.Succ(0))
+    let prop = s.node(.Sort(0))?
+    let ty = an_axiom(mut s, "A", s.node(.Sort(one))?)?
+    let claim = an_axiom(mut s, "P", prop)?
+    let (a, b) = (an_axiom(mut s, "a", ty)?, an_axiom(mut s, "b", ty)?)
+    let (p, q) = (an_axiom(mut s, "p", claim)?, an_axiom(mut s, "q", claim)?)
+    // Unfolds to `a`.
+    let c = a_definition(mut s, "c", ty, a, 1)?
+    let calls: Vec<(u32, u32, u32, u32)> = []
+    let proofs: Vec<(u32, u32)> = []
+    for n in LENGTHS {
+        let f = axiom_from(mut s, "f$n", n, ty, NONE, ty, ty)?
+        let g = axiom_from(mut s, "g$n", n, claim, NONE, claim, ty)?
+        let plain = applied_but(mut s, f, n, a, NONE, a)?
+        for j in 0..n {
+            calls.push((plain, applied_but(mut s, f, n, a, j, b)?, applied_but(mut s, f, n, a, j, c)?, applied_but(mut s, f, n, b, j, a)?))
+            proofs.push((applied_but(mut s, g, n, p, NONE, p)?, applied_but(mut s, g, n, p, j, q)?))
+        }
+    }
+    let k = Machine { fence: MACHINE_FUEL }
+    prepare_machine(mut k, s)
+    for call in calls {
+        let (t, other, same, far) = call
+        let (u, v, w, x) = (value_in(mut k, s, t)?, value_in(mut k, s, other)?, value_in(mut k, s, same)?, value_in(mut k, s, far)?)
+        assert !k.equal(s, u, v)? && !k.equal(s, v, w)?
+        assert v == x || !k.equal(s, v, x)?
+        assert k.odd == 0 && k.equal(s, w, u)? && k.odd == 0
+    }
+    // Two proofs of one proposition are equal, which holds for that pair.
+    for pair in proofs {
+        let (t, other) = pair
+        let (u, v) = (value_in(mut k, s, t)?, value_in(mut k, s, other)?)
+        let before = k.odd
+        assert k.equal(s, u, v)? && k.odd > before
+    }
+}
+
+test "every argument is checked, whatever the application before had in common" {
+    let s = Store.new(true)
+    let one = s.level(.Succ(0))
+    let prop = s.node(.Sort(0))?
+    let sort = s.node(.Sort(one))?
+    let (ty, no) = (an_axiom(mut s, "A", sort)?, an_axiom(mut s, "B", sort)?)
+    let (a, b, z) = (an_axiom(mut s, "a", ty)?, an_axiom(mut s, "b", ty)?, an_axiom(mut s, "z", no)?)
+    let of = an_axiom(mut s, "P", s.node(.Pi(ty, prop))?)?
+    let p = an_axiom(mut s, "p", s.node(.App(of, a))?)?
+    let calls: Vec<(u32, bool)> = []
+    for n in LENGTHS {
+        let f = axiom_from(mut s, "f$n", n, ty, NONE, ty, ty)?
+        // Takes a proof about its first argument at the end.
+        let last = s.node(.App(of, s.node(.Var(n - 1))?))?
+        let g = axiom_from(mut s, "g$n", n, ty, NONE, ty, s.node(.Pi(last, prop))?)?
+        let plain = applied_but(mut s, f, n, a, NONE, a)?
+        for j in 0..n {
+            // Each has the first `j` in common with one of its neighbours.
+            calls.push((plain, true))
+            calls.push((applied_but(mut s, f, n, a, j, z)?, false))
+            calls.push((applied_but(mut s, f, n, a, j, b)?, true))
+            calls.push((applied_but(mut s, f, n, b, j, z)?, false))
+            calls.push((s.node(.App(applied_but(mut s, g, n, a, j, b)?, p))?, j > 0))
+            calls.push((s.node(.App(applied_but(mut s, g, n, b, j, a)?, p))?, j == 0))
+        }
+    }
+    let k = Machine { fence: MACHINE_FUEL }
+    prepare_machine(mut k, s)
+    for call in calls {
+        let (t, good) = call
+        assert passes(mut k, s, t) == good
+    }
+}
+
+test "arguments in common count only for the same function" {
+    let s = Store.new(true)
+    let sort = s.node(.Sort(s.level(.Succ(0))))?
+    let (ty, no) = (an_axiom(mut s, "A", sort)?, an_axiom(mut s, "B", sort)?)
+    let a = an_axiom(mut s, "a", ty)?
+    let f = an_axiom(mut s, "f", s.node(.Pi(ty, ty))?)?
+    let g = an_axiom(mut s, "g", s.node(.Pi(no, ty))?)?
+    let (good, bad) = (s.node(.App(f, a))?, s.node(.App(g, a))?)
+    let k = Machine { fence: MACHINE_FUEL }
+    prepare_machine(mut k, s)
+    let v = value_in(mut k, s, f)?
+    // Both have the same place in the table of the last applications.
+    let i: u32 = 0
+    while k.closed.to_u64() < v.to_u64() + APPLIED { i += 1; let _ = k.intern(.Str(i))? }
+    let w = value_in(mut k, s, g)?
+    assert w.to_u64() == v.to_u64() + APPLIED
+    for _ in 0..2 { assert passes(mut k, s, good) && !passes(mut k, s, bad) }
+}

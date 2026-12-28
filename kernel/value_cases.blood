@@ -24,7 +24,7 @@ pub struct Branch { ctor: u32, case: u32, fields: u32 }
 
 priv fn cases_of(mut k: Machine, s: Store, d: u32) -> u32 {
     if d == NONE || s.decls[d.to_u64()].kind != .Def { return NOT_CASES }
-    if k.shapes.is_empty() { k.shapes = Vec.filled(s.decls.len(), 0) }
+    if k.shapes.is_empty() { k.shapes = zeros(s.decls.len()) }
     let known = k.shapes[d.to_u64()]
     if known != 0 { return known }
     let first = k.branches.len()
@@ -37,7 +37,7 @@ priv fn cases_of(mut k: Machine, s: Store, d: u32) -> u32 {
             k.branches.truncate(first)
             let t = s.decls[d.to_u64()].body
             let bound = false
-            while s.rows[t.to_u64()].node is .Lam(_, b) { t = b; bound = true }
+            while s.term(t) is .Lam(_, b) { t = b; bound = true }
             let c = case_head(k, s, t, d)
             if bound && c != NONE && cases_of(mut k, s, c) >= FIRST_CASES { MATCH } else { NOT_CASES }
         },
@@ -50,10 +50,10 @@ priv fn cases_of(mut k: Machine, s: Store, d: u32) -> u32 {
 // must come before `d`. This may run before `d` has been checked, and so
 // a chain of definitions cannot lead back to where it began.
 priv fn case_head(k: Machine, s: Store, t: u32, d: u32) -> u32 {
-    if !(s.rows[t.to_u64()].node is .App(_, _)) { return NONE }
+    if !(s.term(t) is .App(_, _)) { return NONE }
     let h = t
-    while s.rows[h.to_u64()].node is .App(f, _) { h = f }
-    let .Const(name, _) = s.rows[h.to_u64()].node else { return NONE }
+    while s.term(h) is .App(f, _) { h = f }
+    let .Const(name, _) = s.term(h) else { return NONE }
     let c = k.find(s, name)
     if c < d { c } else { NONE }
 }
@@ -61,12 +61,12 @@ priv fn case_head(k: Machine, s: Store, t: u32, d: u32) -> u32 {
 priv fn arguments_of(s: Store, t: u32) -> Vec<u32> {
     let out: Vec<u32> = []
     let h = t
-    while s.rows[h.to_u64()].node is .App(f, a) { out.push(a); h = f }
+    while s.term(h) is .App(f, a) { out.push(a); h = f }
     out.reverse()
     out
 }
 
-priv fn is_var(s: Store, t: u32, i: u32) -> bool { s.rows[t.to_u64()].node == .Var(i) }
+priv fn is_var(s: Store, t: u32, i: u32) -> bool { s.term(t) == .Var(i) }
 
 // Is this declaration a recursor on one of its arguments, with each case
 // an argument applied to exactly the fields? Read from the terms, so that
@@ -74,7 +74,7 @@ priv fn is_var(s: Store, t: u32, i: u32) -> bool { s.rows[t.to_u64()].node == .V
 priv fn read_cases(mut k: Machine, s: Store, d: u32) -> Option<(u32, u32)> {
     let t = s.decls[d.to_u64()].body
     let n: u32 = 0
-    while s.rows[t.to_u64()].node is .Lam(_, b) { t = b; n += 1 }
+    while s.term(t) is .Lam(_, b) { t = b; n += 1 }
     let c = case_head(k, s, t, d)
     if c == NONE || s.decls[c.to_u64()].kind != .Recursor { return .None }
     let r = s.recursors.get_view(s.decls[c.to_u64()].extra.to_u64()) ?? { return .None }
@@ -83,17 +83,17 @@ priv fn read_cases(mut k: Machine, s: Store, d: u32) -> Option<(u32, u32)> {
     let args = arguments_of(s, t)
     let shared = r.np + r.motives + r.minors
     if args.len() != (shared + r.ni + 1).to_u64() { return .None }
-    let .Var(m) = s.rows[args[args.len() - 1].to_u64()].node else { return .None }
+    let .Var(m) = s.term(args[args.len() - 1]) else { return .None }
     if m >= n { return .None }
     for rule in r.rules {
         // The rule is λ params motives minors fields, minor fields hypotheses.
         let b = rule.rhs
         let bound: u32 = 0
-        while s.rows[b.to_u64()].node is .Lam(_, x) { b = x; bound += 1 }
+        while s.term(b) is .Lam(_, x) { b = x; bound += 1 }
         if bound != shared + rule.nf { return .None }
         let h = b
-        while s.rows[h.to_u64()].node is .App(f, _) { h = f }
-        let .Var(at) = s.rows[h.to_u64()].node else { return .None }
+        while s.term(h) is .App(f, _) { h = f }
+        let .Var(at) = s.term(h) else { return .None }
         if at >= bound { return .None }
         let minor = bound - 1 - at
         if minor < r.np + r.motives || minor >= shared { return .None }
@@ -103,11 +103,11 @@ priv fn read_cases(mut k: Machine, s: Store, d: u32) -> Option<(u32, u32)> {
         // The minor given here is λ fields hypotheses, case fields.
         let e = args[minor.to_u64()]
         let inner: u32 = 0
-        while s.rows[e.to_u64()].node is .Lam(_, x) { e = x; inner += 1 }
+        while s.term(e) is .Lam(_, x) { e = x; inner += 1 }
         let passed = arguments_of(s, e)
         let g = e
-        while s.rows[g.to_u64()].node is .App(f, _) { g = f }
-        let .Var(j) = s.rows[g.to_u64()].node else { return .None }
+        while s.term(g) is .App(f, _) { g = f }
+        let .Var(j) = s.term(g) else { return .None }
         if j < inner || j - inner >= n { return .None }
         // Without a binder the case is passed on as it is, which is the
         // same when there are no hypotheses.
@@ -139,13 +139,13 @@ priv fn choose(mut k: Machine, s: Store, c: Cases, v: u32) -> u32 fails { Proble
         if number != 0 {
             if b.fields != 1 { return NONE }
             let p = predecessor(mut k, s, number)?
-            k.stack.push(p)
+            k.stack.push(p)?
             return b.case
         }
         let have = k.arity(w)
         let nf = b.fields.to_u64()
         if nf > have { return NONE }
-        for j in have - nf..have { k.stack.push(k.argument(w, j)) }
+        for j in have - nf..have { k.stack.push(k.argument(w, j))? }
         return b.case
     }
     NONE
@@ -161,26 +161,26 @@ priv fn by_cases(mut k: Machine, s: Store, d: u32, value: u32, base: u64, n: u64
         let c = k.cases[(shape - FIRST_CASES).to_u64()]
         let arity = c.arity.to_u64()
         if n < arity { return NONE }
-        let mark = k.stack.len()
-        let case = choose(mut k, s, c, k.stack[base + c.major.to_u64()])?
+        let mark = k.stack.height
+        let case = choose(mut k, s, c, k.place(base + c.major.to_u64()))?
         if case == NONE { return NONE }
-        for i in arity..n { k.stack.push(k.stack[base + i]) }
-        let f = k.stack[base + case.to_u64()]
-        return k.apply(s, f, mark, k.stack.len() - mark)?
+        for i in arity..n { k.stack.push(k.place(base + i))? }
+        let f = k.place(base + case.to_u64())
+        return k.apply(s, f, mark, k.stack.height - mark)?
     }
     let .Lam(whole, env) = k.at(value) else { return NONE }
     let t = whole
     let arity: u64 = 0
-    while s.rows[t.to_u64()].node is .Lam(_, b) { t = b; arity += 1 }
+    while s.term(t) is .Lam(_, b) { t = b; arity += 1 }
     if n < arity { return NONE }
     // The frame must end the stack, so arguments after it wait below.
     let start = base
     if n > arity {
-        start = k.stack.len()
-        for i in 0..arity { k.stack.push(k.stack[base + i]) }
+        start = k.stack.height
+        for i in 0..arity { k.stack.push(k.place(base + i))? }
     }
     // A body brings nothing along but its levels.
-    let f = enter_with(mut k, s, whole, env, start, arity)
+    let f = enter_with(mut k, s, whole, env, start, arity)?
     let taken = false
     loop {
         // Here the frame ends the stack.
@@ -193,16 +193,16 @@ priv fn by_cases(mut k: Machine, s: Store, d: u32, value: u32, base: u64, n: u64
         tick(mut k)?
         let look = nth_argument(s, t, q, c.major.to_u64())
         let v = k.delay(s, look, f)?
-        let mark = k.stack.len()
+        let mark = k.stack.height
         let case = choose(mut k, s, c, v)?
         if case == NONE { break }
         taken = true
-        for i in c.arity.to_u64()..q { let x = k.delay(s, nth_argument(s, t, q, i), f)?; k.stack.push(x) }
-        let given = k.stack.len() - mark
+        for i in c.arity.to_u64()..q { let x = k.delay(s, nth_argument(s, t, q, i), f)?; k.stack.push(x)? }
+        let given = k.stack.height - mark
         let e = nth_argument(s, t, q, case.to_u64())
         let b = e
         let bound: u64 = 0
-        while bound < given && s.rows[b.to_u64()].node is .Lam(_, x) { b = x; bound += 1 }
+        while bound < given && s.term(b) is .Lam(_, x) { b = x; bound += 1 }
         if bound < given {
             let g = k.eval(s, e, f)?
             let r = k.apply(s, g, mark, given)?
@@ -224,6 +224,6 @@ priv fn finish_cases(mut k: Machine, s: Store, r: u32, base: u64, arity: u64, n:
 @inline
 priv fn nth_argument(s: Store, t: u32, n: u64, i: u64) -> u32 {
     let h = t
-    for _ in i + 1..n { if s.rows[h.to_u64()].node is .App(f, _) { h = f } }
-    if s.rows[h.to_u64()].node is .App(_, a) { a } else { NONE }
+    for _ in i + 1..n { if s.term(h) is .App(f, _) { h = f } }
+    if s.term(h) is .App(_, a) { a } else { NONE }
 }

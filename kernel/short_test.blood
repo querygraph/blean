@@ -11,7 +11,6 @@ test "an application and a closure have one id however long they are" {
     k.reset(s)
     let h = k.intern(.Const(1, 0))?
     let ty = k.intern(.Sort(0))?
-    let floor: u32 = 0
     for turn in 0u64..4 {
         for n in 1u64..40 {
             k.stack.clear()
@@ -19,16 +18,16 @@ test "an application and a closure have one id however long they are" {
             let body = c
             for i in 0..n {
                 // Closed values in the first two rounds, a local among them later.
-                let v = if turn >= 2 && i == n / 2 { local_for(mut k, s, ty, floor)? }
+                let v = if turn >= 2 && i == n / 2 { take_local(mut k, ty)? }
                         else { k.intern(.Nat((turn * 1000 + n * 50 + i).to_u32()))? }
-                k.stack.push(v)
+                k.stack.push(v)?
                 t = s.append(.App(t, s.append(.Var((n - 1 - i).to_u32()))?))?
                 body = s.append(.App(body, s.append(.Var((n - i).to_u32()))?))?
             }
-            let f = enter_with(mut k, s, c, 0, 0, n)
+            let f = enter_with(mut k, s, c, 0, 0, n)?
             let lam = s.append(.Lam(sort, body))?
             k.tmp = [h]
-            for v in k.stack { k.tmp.push(v) }
+            for v in k.stack.values() { k.tmp.push(v) }
             let ids: Vec<u32> = []
             let envs: Vec<u32> = []
             let first: u32 = 0
@@ -40,17 +39,17 @@ test "an application and a closure have one id however long they are" {
                 ids = [eval_spine(mut k, s, t, f, KEPT_NOT)?, eval_long(mut k, s, t, f, KEPT_NOT)?, join_fresh(mut k, h, 0, n)?, k.eval(s, t, f)?]
                 envs = [k.close(s, lam, f)?, close_long(mut k, s, lam, f)?]
                 k.tmp = [h]
-                for v in k.stack { k.tmp.push(v) }
+                for v in k.stack.values() { k.tmp.push(v) }
                 first = intern_env(mut k)?
             }
             let app = app_of(k, first)
             assert app != 0 && k.arity(app) == n && k.head(app) == h
-            for i in 0..n { assert k.argument(app, i) == k.stack[i] }
+            for i in 0..n { assert k.argument(app, i) == k.stack.at(i) }
             for id in ids { assert id == app }
             assert envs[0] == envs[1] && size_of(k, envs[0]) == n + 1
             assert k.stack.len() == n && k.room == MACHINE_DEPTH
             // A closure lists its variables from the innermost one.
-            for i in 0..n { assert k.cells[start_of(envs[0]) + 1 + i] == k.stack[n - 1 - i] }
+            for i in 0..n { assert k.cells[start_of(envs[0]) + 1 + i] == k.stack.at(n - 1 - i) }
         }
     }
 }
@@ -62,15 +61,145 @@ test "a function of many binders gives back the right argument" {
     k.reset(s)
     for n in 1u64..24 {
         k.stack.clear()
-        for i in 0..n { let v = k.intern(.Nat((n * 100 + i).to_u32()))?; k.stack.push(v) }
+        for i in 0..n { let v = k.intern(.Nat((n * 100 + i).to_u32()))?; k.stack.push(v)? }
         for j in 0..n {
             let t = s.append(.Var((n - 1 - j).to_u32()))?
             for _ in 0..n { t = s.append(.Lam(sort, t))? }
             for i in 0..n { t = s.append(.App(t, s.append(.Var((n - 1 - i).to_u32()))?))? }
-            let f = enter_with(mut k, s, sort, 0, 0, n)
-            assert k.eval(s, t, f)? == k.stack[j]
-            assert eval_long(mut k, s, t, f, KEPT_NOT)? == k.stack[j]
+            let f = enter_with(mut k, s, sort, 0, 0, n)?
+            assert k.eval(s, t, f)? == k.stack.at(j)
+            assert eval_long(mut k, s, t, f, KEPT_NOT)? == k.stack.at(j)
             assert k.stack.len() == n && k.room == MACHINE_DEPTH
+        }
+    }
+}
+// Astra. When the environment just allocated is also the argument list,
+// evaluation must give the same result as reusing a list made in advance.
+// The first cell may already be the context of a whole chain of closures.
+test "constant applications remember their actual arguments and any previous closures" {
+    let k = Machine { fence: MACHINE_FUEL }
+    let s = Store.new(true)
+    let c = s.node(.Const(1, 0))?
+    let ty = s.node(.Sort(0))?
+    for mode in 0u64..6 {
+        k.reset(s)
+        k.reset(s)
+        k.crowded = mode == 2 || mode == 5
+        let h = k.intern(.Const(1, 0))?
+        let typ = k.intern(.Sort(0))?
+        assert (h >= OPEN) == k.crowded && !k.open_value(h)
+        for n in 1u64..16 {
+            for local in 0..n + 1 {
+                let t = c
+                let body = c
+                k.stack.clear()
+                for i in 0..n {
+                    let v = if i == local { take_local(mut k, typ)? }
+                            else { k.intern(.Nat((mode * 10000 + n * 500 + local * 20 + i).to_u32()))? }
+                    k.stack.push(v)?
+                    t = s.node(.App(t, s.node(.Var((n - 1 - i).to_u32()))?))?
+                    body = s.node(.App(body, s.node(.Var((i + 1).to_u32()))?))?
+                }
+                let f = enter_with(mut k, s, c, 0, 0, n)?
+                let lam = s.node(.Lam(ty, body))?
+                if mode % 3 == 1 { k.crowded = true }
+                let e: u32 = 0
+                let old: u32 = 0
+                if mode >= 3 {
+                    k.tmp = [h]
+                    for v in k.stack.values() { k.tmp.push(v) }
+                    e = intern_env(mut k)?
+                    old = k.bind(s, .Lam(lam, e))?
+                    assert app_of(k, e) == 0
+                }
+                let r = eval_spine(mut k, s, t, f, KEPT_NOT)?
+                assert k.head(r) == h && k.arity(r) == n && k.open_value(r) == (local < n)
+                for i in 0..n { assert k.argument(r, i) == k.place(i) }
+                let .App(_, env) = k.at(r) else { fail bad("application expected") }
+                if mode >= 3 { assert e == env && k.bind(s, .Lam(lam, e))? == old }
+                assert app_of(k, env) == r && k.intern(.App(h, env))? == r
+                assert k.join(h, 0, n)? == r && eval_spine(mut k, s, t, f, KEPT_NOT)? == r
+                assert k.stack.len() == n
+                if mode % 3 == 1 { k.crowded = false }
+            }
+        }
+    }
+}
+
+// Astra. The head can be a stored constant, a variable with that value,
+// or an identity which has to reduce before applying the rest. Check the
+// original argument at every position, including both sides of the cut.
+test "right to left evaluation preserves the order of mixed arguments" {
+    let s = Store.new(true)
+    let c = s.append(.Const(1, 0))?
+    let d = s.append(.Const(2, 0))?
+    let sort = s.append(.Sort(0))?
+    let x = s.append(.Var(0))?
+    let y = s.append(.Var(1))?
+    let v = s.append(.Var(79))?
+    let identity = s.append(.Lam(sort, x))?
+    let args: Vec<u32> = [x, s.append(.Var(30))?, s.append(.Var(62))?,
+        s.append(.Var(63))?, s.append(.Var(64))?, d, sort, s.append(.Nat(12))?,
+        s.append(.App(d, y))?, identity, s.append(.Let(sort, y, x))?,
+        s.append(.Pi(sort, y))?, s.append(.App(identity, x))?]
+    let k = Machine { fence: MACHINE_FUEL }
+    prepare_machine(mut k, s)
+    let h = k.intern(.Const(1, 0))?
+    k.stack.push(h)?
+    for i in 1u64..80 { k.stack.push(k.intern(.Nat(i.to_u32()))?)? }
+    let f = enter_with(mut k, s, c, 0, 0, 80)?
+    for turn in 0u64..3 {
+        for len in [1u64, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12, 13, 14, 15, 16, 17, 31, 254, 255, 256, 257] {
+            for shift in 0..args.len() {
+                let t = if turn == 0 { c } else if turn == 1 { v } else { s.append(.App(identity, c))? }
+                let wanted: Vec<u32> = []
+                for i in 0..len {
+                    let a = args[(shift + i) % args.len()]
+                    t = s.append(.App(t, a))?
+                    wanted.push(k.delay(s, a, f)?)
+                }
+                let depth = k.room
+                let u = eval_spine(mut k, s, t, f, KEPT_NOT)?
+                assert k.room == depth && k.stack.len() == 80
+                assert k.head(u) == h && k.arity(u) == len
+                for j in 0..len { assert k.argument(u, j) == wanted[j] }
+                assert eval_long(mut k, s, t, f, KEPT_NOT)? == u
+                assert k.room == depth && k.stack.len() == 80
+            }
+        }
+    }
+}
+
+// When evaluation fails, only the arguments to the right of the first
+// unbound one have been evaluated. Give each sort its own cache slot.
+test "failed spines only evaluated the suffix" {
+    let s = Store.new(true)
+    let c = s.append(.Const(1, 0))?
+    let x = s.append(.Var(0))?
+    let k = Machine { fence: MACHINE_FUEL }
+    prepare_machine(mut k, s)
+    k.stack.hold([0])?
+    let f = enter_with(mut k, s, c, 0, 0, 1)?
+    for n in 1u64..17 {
+        for missing in 0..n {
+            let t = c
+            let tags: Vec<u32> = []
+            for j in 0..n {
+                let a = s.append(.Sort(0))?
+                assert fixed_get(k, a, 0) == 0
+                tags.push(a)
+                t = s.append(.App(t, if j == missing { x } else { a }))?
+            }
+            let depth = k.room
+            let stop = try {
+                let _ = eval_spine(mut k, s, t, f, KEPT_NOT)?
+                false
+            } catch { Problem { .. } => { true } }
+            assert stop
+            for j in 0..n { assert (fixed_get(k, tags[j], 0) != 0) == (j > missing) }
+            assert fixed_get(k, c, 0) == 0
+            k.stack.truncate(1)
+            k.room = depth
         }
     }
 }

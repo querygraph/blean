@@ -63,142 +63,239 @@ pub fn Machine.bind(mut k: Machine, s: Store, v: Val) -> u32 fails { Problem } {
     let (t, e) = match v { .Lam(t, e) | .Pi(t, e) | .PiOf(t, e) => (t, e), _ => { fail bad("no closure of a binder") } }
     if size_of(k, e) < 2 { return k.intern(v)? }
     let u = k.copies.first(t)
-    let w: Val = if u == t { v } else { match v { .Lam(_, _) => .Lam(u, e), .Pi(_, _) => .Pi(u, e), _ => .PiOf(u, e) } }
-    let h = hash_val(w)
-    let closed = e < OPEN_CELLS
-    let at: u64 = 0
-    if closed {
-        let (i, known) = seek(k, k.closed_slots, h, w)
-        if known != 0 { return known }
-        at = i
-    }
-    if !closed || k.crowded {
-        let (i, known) = seek(k, k.slots, h, w)
-        if known != 0 { return known }
-        at = i
-    }
     // An environment that is also that of an application has no chain.
     let last = k.cells[e.to_u64() + 2]
-    let chained = last == 0 || last >= LAST
-    let c = if chained { last & ID } else { 0 }
-    for _ in 0..NEAR {
-        if c == 0 { break }
-        let x: u32 = match k.recs[c.to_u64()].val {
-            .Lam(x, _) => if w is .Lam(_, _) { x } else { NONE },
-            .Pi(x, _) => if w is .Pi(_, _) { x } else { NONE },
-            .PiOf(x, _) => if w is .PiOf(_, _) { x } else { NONE },
-            _ => NONE,
+    if last != 0 && last < LAST { return bind_loose(mut k, over(v, u), e)? }
+    // All in the chain have this environment, so the kind and the term tell
+    // them apart. Those of this kind with another term may be copies.
+    let (kind, _) = binds(v)
+    let others: [u64; 16] = [0; 16]
+    let m: u64 = 0
+    let oldest: u32 = 0
+    let c = last & ID
+    let j: u32 = 0
+    while c != 0 && j < NEAR {
+        let (of, x) = binds(k.recs[c.to_u64()].val)
+        if of == kind {
+            if x == u { return c }
+            others[m & 15] = c.to_u64() | (x.to_u64() << 32)
+            m = m.wrapping_add(1)
         }
-        if x != NONE && is_copy(mut k, s, u, x) { return c }
+        oldest = c
         c = k.recs[c.to_u64()].prior
+        j = j.wrapping_add(1)
     }
+    // What is no longer among the first of the chain is in the table.
+    if c != 0 { let known = in_table(k, over(v, u), e); if known != 0 { return known } }
+    if m != 0 { let known = copy_among(mut k, s, u, others, m); if known != 0 { return known } }
+    // The new one takes the first place. Even when the chain has exactly NEAR
+    // entries, the last one now leaves the search.
+    if j == NEAR { to_table(mut k, oldest, e) }
     let id: u32 = 0
-    if closed && !k.crowded {
-        id = closed_value(mut k, w)
-        k.closed_slots[at] = id | tag_of(h)
-    } else {
-        id = open_value(mut k, w, rank_of(k, e), at, h)?
-    }
-    if chained {
+    if e < OPEN_CELLS && !k.crowded {
+        id = closed_value(mut k, over(v, u))
         k.recs[id.to_u64()].prior = last & ID
-        k.cells[e.to_u64() + 2] = id | LAST
+    } else {
+        id = k.recs.len().to_u32()
+        if id >= ID { fail limit("value arena") }
+        k.recs.push(Rec { val: over(v, u), memo: Memo { pool: env_bit(k, e) }, link: id, prior: last & ID })
     }
+    k.cells[e.to_u64() + 2] = id | LAST
     id
 }
 
-// Is `t` a copy of `x`?
-@inline
-priv fn is_copy(mut k: Machine, s: Store, t: u32, x: u32) -> bool {
-    if k.copies.same(t, x) { return true }
-    let at = (t ^ (x << 5)).to_u64() & (APART - 1)
-    if k.copies.apart[at] == (t, x) { return false }
-    k.copies.left = PARTS
-    let yes = k.copies.compare(s, t, x)
-    // Comparing is work too.
-    spend(mut k, ((PARTS - k.copies.left) / 8).to_u64())
-    if !yes { k.copies.apart[at] = (t, x) }
-    yes
+// The kind of a closure, and its term.
+@inline(always)
+priv fn binds(v: Val) -> (u32, u32) {
+    match v { .Lam(t, _) => (0, t), .Pi(t, _) => (1, t), .PiOf(t, _) => (2, t), _ => (3, 0) }
 }
+
+// The closure `v` with the term `u`, which is a copy of its own.
+@inline(always)
+priv fn over(v: Val, u: u32) -> Val {
+    match v { .Lam(_, e) => .Lam(u, e), .Pi(_, e) => .Pi(u, e), .PiOf(_, e) => .PiOf(u, e), _ => v }
+}
+
+// The first of `m` closures, each with its term in the upper half, whose term is
+// a copy of `u`, or 0.
+@inline(never)
+priv fn copy_among(mut k: Machine, s: Store, u: u32, others: [u64; 16], m: u64) -> u32 {
+    let own = k.copies.first(u)
+    let p = s.rows[u.to_u64()]
+    for j in 0..m {
+        let x = (others[j & 15] >> 32).to_u32()
+        let at = (u ^ (x << 5)).to_u64() & (APART - 1)
+        if k.copies.apart[at] == (u, x) { continue }
+        let yes = k.copies.first(x) == own
+        if !yes {
+            k.copies.left = PARTS
+            yes = k.copies.look(s, u, p, x)
+            // Comparing is work too.
+            spend(mut k, ((PARTS - k.copies.left) / 8).to_u64())
+            if !yes { k.copies.apart[at] = (u, x) }
+        }
+        if yes { return (others[j & 15] & 0xffff_ffff).to_u32() }
+    }
+    0
+}
+
+// The closure `w` over `e` if the table has it, or 0.
+@inline(never)
+priv fn in_table(k: Machine, w: Val, e: u32) -> u32 {
+    let h = hash_val(w)
+    if e < OPEN_CELLS {
+        let (_, known) = seek(k, k.closed_slots, h, w)
+        if known != 0 { return known }
+        if !k.crowded { return 0 }
+    }
+    let (_, known) = seek(k, k.slots, h, w)
+    known
+}
+
+// Give the closure `c` over `e` a place in the table.
+@inline(never)
+priv fn to_table(mut k: Machine, c: u32, e: u32) {
+    let w = k.recs[c.to_u64()].val
+    let h = hash_val(w)
+    if e < OPEN_CELLS {
+        let (i, known) = seek(k, k.closed_slots, h, w)
+        if known != 0 { return }
+        if !k.crowded { k.closed_slots[i] = c | tag_of(h); return }
+    }
+    let (i, known) = seek(k, k.slots, h, w)
+    if known != 0 { return }
+    k.slots[i] = c | tag_of(h)
+    k.hashed += 1
+    if k.hashed * 2 > k.slots.len() { grow_values(mut k) }
+}
+
+// The environment `e` becomes that of an application as well, whose head has
+// the number of its universe context. Nothing leads to its closures then, so
+// those that are not in the table yet go there.
+@cold
+priv fn loosen(mut k: Machine, e: u32) {
+    let c = k.cells[e.to_u64() + 2] & ID
+    for _ in 0..NEAR {
+        if c == 0 { return }
+        to_table(mut k, c, e)
+        c = k.recs[c.to_u64()].prior
+    }
+}
+
+// A closure over an environment that has no chain. The table finds it.
+@inline(never)
+priv fn bind_loose(mut k: Machine, w: Val, e: u32) -> u32 fails { Problem } { k.intern(w)? }
 
 // The variables that two terms use, and if they only differ in depth, by how
 // much to move each of them so that they are the same.
 @derive(Copy)
 priv struct Sides { u: u64, v: u64, i: u64, j: u64, even: bool }
 
-pub fn Copies.compare(mut c: Copies, s: Store, t: u32, x: u32) -> bool {
-    if c.same(t, x) { return true }
-    let (p, q) = (s.rows[t.to_u64()], s.rows[x.to_u64()])
-    let (m, n) = (p.mask, q.mask)
+pub fn Copies.compare(mut c: Copies, s: Store, t: u32, x: u32) -> bool { c.same(t, x) || c.look(s, t, s.rows[t.to_u64()], x) }
+
+// Is `t` a copy of `x`, which is not known? `p` is the row of `t`.
+@inline
+priv fn Copies.look(mut c: Copies, s: Store, t: u32, p: Row, x: u32) -> bool {
+    let q = s.rows[x.to_u64()]
+    let binder = p.tag is .Lam | .Pi
+    if !same_form(p, q) || !(binder || p.tag == .App) { return false }
+    if binder && !(may_match(s, p.first, q.first) && may_match(s, p.operand(), q.operand())) { return false }
+    let (m, n) = (s.mask_of(p), s.mask_of(q))
     if (m | n) >= TOP || m.popcount() != n.popcount() { return false }
     let (a, b) = (m.trailing_zeros(), n.trailing_zeros())
     let (i, j) = if a < b { (b - a, 0u64) } else { (0u64, a - b) }
     let w = Sides { u: m, v: n, i, j, even: (m << i) == (n << j) }
-    let yes = match p.node {
-        .Lam(a, b) => match q.node { .Lam(d, e) => c.bound_alike(s, w, a, d, b, e, 0), _ => false },
-        .Pi(a, b) => match q.node { .Pi(d, e) => c.bound_alike(s, w, a, d, b, e, 0), _ => false },
-        .App(a, b) => match q.node { .App(d, e) => c.applied_alike(s, w, a, d, b, e, 0) && c.alike(s, w, b, e, 0), _ => false },
-        _ => false,
-    }
+    let yes = if binder {
+        c.alike(s, w, p.first, q.first, 0) && c.alike(s, w, p.operand(), q.operand(), 1)
+    } else { c.spines_alike(s, w, t, x, 0) }
     if yes { c.found[t.to_u64() & (FOUND - 1)] = (t, c.first(x)) }
     yes
 }
 
-// A first look at two parts. Their sizes and how many arguments they have do
-// not depend on numbers, and an export writes a closed term only once. Every
-// level of a term gets this look before the ones below are compared, because
-// most differences are near the top.
+// A first look at two parts. Their kind, their size and how many arguments they
+// have do not depend on numbers, and an export writes a closed term only once.
+// Every level of a term gets this look before the ones below are compared,
+// because most differences are near the top.
 @inline(always)
 priv fn may_match(s: Store, a: u32, b: u32) -> bool {
     let (p, q) = (s.rows[a.to_u64()], s.rows[b.to_u64()])
-    if p.mask == 0 || q.mask == 0 { a == b } else { p.plain == q.plain && p.args == q.args }
+    if p.bits == 0 || q.bits == 0 { a == b } else { same_form(p, q) }
 }
 
-@inline
-priv fn Copies.bound_alike(mut c: Copies, s: Store, w: Sides, a: u32, d: u32, b: u32, e: u32, deep: u32) -> bool {
-    may_match(s, a, d) && may_match(s, b, e) && c.alike(s, w, a, d, deep) && c.alike(s, w, b, e, deep + 1)
-}
+@inline(always)
+priv fn same_form(p: Row, q: Row) -> bool { p.tag == q.tag && p.size() == q.size() && p.args == q.args }
 
-// Two applications, of `f` to `y` and of `g` to `z`: all but those arguments.
-priv fn Copies.applied_alike(mut c: Copies, s: Store, w: Sides, f: u32, g: u32, y: u32, z: u32, deep: u32) -> bool {
-    if !may_match(s, f, g) || !may_match(s, y, z) || c.left == 0 { return false }
-    let p = s.rows[f.to_u64()]
-    if p.mask == 0 { return true }
-    c.left -= 1
-    let .App(a, b) = p.node else { return c.alike(s, w, f, g, deep) }
-    let .App(d, e) = s.rows[g.to_u64()].node else { return false }
-    c.applied_alike(s, w, a, d, b, e, deep) && c.alike(s, w, b, e, deep)
+// Two applications to as many arguments. The arguments get their first look
+// from the last one on, and variables are settled with it. After the head come
+// the others, the first one first.
+priv fn Copies.spines_alike(mut c: Copies, s: Store, w: Sides, t: u32, x: u32, deep: u32) -> bool {
+    let n = std.num.min(s.rows[t.to_u64()].args.to_u32(), 16)
+    if c.left <= n { c.left = 0; return false }
+    c.left = c.left.wrapping_sub(n)
+    let others: [u64; 16] = [0; 16]
+    let m: u64 = 0
+    let (f, g) = (t, x)
+    for _ in 0..n {
+        let (left, right) = (s.rows[f.to_u64()], s.rows[g.to_u64()])
+        f = left.first
+        g = right.first
+        if (left.payload & right.payload) >= BIG {
+            if !same_place(w, (left.payload >> 25) & 63, (right.payload >> 25) & 63, deep) { return false }
+            continue
+        }
+        let (y, z) = (left.operand(), right.operand())
+        let (p, q) = (s.rows[y.to_u64()], s.rows[z.to_u64()])
+        if p.tag == .Var {
+            if q.tag != .Var || !same_place(w, p.first, q.first, deep) { return false }
+        } else if p.bits == 0 || q.bits == 0 {
+            if y != z { return false }
+        } else {
+            if !same_form(p, q) { return false }
+            others[m & 15] = pair(y, z)
+            m = m.wrapping_add(1)
+        }
+    }
+    // The head, or an application if there are more than sixteen arguments.
+    if (f != g || s.rows[f.to_u64()].bits != 0) && !(may_match(s, f, g) && c.alike(s, w, f, g, deep)) { return false }
+    while m != 0 {
+        m = m.wrapping_sub(1)
+        let two = others[m & 15]
+        if !c.alike(s, w, (two >> 32).to_u32(), (two & 0xffff_ffff).to_u32(), deep) { return false }
+    }
+    true
 }
 
 // Are `t` and `x`, parts of the two terms under `deep` more binders, the same
-// apart from numbers?
+// apart from numbers? They had their first look.
 priv fn Copies.alike(mut c: Copies, s: Store, w: Sides, t: u32, x: u32, deep: u32) -> bool {
     let (a, b, d) = (t, x, deep)
     loop {
         let (p, q) = (s.rows[a.to_u64()], s.rows[b.to_u64()])
-        let (m, n) = (p.mask, q.mask)
-        if m == 0 || n == 0 { return a == b }
-        if (m | n) >= TOP || c.left == 0 { return false }
-        c.left -= 1
-        if a == b { return moves(w, m, m, d) }
-        match p.node {
-            .Var(_) => { return q.node is .Var(_) && moves(w, m, n, d) },
+        if p.bits == 0 || q.bits == 0 { return a == b }
+        if c.left == 0 || p.tag != q.tag { return false }
+        c.left = c.left.wrapping_sub(1)
+        match p.tag {
+            .Var => { return same_place(w, p.first, q.first, d) },
             // Copies on their own, and the same variables.
-            .Lam(_, _) | .Pi(_, _) => { return moves(w, m, n, d) && c.compare(s, a, b) },
-            .App(f, y) => {
-                let .App(g, z) = q.node else { return false }
-                if p.plain >= LARGE { return moves(w, m, n, d) && c.compare(s, a, b) }
-                if !c.applied_alike(s, w, f, g, y, z, d) { return false }
+            .Lam | .Pi => { return c.apart_alike(s, w, a, b, d) },
+            .App => {
+                if a == b || (p.size() >= LARGE && (p.repeated() || q.repeated())) {
+                    return c.apart_alike(s, w, a, b, d)
+                }
+                return c.spines_alike(s, w, a, b, d)
+            },
+            .Proj => {
+                if a == b { return c.apart_alike(s, w, a, b, d) }
+                let (y, z) = (p.operand(), q.operand())
+                if s.details[p.first.to_u64()] != s.details[q.first.to_u64()] || !may_match(s, y, z) { return false }
                 a = y
                 b = z
             },
-            .Proj(k, i, y) => {
-                let .Proj(l, j, z) = q.node else { return false }
-                if k != l || i != j || !may_match(s, y, z) { return false }
-                a = y
-                b = z
-            },
-            .Let(y, z, r) => {
-                let .Let(k, l, o) = q.node else { return false }
+            .Let | .Have => {
+                if a == b { return c.apart_alike(s, w, a, b, d) }
+                let (y, z) = s.details[p.first.to_u64()]
+                let (k, l) = s.details[q.first.to_u64()]
+                let (r, o) = (p.operand(), q.operand())
                 if !may_match(s, r, o) || !may_match(s, y, k) || !may_match(s, z, l) { return false }
                 if !c.alike(s, w, y, k, d) || !c.alike(s, w, z, l, d) { return false }
                 a = r
@@ -208,6 +305,28 @@ priv fn Copies.alike(mut c: Copies, s: Store, w: Sides, t: u32, x: u32, deep: u3
             _ => { return false },
         }
     }
+}
+
+// Are two parts copies on their own that stand for the same variables?
+@inline
+priv fn Copies.apart_alike(mut c: Copies, s: Store, w: Sides, t: u32, x: u32, deep: u32) -> bool {
+    let (m, n) = (s.mask_of(s.rows[t.to_u64()]), s.mask_of(s.rows[x.to_u64()]))
+    (m | n) < TOP && moves(w, m, n, deep) && c.compare(s, t, x)
+}
+
+// Is the variable `i` in one term, under `deep` binders, the variable `j` in the
+// other? No whole term here uses one from 63 on.
+@inline
+priv fn same_place(w: Sides, i: u32, j: u32, deep: u32) -> bool {
+    if i < deep || j < deep { return i == j }
+    ranks(w.u, i.wrapping_sub(deep)) == ranks(w.v, j.wrapping_sub(deep))
+}
+
+// How many bits of `u` are below bit `i`?
+@inline(always)
+priv fn ranks(u: u64, i: u32) -> u64 {
+    let one: u64 = 1
+    (u & (one << (i & 63).to_u64()).wrapping_sub(1)).popcount()
 }
 
 // A part that uses the variables `a` stands in one term under `deep` binders,
@@ -221,12 +340,16 @@ priv fn moves(w: Sides, a: u64, b: u64, deep: u32) -> bool {
     if (a & bound) != (b & bound) { return false }
     let (x, y) = (a >> deep.to_u64(), b >> deep.to_u64())
     if w.even { return (x << w.i) == (y << w.j) }
+    // If both use every variable of their whole, both rank lists
+    // start at zero and have the same length. Bound variables were
+    // checked separately above.
+    if x == w.u && y == w.v { return true }
     while x != 0 && y != 0 {
         // The numbers below the lowest one left.
-        let (i, j) = (~x & (x - 1), ~y & (y - 1))
+        let (i, j) = (~x & x.wrapping_sub(1), ~y & y.wrapping_sub(1))
         if (w.u & i).popcount() != (w.v & j).popcount() { return false }
-        x = x & (x - 1)
-        y = y & (y - 1)
+        x = x & x.wrapping_sub(1)
+        y = y & y.wrapping_sub(1)
     }
     x == y
 }

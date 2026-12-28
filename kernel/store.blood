@@ -33,7 +33,10 @@ pub enum Node {
     // Name and level list. Resolved when checked, against the prefix.
     Const(u32, u32),
     Sort(u32),
+    // letE with nondep false or true. Reduction treats the two alike,
+    // but reconstructing a recursor requires the same bit.
     Let(u32, u32, u32),
+    Have(u32, u32, u32),
     Proj(u32, u32, u32),
     // Below 2^31 the number itself, otherwise an index into `nats`.
     Nat(u32),
@@ -148,36 +151,186 @@ pub struct Known {
     eager: u32 = NONE,
 }
 
-pub const NOT_PLAIN: u32 = 65535
-// Added to the size of a term that would be plain if every variable applied
-// to something in it stood for no function.
-pub const IF_STUCK: u32 = 32768
+// The size of a term too large to have one here.
+pub const NOT_PLAIN: u32 = 8191
+// The head of this application may reduce. The arguments do not matter for
+// that, since each is delayed on its own.
+pub const IF_STUCK: u32 = 4096
 
 @inline
 priv fn plain_together(a: u32, b: u32) -> u16 {
     // NOT_PLAIN has the greatest size, so it stays what it is.
     let size = (a & (IF_STUCK - 1)) + (b & (IF_STUCK - 1))
     if size >= IF_STUCK - 1 { return NOT_PLAIN.to_u16() }
-    (size | ((a | b) & IF_STUCK)).to_u16()
+    (size | (a & IF_STUCK)).to_u16()
 }
 
-// A term and what is known about it, together because they are read
-// together: half a cache line.
+// The first two words of a row hold the operands in Node order. An
+// application can pack a small variable index with the second operand. For
+// Let, Have and Proj there are three. The first word then indexes the first
+// two operands in details and the second word holds the last operand.
+@derive(Copy, Eq)
+pub enum Form { Var, App, Lam, Pi, Const, Sort, Let, Have, Proj, Nat, Str, Bytes, Local }
+
 @derive(Copy)
 pub struct Row {
-    node: Node,
-    // Which variables a term uses. The top bit stands for all from 63 on.
-    mask: u64,
-    // One more than the highest loose variable, and HAS_LEVELS.
-    loose: u32,
-    // How many terms refer to it, stopping at two.
-    uses: u8,
-    // The size of a term that no reduction can start in: constants applied
-    // to such terms, variables and binders. With IF_STUCK, variables may be
-    // applied too. NOT_PLAIN is anything else, or more.
-    plain: u16,
-    // How many arguments an application has. 255 means at least that many.
+    first: u32,
+    payload: u32,
+    // Up to 31 variables by number. With the high bit set, an index
+    // into the table of full masks and bounds.
+    bits: u32,
+    // 15 tells whether this term mentions universe parameters, 13 and
+    // 14 count its uses, and 0–12 give its size and IF_STUCK.
+    packed: u16,
+    // The number of arguments, up to 255. See Store.arguments.
     args: u8 = 0,
+    tag: Form,
+}
+
+priv const ONE_USE: u16 = 8192
+priv const MORE_USES: u16 = 16384
+priv const LEVELS_BIT: u16 = 32768
+
+@inline(always)
+pub fn Row.size(r: Row) -> u16 { r.packed & NOT_PLAIN.to_u16() }
+
+@inline(always)
+pub fn Row.has_levels(r: Row) -> bool { (r.packed & LEVELS_BIT) != 0 }
+
+@inline(always)
+pub fn Row.repeated(r: Row) -> bool { (r.packed & MORE_USES) != 0 }
+
+// The parallel parser writes 3 for two or more uses within a
+// chunk. Both that and the builder's 2 set MORE_USES.
+@inline
+pub fn Row.uses(r: Row) -> u8 { std.num.min(((r.packed >> 13) & 3).to_u8(), 2) }
+
+// Application ids are below BIG. Set its bit only if the original
+// operand still fits with the variable number. The number is a hint for
+// eval_spine. All other consumers see the complete original id.
+priv const SHORT_ARG: u32 = 33554432
+
+@inline(always)
+priv fn as_argument(t: u32, index: u32) -> u32 {
+    if index < 63 && t < SHORT_ARG {
+        BIG | (index << 25) | t
+    } else { t }
+}
+
+@inline(always)
+pub fn Row.operand(r: Row) -> u32 {
+    if r.tag == .App && r.payload >= BIG { r.payload & (SHORT_ARG - 1) } else { r.payload }
+}
+
+@inline
+pub fn Row.parts(r: Row) -> (u32, u32) { (r.first, r.operand()) }
+
+// What the term above needs to know of this one, in one word that threads can
+// hand to each other. From the lowest bit on: `bits`, with its high bit turned
+// round, so that this is set for a short mask; `packed` without the uses and
+// with the size that counts at the head of an application; `args`; and what
+// as_argument puts in front of the id if this is a variable. It is never 0.
+// Where `packed` has the uses, the reader counts others. See Board.
+@inline(always)
+pub fn Row.word(r: Row) -> u64 {
+    let size: u32 = match r.tag {
+        // Nothing reduces at the head of a projection, unless its size is
+        // NOT_PLAIN. That stays what it is in any application.
+        .Const | .App | .Proj => r.size().to_u32(),
+        _ => IF_STUCK + 1,
+    }
+    let front = if r.tag == .Var && r.payload >= BIG { r.payload >> 25 } else { 0u32 }
+    (r.bits ^ BIG).to_u64() | (((r.packed & LEVELS_BIT).to_u32() | size).to_u64() << 32) |
+        (r.args.to_u64() << 48) | (front.to_u64() << 57)
+}
+
+// The upper half of the word of an application, from the upper halves of those
+// of its two parts. Its low half is `packed`, and the byte after that `args`.
+@inline(always)
+@overflow(wrap)
+priv fn joined(f: u32, a: u32) -> u32 {
+    // The size, one more, ends below bit 12 and the arguments, one more, below
+    // bit 24.
+    let sum = (f & 16715775) + (a & 4095) + 65537
+    if (sum & 16781312) == 0 { return (sum - 1 + (f & 36864)) | (a & 32768) }
+    // One of the two is over its limit and stays there.
+    let args = std.num.min((f >> 16) & 255, 254) + 1
+    ((f | a) & 32768) | plain_together(f & NOT_PLAIN, a & NOT_PLAIN).to_u32() | (args << 16)
+}
+
+// The same for a function or a function type.
+@inline(always)
+priv fn bound(a: u32, b: u32) -> u32 { ((a | b) & 32768) | (IF_STUCK + 1) }
+
+// Only the fast paths need to look at a row by tag and operands.
+@inline
+pub fn Store.term(s: Store, t: u32) -> Node { s.unpack(s.rows[t.to_u64()]) }
+
+pub fn Store.unpack(s: Store, r: Row) -> Node {
+    let (a, b) = r.parts()
+    match r.tag {
+        .Var => .Var(a),
+        .App => .App(a, b),
+        .Lam => .Lam(a, b),
+        .Pi => .Pi(a, b),
+        .Const => .Const(a, b),
+        .Sort => .Sort(a),
+        .Let | .Have => {
+            let (ty, v) = s.details[a.to_u64()]
+            if r.tag == .Have { Node.Have(ty, v, b) } else { Node.Let(ty, v, b) }
+        },
+        .Proj => {
+            let (name, i) = s.details[a.to_u64()]
+            .Proj(name, i, b)
+        },
+        .Nat => .Nat(a),
+        .Str => .Str(a),
+        .Bytes => .Bytes(a),
+        .Local => .Local(a),
+    }
+}
+
+priv fn Store.pack(mut s: Store, n: Node) -> (Form, u32, u32) {
+    match n {
+        .Var(a) => (.Var, a, 0u32),
+        .App(a, b) => (.App, a, b),
+        .Lam(a, b) => (.Lam, a, b),
+        .Pi(a, b) => (.Pi, a, b),
+        .Const(a, b) => (.Const, a, b),
+        .Sort(a) => (.Sort, a, 0u32),
+        .Let(a, b, c) | .Have(a, b, c) | .Proj(a, b, c) => {
+            let i = s.details.len().to_u32()
+            s.details.push((a, b))
+            let tag = match n { .Let(_, _, _) => Form.Let, .Have(_, _, _) => Form.Have, _ => Form.Proj }
+            (tag, i, c)
+        },
+        .Nat(a) => (.Nat, a, 0u32),
+        .Str(a) => (.Str, a, 0u32),
+        .Bytes(a) => (.Bytes, a, 0u32),
+        .Local(a) => (.Local, a, 0u32),
+    }
+}
+
+// A long mask is looked up only when variable 31 or higher is in use.
+@inline(always)
+pub fn Store.mask_of(s: Store, r: Row) -> u64 {
+    if r.bits < BIG { return r.bits.to_u64() }
+    s.upper[2 * (r.bits - BIG).to_u64()].load(.Relaxed)
+}
+
+@inline
+pub fn Store.flags_at(s: Store, i: u64) -> u32 {
+    let row = s.rows[i]
+    if row.bits >= BIG { return s.upper[2 * (row.bits - BIG).to_u64() + 1].load(.Relaxed).to_u32() }
+    ((row.packed & LEVELS_BIT).to_u32() << 16) | (32 - row.bits.leading_zeros())
+}
+
+@inline(never)
+priv fn Store.long_mask(mut s: Store, m: u64, flags: u32) -> u32 {
+    let id = (s.upper.len() / 2).to_u32()
+    s.upper.push(std.sync.Atomic.new(m))
+    s.upper.push(std.sync.Atomic.new(flags.to_u64()))
+    BIG | id
 }
 
 pub struct Store {
@@ -185,6 +338,10 @@ pub struct Store {
     // Binder names and annotations are not kept, as Lean's own equality
     // ignores them. With an index, structurally equal terms have one id.
     rows: Vec<Row> = [],
+    details: Vec<(u32, u32)> = [],
+    // Two words for each long mask, the mask and the flags. Threads fill this
+    // side by side while they read the file. After that nothing changes it.
+    upper: Vec<std.sync.Atomic<u64>> = [],
     // The index of `rows`. Empty when the file was read the fast way.
     slots: Vec<u32> = [],
     levels: Vec<RawLevel> = [.Zero],
@@ -198,6 +355,8 @@ pub struct Store {
     name_slots: Vec<u32> = Vec.filled(1024, 0),
     nats: Vec<std.bigint.BigInt> = [],
     nat_ids: Map<std.bigint.BigInt, u32> = Map.new(),
+    // The bits of the longest of them.
+    longest: u64 = 0,
     strings: Vec<str> = [],
     string_ids: Map<str, u32> = Map.new(),
     bytes: Vec<Vec<u8>> = [],
@@ -213,6 +372,11 @@ pub struct Store {
     known: Known = Known {},
     // Bit n: the nth operation in natural.blood computes on literals.
     native: u32 = 0,
+    // Keep the signal in its own allocation. With an atomic stored inline,
+    // the optimizer reloads the row pointer and length in every loop.
+    // Workers can abandon a reduction when an earlier task has failed.
+    // Only an error from the reference pass decides the verdict.
+    failed: Vec<std.sync.Atomic<u64>> = [std.sync.Atomic.new(18446744073709551615u64)],
 }
 
 priv const HAS_LEVELS: u32 = 2147483648
@@ -246,10 +410,26 @@ pub fn Store.child(s: Store, parent: u32, text: str) -> u32 {
     if id == 0 { NONE } else { id }
 }
 
+// Add a name that must be new. False if it is there already. The caller knows
+// its hash.
+pub fn Store.new_name(mut s: Store, hash: u64, move c: Component) -> bool {
+    let i = s.place_of(hash, c.parent, c.text, c.number)
+    if s.name_slots[i] != 0 { return false }
+    s.name_slots[i] = s.names.len().to_u32()
+    s.names.push(move c)
+    if s.names.len() * 2 > s.name_slots.len() { grow_names(mut s) }
+    true
+}
+
 // The slot that holds a name, or the empty one where it would go.
 pub fn Store.name_slot(s: Store, parent: u32, text: str, number: Option<u64>) -> u64 {
+    s.place_of(hash_name(parent, text, number), parent, text, number)
+}
+
+@inline
+priv fn Store.place_of(s: Store, hash: u64, parent: u32, text: str, number: Option<u64>) -> u64 {
     let mask = s.name_slots.len() - 1
-    let i = hash_name(parent, text, number) & mask
+    let i = hash & mask
     while s.name_slots[i] != 0 {
         let c = s.names.get_view(s.name_slots[i].to_u64()) ?? { return i }
         if c.parent == parent && c.number == number && c.text == text { return i }
@@ -266,18 +446,25 @@ priv fn hash_name(parent: u32, text: str, number: Option<u64>) -> u64 {
 }
 
 priv fn hash_text(b: [u8]) -> u64 {
-    let h = b.len()
+    let n = b.len()
+    let h = n.wrapping_mul(MULT)
     let i: u64 = 0
-    while i + 8 <= b.len() {
-        h = (h ^ std.bytes.load_u64_le(b, i)).wrapping_mul(MULT)
-        h = h ^ (h >> 32)
+    while i + 8 < n {
+        h = stir(h ^ std.bytes.load_u64_le(b, i))
         i += 8
     }
-    let last: u64 = 0
-    while i < b.len() { last = (last << 8) | b[i].to_u64(); i += 1 }
-    h = (h ^ last).wrapping_mul(MULT)
-    h ^ (h >> 32)
+    // The last eight bytes, of which some may be in `h` already, or all of a
+    // shorter text. Two texts of the same length differ here or before.
+    let last: u64 = if n >= 8 { std.bytes.load_u64_le(b, n - 8) }
+        else if n >= 4 { std.bytes.load_u32_le(b, 0).to_u64() | (std.bytes.load_u32_le(b, n - 4).to_u64() << 32) }
+        else if n > 0 { b[0].to_u64() | (b[n / 2].to_u64() << 8) | (b[n - 1].to_u64() << 16) }
+        else { 0 }
+    stir(h ^ last)
 }
+
+// Both halves of the product, so that every bit of `x` counts for all bits.
+@inline(always)
+priv fn stir(x: u64) -> u64 { x.wrapping_mul(MULT) ^ x.mul_hi(MULT) }
 
 @cold
 priv fn grow_names(mut s: Store) {
@@ -315,6 +502,12 @@ pub fn Store.list(mut s: Store, move items: Vec<u32>) -> u32 {
     id
 }
 
+// The same without making a vector for a list that is there already.
+pub fn Store.list_of(mut s: Store, items: [u32]) -> u32 {
+    if Map.index_of_slice_opt(s.list_ids, items) is .Some(i) { return s.list_ids.values_view()[i] }
+    s.list(items.to_vec())
+}
+
 pub fn Store.level(mut s: Store, l: RawLevel) -> u32 {
     if s.level_ids.lookup(l) is .Some(id) { return id }
     let has = match l {
@@ -347,6 +540,7 @@ priv fn hash_node(n: Node) -> u64 {
         .Const(a, b) => mix(mix(5, a), b),
         .Sort(a) => mix(6, a),
         .Let(a, b, c) => mix(mix(mix(7, a), b), c),
+        .Have(a, b, c) => mix(mix(mix(13, a), b), c),
         .Proj(a, b, c) => mix(mix(mix(8, a), b), c),
         .Nat(a) => mix(9, a),
         .Str(a) => mix(10, a),
@@ -368,7 +562,7 @@ priv fn flags_of(n: Node, x: u32, y: u32, z: u32) -> u32 {
         .Var(i) => i + 1,
         .App(_, _) => ((x | y) & ~LOOSE) | std.num.max(x & LOOSE, y & LOOSE),
         .Lam(_, _) | .Pi(_, _) => ((x | y) & ~LOOSE) | std.num.max(x & LOOSE, unbound(y)),
-        .Let(_, _, _) =>
+        .Let(_, _, _) | .Have(_, _, _) =>
             ((x | y | z) & ~LOOSE) | std.num.max(std.num.max(x & LOOSE, y & LOOSE), unbound(z)),
         .Proj(_, _, _) | .Const(_, _) | .Sort(_) => x,
         .Local(_) => HAS_LOCALS,
@@ -383,14 +577,16 @@ pub fn Store.lookup_node(s: Store, n: Node) -> u32 {
     let i = (hash_node(n) >> 7) & mask
     while s.slots[i] != 0 {
         let id = s.slots[i] - 1
-        if s.rows[id.to_u64()].node == n { return id }
+        if s.term(id) == n { return id }
         i = (i + 1) & mask
     }
     NONE
 }
 
 @inline
-priv fn used(mut s: Store, t: u32) { if s.rows[t.to_u64()].uses < 2 { s.rows[t.to_u64()].uses += 1 } }
+priv fn used(mut s: Store, t: u32) {
+    if !s.rows[t.to_u64()].repeated() { s.rows[t.to_u64()].packed += ONE_USE }
+}
 
 // A body's mask seen from outside its binder. Index 63 may still be in
 // use while the bound says so.
@@ -408,7 +604,7 @@ pub fn Store.node(mut s: Store, n: Node) -> u32 fails { Problem } {
     let i = (hash_node(n) >> 7) & mask
     while s.slots[i] != 0 {
         let id = s.slots[i] - 1
-        if s.rows[id.to_u64()].node == n { return id }
+        if s.term(id) == n { return id }
         i = (i + 1) & mask
     }
     let id = s.append(n)?
@@ -417,7 +613,7 @@ pub fn Store.node(mut s: Store, n: Node) -> u32 fails { Problem } {
         let size = s.slots.len() * 2
         let slots: Vec<u32> = Vec.filled(size, 0)
         for j in 0..s.rows.len() {
-            let at = (hash_node(s.rows[j].node) >> 7) & (size - 1)
+            let at = (hash_node(s.unpack(s.rows[j])) >> 7) & (size - 1)
             while slots[at] != 0 { at = (at + 1) & (size - 1) }
             slots[at] = j.to_u32() + 1
         }
@@ -430,7 +626,7 @@ pub fn Store.node(mut s: Store, n: Node) -> u32 fails { Problem } {
 pub fn Store.append(mut s: Store, n: Node) -> u32 fails { Problem } {
     match n {
         .App(a, b) | .Lam(a, b) | .Pi(a, b) => { used(mut s, a); used(mut s, b) },
-        .Let(a, b, c) => { used(mut s, a); used(mut s, b); used(mut s, c) },
+        .Let(a, b, c) | .Have(a, b, c) => { used(mut s, a); used(mut s, b); used(mut s, c) },
         .Proj(_, _, e) => { used(mut s, e) },
         _ => {},
     }
@@ -440,23 +636,27 @@ pub fn Store.append(mut s: Store, n: Node) -> u32 fails { Problem } {
 // Add a node without counting it as a use of its children.
 pub fn Store.append_counted(mut s: Store, n: Node, uses: u8) -> u32 fails { Problem } {
     if s.rows.len() >= 2147483648 { fail limit("expression") }
-    if n is .App(a, b) { let id = s.rows.len().to_u32(); s.append_app(a, b, uses); return id }
+    if n is .App(a, b) {
+        let id = s.rows.len().to_u32()
+        s.append_app(a, b, uses)
+        return id
+    }
     let flags: u32 = 0
     let mask: u64 = 0
     let one: u64 = 1
     match n {
         .Lam(a, b) | .Pi(a, b) => {
             let (i, j) = (a.to_u64(), b.to_u64())
-            flags = flags_of(n, s.rows[i].loose, s.rows[j].loose, 0)
-            mask = s.rows[i].mask | under(s.rows[j].mask, s.rows[j].loose)
+            flags = flags_of(n, s.flags_at(i), s.flags_at(j), 0)
+            mask = s.mask_of(s.rows[i]) | under(s.mask_of(s.rows[j]), s.flags_at(j))
         },
-        .Let(a, b, c) => {
-            flags = flags_of(n, s.rows[a.to_u64()].loose, s.rows[b.to_u64()].loose, s.rows[c.to_u64()].loose)
-            mask = s.rows[a.to_u64()].mask | s.rows[b.to_u64()].mask | under(s.rows[c.to_u64()].mask, s.rows[c.to_u64()].loose)
+        .Let(a, b, c) | .Have(a, b, c) => {
+            flags = flags_of(n, s.flags_at(a.to_u64()), s.flags_at(b.to_u64()), s.flags_at(c.to_u64()))
+            mask = s.mask_of(s.rows[a.to_u64()]) | s.mask_of(s.rows[b.to_u64()]) | under(s.mask_of(s.rows[c.to_u64()]), s.flags_at(c.to_u64()))
         },
         .Proj(_, _, e) => {
-            flags = s.rows[e.to_u64()].loose
-            mask = s.rows[e.to_u64()].mask
+            flags = s.flags_at(e.to_u64())
+            mask = s.mask_of(s.rows[e.to_u64()])
         },
         .Var(v) => {
             if v >= LOOSE - 1 { fail limit("bound variable") }
@@ -470,11 +670,19 @@ pub fn Store.append_counted(mut s: Store, n: Node, uses: u8) -> u32 fails { Prob
         _ => {},
     }
     let plain: u16 = match n {
-        .Let(_, _, _) | .Proj(_, _, _) => NOT_PLAIN.to_u16(),
+        // Built together with what it is taken from.
+        .Proj(_, _, e) => plain_together(1, s.rows[e.to_u64()].size().to_u32()),
         _ => 1,
     }
     let id = s.rows.len().to_u32()
-    s.rows.push(Row { node: n, mask, loose: flags, uses, plain, args: 0 })
+    let bits = if mask < BIG.to_u64() { mask.to_u32() } else { s.long_mask(mask, flags) }
+    let (tag, first, payload) = s.pack(n)
+    // Variables do not otherwise use the second word. Cache the original
+    // row id and, when it fits, its small variable index as well. A caller
+    // that appends many applications just copies that word.
+    if tag == .Var { payload = as_argument(id, first) }
+    let packed = ((flags >> 16).to_u16() & LEVELS_BIT) | (uses.to_u16() << 13) | plain
+    s.rows.push(Row { tag, first, payload, bits, packed, args: 0 })
     id
 }
 
@@ -484,17 +692,32 @@ pub fn Store.append_counted(mut s: Store, n: Node, uses: u8) -> u32 fails { Prob
 pub fn Store.append_app(mut s: Store, a: u32, b: u32, uses: u8) {
     let f = s.rows[a.to_u64()]
     let x = s.rows[b.to_u64()]
-    let head: u32 = match f.node {
-        .Const(_, _) | .App(_, _) => f.plain.to_u32(),
-        .Var(_) => IF_STUCK + 1,
-        _ => NOT_PLAIN,
+    let head: u32 = match f.tag {
+        .Const | .App => f.size().to_u32(),
+        .Proj => f.size().to_u32() & (IF_STUCK - 1),
+        _ => IF_STUCK + 1,
     }
+    let bits = f.bits | x.bits
+    let meta = ((f.packed | x.packed) & LEVELS_BIT) | (uses.to_u16() << 13)
+    if bits >= BIG { bits = s.high_application(a, b) }
     s.rows.push(Row {
-        node: .App(a, b), mask: f.mask | x.mask,
-        loose: ((f.loose | x.loose) & ~LOOSE) | std.num.max(f.loose & LOOSE, x.loose & LOOSE), uses,
-        plain: plain_together(head, x.plain.to_u32()),
+        tag: .App, first: a, payload: if x.tag == .Var { x.payload } else { b }, bits,
+        packed: meta | plain_together(head, x.size().to_u32()),
         args: if f.args == 255 { f.args } else { f.args + 1 },
     })
+}
+
+@inline(never)
+priv fn Store.high_application(mut s: Store, a: u32, b: u32) -> u32 {
+    let (i, j) = (a.to_u64(), b.to_u64())
+    let (x, y) = (s.rows[i], s.rows[j])
+    let (m, n) = (s.mask_of(x), s.mask_of(y))
+    let (p, q) = (s.flags_at(i), s.flags_at(j))
+    let flags = flags_of(.App(a, b), p, q, 0)
+    let mask = m | n
+    if mask == m && flags == p { return x.bits }
+    if mask == n && flags == q { return y.bits }
+    s.long_mask(mask, flags)
 }
 
 // How many arguments a term is applied to.
@@ -504,19 +727,22 @@ pub fn Store.arguments(s: Store, t: u32) -> u64 {
     if n < 255 { return n }
     n = 0
     let h = t
-    while s.rows[h.to_u64()].node is .App(f, _) { h = f; n += 1 }
+    while s.rows[h.to_u64()].tag == .App {
+        h = s.rows[h.to_u64()].first
+        n += 1
+    }
     n
 }
 
 // Structural equality of small stored terms.
 pub fn Store.same_term(s: Store, a: u32, b: u32) -> bool {
     if a == b { return true }
-    match s.rows[a.to_u64()].node {
-        .App(x, y) => s.rows[b.to_u64()].node is .App(u, v) && s.same_term(x, u) && s.same_term(y, v),
-        .Lam(x, y) => s.rows[b.to_u64()].node is .Lam(u, v) && s.same_term(x, u) && s.same_term(y, v),
-        .Pi(x, y) => s.rows[b.to_u64()].node is .Pi(u, v) && s.same_term(x, u) && s.same_term(y, v),
-        .Let(_, _, _) | .Proj(_, _, _) => false,
-        n => n == s.rows[b.to_u64()].node,
+    match s.term(a) {
+        .App(x, y) => s.term(b) is .App(u, v) && s.same_term(x, u) && s.same_term(y, v),
+        .Lam(x, y) => s.term(b) is .Lam(u, v) && s.same_term(x, u) && s.same_term(y, v),
+        .Pi(x, y) => s.term(b) is .Pi(u, v) && s.same_term(x, u) && s.same_term(y, v),
+        .Let(_, _, _) | .Have(_, _, _) | .Proj(_, _, _) => false,
+        n => n == s.term(b),
     }
 }
 
@@ -524,6 +750,7 @@ pub fn Store.number(mut s: Store, move n: std.bigint.BigInt) -> u32 {
     if n.bit_len() < 32 { return n.to_u64_wrapping().to_u32() }
     if s.nat_ids.lookup(n) is .Some(id) { return id }
     let id = BIG + s.nats.len().to_u32()
+    s.longest = std.num.max(s.longest, n.bit_len())
     s.nats.push(n.clone())
     s.nat_ids.insert(move n, id)
     id
@@ -553,4 +780,9 @@ pub fn Store.declare(mut s: Store, d: Decl) -> u32 fails { Problem } {
     s.decls.push(d)
     s.decl_of[d.name.to_u64()] = id + 1
     id
+}
+
+// Rebuild a letE without losing its syntactic form.
+priv fn local_binding(have: bool, a: u32, v: u32, b: u32) -> Node {
+    if have { Node.Have(a, v, b) } else { Node.Let(a, v, b) }
 }

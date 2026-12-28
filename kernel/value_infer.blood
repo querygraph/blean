@@ -9,7 +9,7 @@ priv fn constant_type(mut k: Machine, s: Store, v: u32, name: u32, us: u32) -> u
     let d = k.find(s, name)
     if d == NONE { fail bad("unknown constant") }
     let decl = s.decls[d.to_u64()]
-    if k.lists[us.to_u64()].len() != s.lists[decl.params.to_u64()].len() {
+    if k.lists.at(us).len() != s.lists[decl.params.to_u64()].len() {
         fail bad("wrong number of universe levels")
     }
     let r = instance_value(mut k, s, decl.ty, decl.params, us)?
@@ -34,7 +34,9 @@ pub fn Machine.type_of(mut k: Machine, s: Store, v: u32) -> u32 fails { Problem 
             let d = k.domain(s, v)?
             let dt = k.type_of(s, d)?
             let u = k.sort_of(s, dt)?
-            let x = local_for(mut k, s, d, k.rank(v))?
+            let mark = k.active.len()
+            defer { release_locals(mut k, mark) }
+            let x = take_local(mut k, d)?
             let c = k.codomain(s, v, x)?
             let ct = k.type_of(s, c)?
             let w = k.sort_of(s, ct)?
@@ -42,8 +44,8 @@ pub fn Machine.type_of(mut k: Machine, s: Store, v: u32) -> u32 fails { Problem 
             k.intern(.Sort(l))?
         },
         .App(_, _) => {
-            let base = k.stack.len()
-            let (h, n) = k.unpack(v)
+            let base = k.stack.height
+            let (h, n) = k.unpack(v)?
             let f = k.type_of(s, h)?
             let ty = type_applied(mut k, s, f, base, n)?
             k.stack.truncate(base)
@@ -78,8 +80,8 @@ pub fn Machine.type_of(mut k: Machine, s: Store, v: u32) -> u32 fails { Problem 
 }
 
 priv fn infer_closure(mut k: Machine, s: Store, t: u32, env: u32, check: bool) -> u32 fails { Problem } {
-    let mark = k.stack.len()
-    let f = enter(mut k, s, t, env)
+    let mark = k.stack.height
+    let f = enter(mut k, s, t, env)?
     let r = k.infer(s, t, f, check)?
     k.stack.truncate(mark)
     r
@@ -104,16 +106,16 @@ pub fn Machine.is_prop(mut k: Machine, s: Store, ty: u32) -> bool fails { Proble
 // Is this an application that `verify` can check by its value?
 @inline
 priv fn verifiable(k: Machine, s: Store, t: u32, f: Frame) -> bool {
-    s.rows[t.to_u64()].node is .App(_, _) && buildable(k, s, t, f)
+    s.rows[t.to_u64()].tag == .App && buildable(k, s, t, f)
 }
 
 // With `check` every part is checked, and only such results are stored as
 // checked. Without it the term is known to be typed.
 pub fn Machine.infer(mut k: Machine, s: Store, t: u32, f: Frame, check: bool) -> u32 fails { Problem } {
-    let node = s.rows[t.to_u64()].node
+    let node = s.rows[t.to_u64()].tag
     match node {
-        .Var(i) => { let v = variable(k, s, f, i)?; return k.type_of(s, v)? },
-        .App(_, _) | .Lam(_, _) | .Pi(_, _) | .Let(_, _, _) | .Proj(_, _, _) => {},
+        .Var => { let i = s.rows[t.to_u64()].first; let v = variable(k, s, f, i)?; return k.type_of(s, v)? },
+        .App | .Lam | .Pi | .Let | .Have | .Proj => {},
         _ => { let v = k.eval(s, t, f)?; return k.type_of(s, v)? },
     }
     // verifiable has already done both tests in delay for an application.
@@ -121,16 +123,18 @@ pub fn Machine.infer(mut k: Machine, s: Store, t: u32, f: Frame, check: bool) ->
         let v = eval_application(mut k, s, t, f)?
         return verify(mut k, s, v)?
     }
-    if !check && node is .Lam(_, _) { let env = k.close(s, t, f)?; return k.bind(s, .PiOf(t, env))? }
+    if !check && node is .Lam { let env = k.close(s, t, f)?; return k.bind(s, .PiOf(t, env))? }
     // A term used once is found through the term that uses it.
     let key: u64 = 0
-    let keep = s.rows[t.to_u64()].uses > 1
-    // With few variables no environment is made to look.
-    let small = keep && !(node is .Lam(_, _)) && few(s, t)
+    let keep = s.rows[t.to_u64()].repeated()
+    // With variables that lie together no environment is made to look.
+    let bits = s.rows[t.to_u64()].bits
+    let small = keep && !(node is .Lam) && together(bits)
     let place = t.to_u64() & (PROVEN - 1)
     if small {
-        if k.proven[place].term == t && stood(k, s, k.proven[place], t, f) { return k.proven[place].value }
-        if !check && k.typed[place].term == t && stood(k, s, k.typed[place], t, f) { return k.typed[place].value }
+        let (this, i) = (pair(f.context, t), lowest(f, bits))
+        if k.proven[place].key == this && stood(k, k.proven[place], i) { return k.proven[place].value }
+        if !check && k.typed[place].key == this && stood(k, k.typed[place], i) { return k.typed[place].value }
     } else if keep {
         let env = k.close(s, t, f)?
         key = pair(t, env)
@@ -139,15 +143,16 @@ pub fn Machine.infer(mut k: Machine, s: Store, t: u32, f: Frame, check: bool) ->
         if hit != NONE { return hit }
     }
     deeper(mut k)?
-    let base = k.stack.len()
+    let base = k.stack.height
     let r: u32 = match node {
-        .App(_, _) => infer_application(mut k, s, t, f, check)?,
-        .Lam(_, _) => infer_function(mut k, s, t, f)?,
-        .Pi(_, _) => infer_arrow(mut k, s, t, f, check)?,
-        .Let(_, _, _) => infer_let(mut k, s, t, f, check)?,
-        .Proj(name, i, x) => {
-            let ty = k.infer(s, x, f, check)?
-            let v = k.delay(s, x, f)?
+        .App => infer_application(mut k, s, t, f, check)?,
+        .Lam => infer_function(mut k, s, t, f)?,
+        .Pi => { let (sort, _) = infer_arrow(mut k, s, t, f, check, 0)?; sort },
+        .Let | .Have => infer_let(mut k, s, t, f, check)?,
+        .Proj => {
+            let (idx, x) = s.rows[t.to_u64()].parts()
+            let (name, i) = s.details[idx.to_u64()]
+            let (ty, v) = infer_value(mut k, s, x, f, check)?
             projection_type(mut k, s, name, i, v, ty)?
         },
         _ => { fail bad("unreachable term") },
@@ -155,7 +160,7 @@ pub fn Machine.infer(mut k: Machine, s: Store, t: u32, f: Frame, check: bool) ->
     k.stack.truncate(base)
     higher_up(mut k)
     if small {
-        let x = recent(k, s, t, f, r)
+        let x = recent(k, t, f, bits, r)
         if check { k.proven[place] = x } else { k.typed[place] = x }
     } else if keep { if check { k.checked.put(key, r) } else { k.types.put(key, r) } }
     r
@@ -176,72 +181,146 @@ priv fn infer_domain(mut k: Machine, s: Store, t: u32, f: Frame, check: bool) ->
     (u, k.eval(s, t, f)?)
 }
 
+// The type of a term and its value, which may wait in a thunk.
+@inline
+priv fn infer_value(mut k: Machine, s: Store, t: u32, f: Frame, check: bool) -> (u32, u32) fails { Problem } {
+    if check && verifiable(k, s, t, f) {
+        let x = eval_application(mut k, s, t, f)?
+        return (verify(mut k, s, x)?, x)
+    }
+    let ty = k.infer(s, t, f, check)?
+    (ty, k.delay(s, t, f)?)
+}
+
 // The type of a function whose parts are checked.
 @inline(never)
 priv fn infer_function(mut k: Machine, s: Store, t: u32, f: Frame) -> u32 fails { Problem } {
+    let scope = k.active.len()
+    defer { release_locals(mut k, scope) }
     let env = k.close(s, t, f)?
     let whole = k.bind(s, .PiOf(t, env))?
-    let floor = k.rank(whole)
     let e = t
     let n: u32 = 0
-    let g = enter(mut k, s, t, env)
-    let base = k.stack.len()
-    while s.rows[e.to_u64()].node is .Lam(a, b) {
+    let g = enter(mut k, s, t, env)?
+    while s.rows[e.to_u64()].tag == .Lam {
+        let (a, b) = s.rows[e.to_u64()].parts()
         let (_, d) = infer_domain(mut k, s, a, g, true)?
-        let x = local_for(mut k, s, d, floor)?
-        k.stack.push(x)
+        let x = take_local(mut k, d)?
+        k.stack.push(x)?
         g = g.with(1)
-        floor = k.rank(x)
         n += 1
         e = b
     }
     let ty = k.infer(s, e, g, true)?
-    // The binders rank above everything else in sight.
-    if n > 0 && k.rank(ty) < k.rank(k.stack[base]) {
+    // A closed result mentions none of the opened binders.
+    if n > 0 && !k.open_value(ty) {
         k.recs[whole.to_u64()].memo.delta = ty
         k.recs[whole.to_u64()].memo.cheap = n
     }
     whole
 }
 
+// The sort of a function type, and the value of what comes after its binders if
+// that was made to check it, else 0.
 @inline(never)
-priv fn infer_arrow(mut k: Machine, s: Store, t: u32, f: Frame, check: bool) -> u32 fails { Problem } {
+priv fn infer_arrow(mut k: Machine, s: Store, t: u32, f: Frame, check: bool, keep: u32) -> (u32, u32) fails { Problem } {
+    let scope = k.active.len()
+    // With keep > 0 the caller checks the value under these same locals.
+    // Its own defer releases them, including on failure of this call.
+    defer { if keep == 0 { release_locals(mut k, scope) } }
     let env = k.close(s, t, f)?
-    let floor = rank_of(k, env)
     // The levels of the domains wait where argument terms do.
     let mark = k.terms.len()
+    let n: u32 = 0
     let e = t
-    let g = enter(mut k, s, t, env)
-    while s.rows[e.to_u64()].node is .Pi(a, b) {
+    let g = enter(mut k, s, t, env)?
+    while s.rows[e.to_u64()].tag == .Pi {
+        let (a, b) = s.rows[e.to_u64()].parts()
+        if n >= keep && (s.mask_of(s.rows[b.to_u64()]) & 1) == 0 {
+            // The domain still has to be checked and its sort still
+            // contributes to the result. The body cannot read the local.
+            let ty = k.infer(s, a, g, check)?
+            let u = k.sort_of(s, ty)?
+            k.terms.push(u)
+            k.stack.push(0)?
+            g = g.with(1)
+            n += 1
+            e = b
+            continue
+        }
+        n += 1
         let (u, d) = infer_domain(mut k, s, a, g, check)?
         k.terms.push(u)
-        let x = local_for(mut k, s, d, floor)?
-        k.stack.push(x)
+        let x = take_local(mut k, d)?
+        k.stack.push(x)?
         g = g.with(1)
-        floor = k.rank(x)
         e = b
     }
-    let ty = k.infer(s, e, g, check)?
+    let end: u32 = 0
+    let ty = if check && verifiable(k, s, e, g) {
+        end = eval_application(mut k, s, e, g)?
+        verify(mut k, s, end)?
+    } else { k.infer(s, e, g, check)? }
     let l = k.sort_of(s, ty)?
     while k.terms.len() > mark { l = k.levels.imax(k.terms.pop() ?? 0, l)? }
-    k.intern(.Sort(l))?
+    (k.intern(.Sort(l))?, end)
+}
+
+// Check a declaration's type and body under the same initial binders.
+// Neither term has free variables. Both use the declaration's universe
+// parameters. As long as their domains are the very same stored terms,
+// the locals made by infer_arrow are also those of the lambda. A mismatch
+// ends the common prefix. No other binder is assumed to have been checked.
+priv fn check_binders(mut k: Machine, s: Store, decl: Decl, f: Frame, us: u32) -> bool fails { Problem } {
+    if s.rows[decl.ty.to_u64()].bits != 0 || s.rows[decl.body.to_u64()].bits != 0 { return false }
+    let ty = decl.ty
+    let val = decl.body
+    let n: u32 = 0
+    while s.rows[val.to_u64()].tag == .Lam {
+        let (a, b) = s.rows[val.to_u64()].parts()
+        if s.rows[ty.to_u64()].tag != .Pi { break }
+        let (c, d) = s.rows[ty.to_u64()].parts()
+        if a != c { break }
+        n += 1
+        ty = d
+        val = b
+    }
+    if n == 0 { return false }
+    let base = k.stack.height
+    let body = outside(mut k, s, decl.body, decl.params, us)?
+    defer { k.stack.truncate(base) }
+    // Infer the *whole* type before looking at the body. This checks the
+    // domains and result sort, leaving one local per Pi on the stack.
+    deeper(mut k)?
+    let active = k.active.len()
+    defer { release_locals(mut k, active) }
+    let (sort, end) = infer_arrow(mut k, s, decl.ty, f, true, n)?
+    higher_up(mut k)
+    let l = k.sort_of(s, sort)?
+    if decl.kind == .Theorem && l != 0 { fail bad("a theorem must state a proposition") }
+    release_locals(mut k, active + n.to_u64())
+    k.stack.truncate(base + n.to_u64())
+    let g = body.with(n.to_u64())
+    let want = if end != 0 && s.rows[ty.to_u64()].tag != .Pi { end } else { k.eval(s, ty, f.with(n.to_u64()))? }
+    if !k.check(s, val, g, want)? { fail bad("value has the wrong type") }
+    true
 }
 
 @inline(never)
 priv fn infer_let(mut k: Machine, s: Store, t: u32, f: Frame, check: bool) -> u32 fails { Problem } {
     let env = k.close(s, t, f)?
     let e = t
-    let g = enter(mut k, s, t, env)
-    while s.rows[e.to_u64()].node is .Let(a, v, b) {
-        if check {
-            let ty = k.infer(s, a, g, true)?
-            let _ = k.sort_of(s, ty)?
-            let have = k.infer(s, v, g, true)?
-            let want = k.eval(s, a, g)?
+    let g = enter(mut k, s, t, env)?
+    while s.rows[e.to_u64()].tag is .Let | .Have {
+        let (idx, b) = s.rows[e.to_u64()].parts()
+        let (a, v) = s.details[idx.to_u64()]
+        let x = if check {
+            let (_, want) = infer_domain(mut k, s, a, g, true)?
+            let (have, x) = infer_value(mut k, s, v, g, true)?
             if !k.equal(s, have, want)? { fail bad("let value has the wrong type") }
-        }
-        let x = k.delay(s, v, g)?
-        k.stack.push(x)
+            x
+        } else { k.delay(s, v, g)? }
+        k.stack.push(x)?
         g = g.with(1)
         e = b
     }
@@ -252,7 +331,7 @@ priv fn infer_let(mut k: Machine, s: Store, t: u32, f: Frame, check: bool) -> u3
 // checked against a function type binder by binder, so its body is looked
 // at once, where inferring a type and comparing it would do so twice.
 pub fn Machine.check(mut k: Machine, s: Store, t: u32, f: Frame, want: u32) -> bool fails { Problem } {
-    if s.rows[t.to_u64()].node is .Lam(_, _) {
+    if s.rows[t.to_u64()].tag == .Lam {
         let w = k.whnf(s, want)?
         if k.at(w) is .Pi(_, _) { return check_function(mut k, s, t, f, w)? }
     }
@@ -261,24 +340,37 @@ pub fn Machine.check(mut k: Machine, s: Store, t: u32, f: Frame, want: u32) -> b
 }
 
 priv fn check_function(mut k: Machine, s: Store, t: u32, f: Frame, w: u32) -> bool fails { Problem } {
+    let scope = k.active.len()
+    defer { release_locals(mut k, scope) }
     let .Pi(p, penv) = k.at(w) else { return false }
     let env = k.close(s, t, f)?
     let key = pair(t, env)
-    let keep = s.rows[t.to_u64()].uses > 1
+    let keep = s.rows[t.to_u64()].repeated()
     if keep {
         let hit = k.checked.get(key)
         if hit != NONE { return k.equal(s, hit, w)? }
     }
     deeper(mut k)?
-    let base = k.stack.len()
-    let floor = std.num.max(rank_of(k, env), k.rank(w))
+    let base = k.stack.height
     let (e, r) = (t, p)
-    let (h, g) = enter_both(mut k, s, p, penv, t, env, shared_binders(s, t, p))
-    while s.rows[e.to_u64()].node is .Lam(a, b) {
-        let .Pi(c, d) = s.rows[r.to_u64()].node else { break }
+    let (h, g) = enter_both(mut k, s, p, penv, t, env, shared_binders(s, t, p))?
+    while s.rows[e.to_u64()].tag == .Lam {
+        let (a, b) = s.rows[e.to_u64()].parts()
+        if s.rows[r.to_u64()].tag != .Pi { break }
+        let (c, d) = s.rows[r.to_u64()].parts()
         // The function's type is known to be one, so a domain that is the
         // very one there has been checked with it.
         let known = a == c && reads_alike(k, s, a, g, h)
+        if known && ((s.mask_of(s.rows[b.to_u64()]) | s.mask_of(s.rows[d.to_u64()])) & 1) == 0 {
+            // Neither body reads this slot. Keep the indices of the
+            // following binders in place.
+            bind_both(mut k, h, g, 0)?
+            g = g.with(1)
+            h = h.with(1)
+            e = b
+            r = d
+            continue
+        }
         let have = if known { k.eval(s, a, g)? } else {
             let (_, value) = infer_domain(mut k, s, a, g, true)?
             value
@@ -287,11 +379,10 @@ priv fn check_function(mut k: Machine, s: Store, t: u32, f: Frame, w: u32) -> bo
             let need = k.eval(s, c, h)?
             if have != need && !k.equal(s, have, need)? { k.stack.truncate(base); higher_up(mut k); return false }
         }
-        let x = local_for(mut k, s, have, floor)?
-        bind_both(mut k, h, g, x)
+        let x = take_local(mut k, have)?
+        bind_both(mut k, h, g, x)?
         g = g.with(1)
         h = h.with(1)
-        floor = k.rank(x)
         e = b
         r = d
     }
@@ -308,8 +399,10 @@ priv fn check_function(mut k: Machine, s: Store, t: u32, f: Frame, w: u32) -> bo
 priv fn shared_binders(s: Store, t: u32, u: u32) -> u64 {
     let (e, r) = (t, u)
     let n: u64 = 0
-    while s.rows[e.to_u64()].node is .Lam(_, b) {
-        let .Pi(_, d) = s.rows[r.to_u64()].node else { break }
+    while s.rows[e.to_u64()].tag == .Lam {
+        let b = s.rows[e.to_u64()].operand()
+        if s.rows[r.to_u64()].tag != .Pi { break }
+        let d = s.rows[r.to_u64()].operand()
         n += 1
         e = b
         r = d
@@ -321,29 +414,40 @@ priv fn shared_binders(s: Store, t: u32, u: u32) -> u64 {
 // since they were entered.
 @inline
 priv fn reads_alike(k: Machine, s: Store, t: u32, f: Frame, g: Frame) -> bool {
-    if (s.rows[t.to_u64()].loose & HAS_LEVELS) != 0 && f.context != g.context { return false }
-    let mask = s.rows[t.to_u64()].mask
+    if s.rows[t.to_u64()].has_levels() && f.context != g.context { return false }
+    let mask = s.mask_of(s.rows[t.to_u64()])
     if mask > ON_STACK { return false }
     let n = f.at.wrapping_sub(f.origin)
     if n < 63 { mask = (mask >> n) << n } else { return true }
     while mask != 0 {
         let v = mask.trailing_zeros()
         if near(k, f, v) != near(k, g, v) { return false }
-        mask = mask & (mask - 1)
+        mask = mask & mask.wrapping_sub(1)
     }
     true
 }
 
 // Give frame `g` those of its `n` arguments that `t` uses. They are parts of the
 // terms from `terms` on, seen from frame `f`, and stand from `first` on.
+@inline
 priv fn supply(mut k: Machine, s: Store, t: u32, f: Frame, first: u64, terms: u64, n: u64) fails { Problem } {
-    let mask = s.rows[t.to_u64()].mask
+    let mask = s.mask_of(s.rows[t.to_u64()])
     if mask == 0 { return }
-    for i in 0..n {
-        let v = n - 1 - i
-        if v < 63 && ((mask >> v) & 1) == 0 { continue }
-        if k.stack[first + i] == 0 { let x = k.delay(s, argument_of(s, k.terms[terms + i]), f)?; k.stack[first + i] = x }
+    // Bit 63 stands for every variable from there on.
+    if n > 63 && mask > ON_STACK { for i in 0..n - 63 { supply_one(mut k, s, f, first + i, terms + i)? } }
+    // Variable `v` is argument `n - 1 - v`.
+    let rest = mask & (if n > 62 { ON_STACK } else { (1u64 << n).wrapping_sub(1) })
+    while rest != 0 {
+        let i = n.wrapping_sub(1).wrapping_sub(rest.trailing_zeros())
+        supply_one(mut k, s, f, first.wrapping_add(i), terms.wrapping_add(i))?
+        rest = rest & rest.wrapping_sub(1)
     }
+}
+
+// The value of one argument goes to its place, unless it is there.
+@inline
+priv fn supply_one(mut k: Machine, s: Store, f: Frame, at: u64, term: u64) fails { Problem } {
+    if k.place(at) == 0 { let x = k.delay(s, argument_of(s, k.terms[term]), f)?; k.stack.put(at, x) }
 }
 
 // Did checking this lambda find a result type that mentions none of its
@@ -353,83 +457,112 @@ priv fn ready(k: Machine, w: u32, n: u64) -> bool {
     k.at(w) is .PiOf(_, _) && k.recs[w.to_u64()].memo.delta != 0 && k.recs[w.to_u64()].memo.cheap.to_u64() == n
 }
 
+@inline(always)
+priv fn stands_for(k: Machine, x: u32, v: u32) -> bool { x != 0 && (x == v || (k.at(x) is .Thunk(_, _) && k.recs[x.to_u64()].memo.core == v)) }
+
 // Is `v` the value of `t` in this frame? This only looks, and a no means
 // nothing. A variable or a constant is answered where it is asked.
 @inline
-priv fn stands(k: Machine, s: Store, t: u32, f: Frame, v: u32) -> bool {
-    match s.rows[t.to_u64()].node {
-        .Var(i) => {
+priv fn stands(mut k: Machine, s: Store, t: u32, f: Frame, v: u32) -> bool {
+    match s.rows[t.to_u64()].tag {
+        .Var => {
+            let i = s.rows[t.to_u64()].first
             let x = frame_get(k, s, f, i)
-            x != 0 && (x == v || (k.at(x) is .Thunk(_, _) && k.recs[x.to_u64()].memo.core == v))
+            stands_for(k, x, v)
         },
-        .Const(_, _) | .Sort(_) => {
-            let c: u32 = if (s.rows[t.to_u64()].loose & HAS_LEVELS) != 0 { f.context } else { 0 }
-            let (have, x) = k.constants[fixed_slot(t, c)]
-            have == pair(t, c) && x == v
+        .Const | .Sort => {
+            let c: u32 = if s.rows[t.to_u64()].has_levels() { f.context } else { 0 }
+            let x = fixed_get(k, t, c)
+            if x != 0 { x == v } else { stands_new(mut k, s, t, f, v) }
         },
-        _ => stands_built(k, s, t, f, v),
+        _ => stands_built(mut k, s, t, f, v),
     }
+}
+
+// `stands` for a constant or a sort whose value is not at hand, most often
+// because the universe context is new. To work it out costs less than to
+// evaluate the term in which it stands.
+@inline(never)
+priv fn stands_new(mut k: Machine, s: Store, t: u32, f: Frame, v: u32) -> bool {
+    let form = s.rows[t.to_u64()].tag
+    let may = match k.at(v) { .Const(name, _) => form == .Const && name == s.rows[t.to_u64()].first, .Sort(_) => form == .Sort, _ => false }
+    // A failure comes again when the term is evaluated.
+    may && (try { eval_fixed(mut k, s, t, f)? } catch { Problem { .. } => 0 }) == v
 }
 
 // `stands` for a term with parts.
 @inline(never)
-priv fn stands_built(k: Machine, s: Store, t: u32, f: Frame, v: u32) -> bool {
-    match s.rows[t.to_u64()].node {
-        .App(_, _) => match k.at(v) {
+priv fn stands_built(mut k: Machine, s: Store, t: u32, f: Frame, v: u32) -> bool {
+    match s.rows[t.to_u64()].tag {
+        .App => match k.at(v) {
             .App(h, e) => {
-                let i = start_of(e)
-                let j = i + size_of(k, e)
+                // The row has the number of arguments, or 255 if there are more.
+                let n = s.rows[t.to_u64()].args.to_u64()
+                if size_of(k, e) != n + 1 || n == 255 { return false }
+                let i = start_of(e).wrapping_add(n)
                 let c = t
-                while s.rows[c.to_u64()].node is .App(g, a) {
-                    j -= 1
-                    if j == i || !stands(k, s, a, f, k.cells[j]) { return false }
-                    c = g
+                for j in 0..n {
+                    let a = s.rows[c.to_u64()].payload
+                    let value = k.cells[i.wrapping_sub(j)]
+                    if a >= BIG {
+                        let x = near(k, f, ((a >> 25) & 63).to_u64())
+                        if !stands_for(k, x, value) { return false }
+                    } else if !stands(mut k, s, a, f, value) { return false }
+                    c = s.rows[c.to_u64()].first
                 }
-                j == i + 1 && !(s.rows[c.to_u64()].node is .Lam(_, _)) && stands(k, s, c, f, h)
+                !(s.rows[c.to_u64()].tag == .Lam) && stands(mut k, s, c, f, h)
             },
             .Thunk(u, e) => t == u && closes_to(k, s, t, f, e),
             _ => false,
         },
-        .Lam(_, _) => match k.at(v) { .Lam(u, e) => k.copies.same(t, u) && closes_to(k, s, t, f, e), _ => false },
-        .Pi(_, _) => match k.at(v) { .Pi(u, e) => k.copies.same(t, u) && closes_to(k, s, t, f, e), _ => false },
-        .Let(_, _, _) | .Proj(_, _, _) => match k.at(v) { .Thunk(u, e) => t == u && closes_to(k, s, t, f, e), _ => false },
+        .Lam => match k.at(v) { .Lam(u, e) => k.copies.same(t, u) && closes_to(k, s, t, f, e), _ => false },
+        .Pi => match k.at(v) { .Pi(u, e) => k.copies.same(t, u) && closes_to(k, s, t, f, e), _ => false },
+        .Proj => match k.at(v) {
+            .Proj(name, i, x) => {
+                let (idx, e) = s.rows[t.to_u64()].parts()
+                s.details[idx.to_u64()] == (name, i) && stands(mut k, s, e, f, x)
+            },
+            .Thunk(u, e) => t == u && closes_to(k, s, t, f, e),
+            _ => false,
+        },
+        .Let | .Have => match k.at(v) { .Thunk(u, e) => t == u && closes_to(k, s, t, f, e), _ => false },
         _ => false,
     }
 }
 
 // Is `e` the environment that closing `t` in this frame would give?
 priv fn closes_to(k: Machine, s: Store, t: u32, f: Frame, e: u32) -> bool {
-    let loose = s.rows[t.to_u64()].loose
-    if loose == 0 { return e == 0 }
-    let mask = s.rows[t.to_u64()].mask
+    let parametric = s.rows[t.to_u64()].has_levels()
+    if !parametric && s.rows[t.to_u64()].bits == 0 { return e == 0 }
+    let mask = s.mask_of(s.rows[t.to_u64()])
     if (mask >> 63) != 0 { return false }
     let at = start_of(e)
-    let c: u32 = if (loose & HAS_LEVELS) != 0 { f.context } else { 0 }
+    let c: u32 = if parametric { f.context } else { 0 }
     if k.cells[at] != c { return false }
     while mask != 0 {
         at += 1
         if k.cells[at] != near(k, f, mask.trailing_zeros()) { return false }
-        mask = mask & (mask - 1)
+        mask = mask & mask.wrapping_sub(1)
     }
     true
 }
 
 @inline
 priv fn argument_of(s: Store, t: u32) -> u32 {
-    match s.rows[t.to_u64()].node { .App(_, a) => a, _ => NONE }
+    if s.rows[t.to_u64()].tag == .App { s.rows[t.to_u64()].operand() } else { NONE }
 }
 
 // Checking the saved prefix only needs to compare the environments.
 @inline
 priv fn prefix_matches(mut k: Machine, s: Store, t: u32, f: Frame, env: u32) -> bool fails { Problem } {
-    if (s.rows[t.to_u64()].mask >> 63) != 0 { return k.close(s, t, f)? == env }
+    if (s.mask_of(s.rows[t.to_u64()]) >> 63) != 0 { return k.close(s, t, f)? == env }
     return closes_to(k, s, t, f, env)
 }
 
 // Only a term with several uses can be continued in another way.
 @inline
 priv fn keep_prefix(mut k: Machine, s: Store, t: u32, f: Frame, x: Prefix) fails { Problem } {
-    if s.rows[t.to_u64()].uses > 1 {
+    if s.rows[t.to_u64()].repeated() {
         let env = k.close(s, t, f)?
         k.prefixes[t.to_u64() & (PREFIXES - 1)] = Prefix { term: t, env, ..x }
     }
@@ -455,9 +588,10 @@ priv fn verify_new(mut k: Machine, s: Store, v: u32) -> u32 fails { Problem } {
         .Sort(_) | .Nat(_) | .Str(_) | .Bytes(_) => { let ty = k.type_of(s, v)?; return checked_as(mut k, v, ty) },
         _ => {},
     }
+    let n = k.arity(v)
     deeper(mut k)?
     let r: u32 = match node {
-        .App(_, _) => verify_application(mut k, s, v)?,
+        .App(h, args) => verify_application(mut k, s, h, args, n)?,
         .Thunk(t, env) | .Pi(t, env) | .Lam(t, env) => infer_closure(mut k, s, t, env, true)?,
         .Proj(name, i, x) => {
             let ty = verify(mut k, s, x)?
@@ -478,69 +612,120 @@ priv fn checked_as(mut k: Machine, v: u32, ty: u32) -> u32 {
     ty
 }
 
-// How many arguments from the first on `v` has in common with the last checked
-// application of the same head. Each of them was checked against the same
-// domain then, since that depends on nothing but the head and the arguments
-// before it.
-@inline
-priv fn in_common(k: Machine, h: u32, v: u32, n: u64) -> u64 {
-    let (g, u) = k.applied[h.to_u64() & (APPLIED - 1)]
+// How many of the `n` arguments in `d` does an application of `h` have in common
+// with the last one that was checked, from the first one on?
+@inline(always)
+priv fn in_common(k: Machine, h: u32, d: u32, n: u64) -> u64 {
+    let (g, e) = k.applied[h.to_u64() & (APPLIED - 1)]
     if g != h { return 0 }
-    let .App(_, d) = k.at(v) else { return 0 }
-    let .App(_, e) = k.at(u) else { return 0 }
-    let (x, y) = (start_of(d) + 1, start_of(e) + 1)
-    let most = std.num.min(n, size_of(k, e) - 1)
-    let i: u64 = 0
-    while i < most && k.cells[x + i] == k.cells[y + i] { i += 1 }
-    i
+    // There are always sixteen cells from there on, see `BLOCK`. What comes
+    // after the arguments does not count.
+    let most = std.num.min(n, size_of(k, e).wrapping_sub(1))
+    let j = alike_here(k, start_of(d).wrapping_add(1), start_of(e).wrapping_add(1))
+    if j < 8 || most <= 8 { std.num.min(j, most) } else { more_in_common(k, d, e, most) }
 }
 
-priv fn verify_application(mut k: Machine, s: Store, v: u32) -> u32 fails { Problem } {
-    let .App(h, args) = k.at(v) else { fail bad("application expected") }
-    let from = start_of(args) + 1
-    let n = k.arity(v)
-    let ty = verify(mut k, s, h)?
-    let known = in_common(k, h, v, n)
-    // The function type being filled is `w`. Its frame is `g`, and its binders
-    // took the arguments from `j` on. What is left of it is `b`.
-    let base = k.stack.len()
-    let g = NOWHERE
-    let (b, of) = (NONE, false)
-    let w: u32 = 0
-    let j: u64 = 0
-    for i in 0..n {
-        if b == NONE || !opens(s, b, of) {
-            if b != NONE {
-                ty = if ready(k, w, i - j) { k.recs[w.to_u64()].memo.delta } else { result(mut k, s, b, g.with(i - j), of)? }
-            }
-            w = k.whnf(s, ty)?
-            if !is_pi(k, w) { fail bad("function expected") }
-            let (p, penv, of2) = closure(k, w)
-            of = of2
-            b = p
-            j = i
-            k.stack.truncate(base)
-            g = enter(mut k, s, p, penv)
-            push_cells(mut k, from + j, n - j)
-        }
-        let (dom, rest) = binder(s, b)
-        if i >= known && !fits(mut k, s, k.cells[from + i], dom, g.with(i - j))? { fail bad("argument has the wrong type") }
-        b = rest
+// How many of eight cells are the same, from the first one on?
+@inline(always)
+priv fn alike_here(k: Machine, x: u64, y: u64) -> u64 { (differing(k, x, y) | 256).trailing_zeros() }
+
+// A bit for each of eight cells, set if they differ.
+@inline(always)
+priv fn differing(k: Machine, x: u64, y: u64) -> u64 {
+    let cells = k.cells.view_of()
+    ((std.simd.u32x8.load_slice(cells, x) == std.simd.u32x8.load_slice(cells, y)).bitmask() ^ 255).to_u64()
+}
+
+@inline(never)
+priv fn more_in_common(k: Machine, d: u32, e: u32, most: u64) -> u64 {
+    let i: u64 = 8
+    while i < most {
+        let j = alike_here(k, start_of(d) + 1 + i, start_of(e) + 1 + i)
+        if j < 8 { return std.num.min(i + j, most) }
+        i += 8
     }
-    let r = if ready(k, w, n - j) { k.recs[w.to_u64()].memo.delta } else { result(mut k, s, b, g.with(n - j), of)? }
-    k.applied[h.to_u64() & (APPLIED - 1)] = (h, v)
-    k.stack.truncate(base)
-    r
+    most
+}
+
+// The type of `h` applied to the `n` arguments in `args`, all of which are checked.
+@inline
+priv fn verify_application(mut k: Machine, s: Store, h: u32, args: u32, n: u64) -> u32 fails { Problem } {
+    let from = start_of(args).wrapping_add(1)
+    let ty = k.recs[h.to_u64()].memo.ty
+    if (k.recs[h.to_u64()].memo.flags & CHECKED) == 0 { ty = verify_new(mut k, s, h)? }
+    let known = in_common(k, h, args, n)
+    let base = k.stack.height
+    let i: u64 = 0
+    while i < n {
+        let w = ty
+        // Nearly always this is a function type already.
+        if !(k.at(w) is .Pi(_, _) | .PiOf(_, _)) { w = k.whnf(s, ty)? }
+        let (p, env, of) = match k.at(w) {
+            .Pi(t, e) => (t, e, false),
+            .PiOf(t, e) => (t, e, true),
+            _ => { fail bad("function expected") },
+        }
+        let f = enter(mut k, s, p, env)?
+        let j = i
+        push_cells(mut k, from.wrapping_add(i), n.wrapping_sub(i))?
+        let b = p
+        let tag: Form = if of { .Lam } else { .Pi }
+        while i < known && s.rows[b.to_u64()].tag == tag {
+            b = s.rows[b.to_u64()].operand()
+            i = i.wrapping_add(1)
+        }
+        // The frame of the next domain ends at `at`. Its argument stands just above.
+        let at = f.at.wrapping_add(i.wrapping_sub(j))
+        while i < n {
+            let row = s.rows[b.to_u64()]
+            if row.tag != tag { break }
+            let (dom, rest) = row.parts()
+            let a = k.place(at.wrapping_add(1))
+            if !fits_at_once(k, s, a, dom, at, f.context) {
+                f.at = at
+                if !fits(mut k, s, a, dom, f)? { fail bad("argument has the wrong type") }
+            }
+            b = rest
+            i = i.wrapping_add(1)
+            at = at.wrapping_add(1)
+        }
+        if i == j { fail bad("function expected") }
+        f.at = at
+        ty = if of && ready(k, w, i - j) { k.recs[w.to_u64()].memo.delta } else { result(mut k, s, b, f, of)? }
+        k.stack.truncate(base)
+    }
+    k.applied[h.to_u64() & (APPLIED - 1)] = (h, args)
+    ty
+}
+
+// Has `a` been checked, and is its type at first sight the domain `dom`? That is
+// a variable, a constant or a sort for more than half of all arguments.
+@inline(always)
+priv fn fits_at_once(k: Machine, s: Store, a: u32, dom: u32, at: u64, context: u32) -> bool {
+    let m = k.recs[a.to_u64()].memo
+    if (m.flags & CHECKED) == 0 { return false }
+    let d = s.rows[dom.to_u64()]
+    match d.tag {
+        .Var => d.first < 63 && k.place(at.wrapping_sub(d.first.to_u64())) == m.ty,
+        .Const | .Sort => {
+            let c: u32 = if d.has_levels() { context } else { 0 }
+            let x = fixed_get(k, dom, c)
+            x != 0 && x == m.ty
+        },
+        _ => false,
+    }
 }
 
 // Check value `a` against the type that `dom` is in this frame.
 @inline
 priv fn fits(mut k: Machine, s: Store, a: u32, dom: u32, g: Frame) -> bool fails { Problem } {
-    if k.at(a) is .Lam(t, env) {
-        if (k.recs[a.to_u64()].memo.flags & CHECKED) == 0 {
+    let m = k.recs[a.to_u64()].memo
+    let have = m.ty
+    if (m.flags & CHECKED) == 0 {
+        if k.at(a) is .Lam(t, env) {
             let want = k.eval(s, dom, g)?
-            let mark = k.stack.len()
-            let f = enter(mut k, s, t, env)
+            let mark = k.stack.height
+            let f = enter(mut k, s, t, env)?
             let ok = k.check(s, t, f, want)?
             k.stack.truncate(mark)
             if !ok { return false }
@@ -548,22 +733,27 @@ priv fn fits(mut k: Machine, s: Store, a: u32, dom: u32, g: Frame) -> bool fails
             let _ = checked_as(mut k, a, whole)
             return true
         }
+        have = verify_new(mut k, s, a)?
     }
-    let have = verify(mut k, s, a)?
     // Most of the time the domain is that very value, and need not be built
     // to see it.
-    if stands(k, s, dom, g, have) { return true }
+    if stands(mut k, s, dom, g, have) { return true }
+    compare_argument_type(mut k, s, a, have, dom, g)?
+}
+
+@inline(never)
+priv fn compare_argument_type(mut k: Machine, s: Store, a: u32, have: u32, dom: u32, g: Frame) -> bool fails { Problem } {
     let want = k.eval(s, dom, g)?
-    if have == want { return true }
+    if alike_known(k, have, want) { return true }
     let old = k.eager
     if k.arity(a) == 2 && k.at(k.head(a)) is .Const(name, _) { if name == s.known.eager { k.eager = true } }
-    let ok = k.equal(s, have, want)?
+    let ok = equal_new(mut k, s, have, want)?
     k.eager = old
     ok
 }
 
 priv fn infer_application(mut k: Machine, s: Store, t: u32, f: Frame, check: bool) -> u32 fails { Problem } {
-    let base = k.stack.len()
+    let base = k.stack.height
     let terms = k.terms.len()
     let n = s.arguments(t)
     let h = t
@@ -573,13 +763,18 @@ priv fn infer_application(mut k: Machine, s: Store, t: u32, f: Frame, check: boo
         while at != 0 {
             at -= 1
             xs[at] = h
-            let .App(g, _) = s.rows[h.to_u64()].node else { fail bad("wrong number of arguments") }
+            if s.rows[h.to_u64()].tag != .App { fail bad("wrong number of arguments") }
+            let g = s.rows[h.to_u64()].first
             h = g
         }
         push_block(mut k.terms, xs[0..16], 0, n)
     } else {
         for _ in 0..n { k.terms.push(0) }
-        while s.rows[h.to_u64()].node is .App(g, _) { at -= 1; k.terms[terms + at] = h; h = g }
+        while s.rows[h.to_u64()].tag == .App {
+            at -= 1
+            k.terms[terms + at] = h
+            h = s.rows[h.to_u64()].first
+        }
     }
     // The binder being filled is under term `p`, whose own binders took
     // the arguments from `j` on.
@@ -608,9 +803,9 @@ priv fn infer_application(mut k: Machine, s: Store, t: u32, f: Frame, check: boo
                 j = x.from.to_u64()
                 of = x.of
                 start = i
-                g = enter(mut k, s, p, penv)
-                first = k.stack.len()
-                push_zeros(mut k, n - j)
+                g = enter(mut k, s, p, penv)?
+                first = k.stack.height
+                push_zeros(mut k, n - j)?
                 break
             }
             i -= 1
@@ -619,8 +814,8 @@ priv fn infer_application(mut k: Machine, s: Store, t: u32, f: Frame, check: boo
     let fty: u32 = if start == 0 { k.infer(s, h, f, check)? } else { 0 }
     for i in start..n {
         let more = if p == NONE { false }
-                   else if of { s.rows[b.to_u64()].node is .Lam(_, _) }
-                   else { s.rows[b.to_u64()].node is .Pi(_, _) }
+                   else if of { s.rows[b.to_u64()].tag == .Lam }
+                   else { s.rows[b.to_u64()].tag == .Pi }
         if !more {
             let ty = if p == NONE { fty } else if ready(k, w, i - j) { k.recs[w.to_u64()].memo.delta } else {
                 supply(mut k, s, b, f, first, terms + j, i - j)?
@@ -635,16 +830,16 @@ priv fn infer_application(mut k: Machine, s: Store, t: u32, f: Frame, check: boo
             b = p
             j = i
             k.stack.truncate(base)
-            g = enter(mut k, s, p, penv)
-            first = k.stack.len()
-            push_zeros(mut k, n - j)
+            g = enter(mut k, s, p, penv)?
+            first = k.stack.height
+            push_zeros(mut k, n - j)?
         }
         let (dom, rest) = binder(s, b)
         if check {
             let a = argument_of(s, k.terms[terms + i])
             supply(mut k, s, dom, f, first, terms + j, i - j)?
             let here = g.with(i - j)
-            if s.rows[a.to_u64()].node is .Lam(_, _) {
+            if s.rows[a.to_u64()].tag == .Lam {
                 let want = k.eval(s, dom, here)?
                 if !k.check(s, a, f, want)? { fail bad("argument has the wrong type") }
                 b = rest
@@ -653,20 +848,22 @@ priv fn infer_application(mut k: Machine, s: Store, t: u32, f: Frame, check: boo
             }
             let have = if verifiable(k, s, a, f) {
                 let at = first + (i - j)
-                if k.stack[at] == 0 { k.stack[at] = eval_application(mut k, s, a, f)? }
-                verify(mut k, s, k.stack[at])?
+                if k.place(at) == 0 { k.stack.put(at, eval_application(mut k, s, a, f)?) }
+                verify(mut k, s, k.place(at))?
             } else { k.infer(s, a, f, true)? }
             // Most of the time the domain is that very value, and need not
             // be built to see it.
-            let want = if stands(k, s, dom, here, have) { have } else { k.eval(s, dom, here)? }
-            if have != want {
+            let want = if stands(mut k, s, dom, here, have) { have } else { k.eval(s, dom, here)? }
+            if !alike_known(k, have, want) {
                 let old = k.eager
-                if s.rows[a.to_u64()].node is .App(g, _) {
-                    if s.rows[g.to_u64()].node is .App(c, _) {
-                        if s.rows[c.to_u64()].node is .Const(name, _) { if name == s.known.eager { k.eager = true } }
+                if s.rows[a.to_u64()].tag == .App {
+                    let g = s.rows[a.to_u64()].first
+                    if s.rows[g.to_u64()].tag == .App {
+                        let c = s.rows[g.to_u64()].first
+                        if s.rows[c.to_u64()].tag == .Const && s.rows[c.to_u64()].first == s.known.eager { k.eager = true }
                     }
                 }
-                let ok = k.equal(s, have, want)?
+                let ok = equal_new(mut k, s, have, want)?
                 k.eager = old
                 if !ok { fail bad("argument has the wrong type") }
             }
@@ -695,12 +892,12 @@ priv fn projection_type(mut k: Machine, s: Store, name: u32, idx: u32, x: u32, i
     if k.arity(ty) != (fam.np + fam.ni).to_u64() { fail bad("invalid projection") }
     let c = k.intern(.Const(fam.ctors[0], us))?
     let r = k.type_of(s, c)?
-    let base = k.stack.len()
-    let _ = k.unpack(ty)
+    let base = k.stack.height
+    let _ = k.unpack(ty)?
     k.stack.truncate(base + fam.np.to_u64())
     let proof = s.legacy && k.is_prop(s, ty)?
     if !proof {
-        for i in 0..idx { k.stack.push(k.intern(.Proj(name, i, x))?) }
+        for i in 0..idx { k.stack.push(k.intern(.Proj(name, i, x))?)? }
         r = type_applied(mut k, s, r, base, (fam.np + idx).to_u64())?
     } else {
         r = type_applied(mut k, s, r, base, fam.np.to_u64())?
@@ -709,7 +906,7 @@ priv fn projection_type(mut k: Machine, s: Store, name: u32, idx: u32, x: u32, i
             if !is_pi(k, r) { fail bad("invalid projection") }
             let (t, _, _) = closure(k, r)
             let (_, b) = binder(s, t)
-            if (s.rows[b.to_u64()].mask & 1) != 0 {
+            if (s.mask_of(s.rows[b.to_u64()]) & 1) != 0 {
                 let d = k.domain(s, r)?
                 if !k.is_prop(s, d)? { fail bad("projection of data from a proof") }
             }

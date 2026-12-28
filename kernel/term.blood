@@ -2,19 +2,58 @@ namespace blean.kernel
 
 // A cleared table costs what was used, not what was reserved. One
 // declaration that needs a large table does not slow down the rest.
+// A large new table of zeros is only promised. If a page of it is read before
+// it is written, it first shows a page that all share, and the first write has
+// to put another one in its place. Every processor that runs a thread of this
+// process must then forget the old one, which takes far longer than the write.
+// A table of hashes is always read first. So give it its memory when it is new,
+// by one write to each page.
+priv const PAGE: u64 = 4096
+
+priv fn zeros(n: u64) -> Vec<u32> {
+    let v: Vec<u32> = Vec.filled(n, 0)
+    // Writing only zeros could be left out as having no effect.
+    let i: u64 = 0
+    while i < n { v[i] = 1; i += PAGE / 4 }
+    i = 0
+    while i < n { v[i] = 0; i += PAGE / 4 }
+    v
+}
+
+priv fn long_zeros(n: u64) -> Vec<u64> {
+    let v: Vec<u64> = Vec.filled(n, 0)
+    let i: u64 = 0
+    while i < n { v[i] = 1; i += PAGE / 8 }
+    i = 0
+    while i < n { v[i] = 0; i += PAGE / 8 }
+    v
+}
+
+// In an empty cell the key does not matter.
+priv fn empty_cells(n: u64) -> Vec<Cell> {
+    let v: Vec<Cell> = Vec.filled(n, Cell {})
+    let i: u64 = 0
+    while i < n { v[i].key = 1; i += PAGE / 16 }
+    v
+}
+
 pub struct Table {
-    keys: Vec<u64> = Vec.filled(1024, 0),
-    vals: Vec<u32> = Vec.filled(1024, 0),
+    cells: Vec<Cell> = Vec.filled(1024, Cell {}),
     used: Vec<u32> = [],
 }
 
+// A key beside its value plus one, so that a look at both reads one place in
+// memory. Without a value it is empty.
+@derive(Copy)
+pub struct Cell { key: u64 = 0, val: u32 = 0 }
+
+// How many entries it has room for before it grows is half of this.
+@inline
+pub fn Table.room(t: Table) -> u64 { t.cells.len() }
+
 pub fn Table.clear(mut t: Table) {
-    if t.vals.len() > 65536 {
-        t.keys = Vec.filled(1024, 0)
-        t.vals = Vec.filled(1024, 0)
-    } else {
-        for i in t.used { t.vals[i.to_u64()] = 0 }
-    }
+    if t.cells.len() > 65536 { t.cells = Vec.filled(1024, Cell {}) }
+    else { for i in t.used { t.cells[i.to_u64()].val = 0 } }
     t.used.clear()
 }
 
@@ -26,43 +65,47 @@ priv fn slot_of(key: u64, mask: u64) -> u64 {
 
 // The stored value, or NONE.
 pub fn Table.get(t: Table, key: u64) -> u32 {
-    let mask = t.vals.len() - 1
+    let mask = t.cells.len().wrapping_sub(1)
     let i = slot_of(key, mask)
-    while t.vals[i] != 0 {
-        if t.keys[i] == key { return t.vals[i] - 1 }
+    loop {
+        let c = t.cells[i]
+        if c.val == 0 { return NONE }
+        if c.key == key { return c.val - 1 }
         i = (i + 1) & mask
     }
-    NONE
 }
 
 pub fn Table.put(mut t: Table, key: u64, value: u32) {
-    let mask = t.vals.len() - 1
+    let mask = t.cells.len().wrapping_sub(1)
     let i = slot_of(key, mask)
-    while t.vals[i] != 0 {
-        if t.keys[i] == key { t.vals[i] = value + 1; return }
+    loop {
+        let c = t.cells[i]
+        if c.val == 0 { break }
+        if c.key == key { t.cells[i].val = value + 1; return }
         i = (i + 1) & mask
     }
-    t.keys[i] = key
-    t.vals[i] = value + 1
+    t.cells[i] = Cell { key, val: value + 1 }
     t.used.push(i.to_u32())
-    if t.used.len() * 2 > t.vals.len() { grow_table(mut t) }
+    if t.used.len() * 2 > t.cells.len() { grow_table(mut t) }
 }
 
 @cold
 priv fn grow_table(mut t: Table) {
-    let size = t.vals.len() * 4
-    let keys: Vec<u64> = Vec.filled(size, 0)
-    let vals: Vec<u32> = Vec.filled(size, 0)
-    for j in 0..t.used.len() {
-        let old = t.used[j].to_u64()
-        let i = slot_of(t.keys[old], size - 1)
-        while vals[i] != 0 { i = (i + 1) & (size - 1) }
-        keys[i] = t.keys[old]
-        vals[i] = t.vals[old]
-        t.used[j] = i.to_u32()
+    let size = t.cells.len() * 4
+    let cells = empty_cells(size)
+    let n: u64 = 0
+    // Going through the old places in order writes the new ones in order too, in
+    // four parts, since a place is the lower bits of a hash. In the order the
+    // entries came, a large table would wait for memory at each one.
+    for c in t.cells {
+        if c.val == 0 { continue }
+        let i = slot_of(c.key, size - 1)
+        while cells[i].val != 0 { i = (i + 1) & (size - 1) }
+        cells[i] = c
+        t.used[n] = i.to_u32()
+        n += 1
     }
-    t.keys = move keys
-    t.vals = move vals
+    t.cells = move cells
 }
 
 @inline
@@ -130,6 +173,8 @@ pub struct Checker {
     deepest: u32 = DEPTH,
     // Compare the arguments of an application last first.
     back: bool = false,
+    // Whether the fast kernel has checked the types in this inductive block.
+    typed: bool = false,
 }
 
 pub const FUEL: u64 = 4000000000
@@ -202,18 +247,18 @@ pub fn Checker.enter(mut k: Checker) fails { Problem } {
 
 @inline
 pub fn Checker.at(k: Checker, s: Store, t: u32) -> Node {
-    if t < k.base { s.rows[t.to_u64()].node } else { k.nodes[(t - k.base).to_u64()] }
+    if t < k.base { s.term(t) } else { k.nodes[(t - k.base).to_u64()] }
 }
 
 @inline
 pub fn Checker.flags(k: Checker, s: Store, t: u32) -> u32 {
-    if t < k.base { s.rows[t.to_u64()].loose } else { k.loose[(t - k.base).to_u64()] }
+    if t < k.base { s.flags_at(t.to_u64()) } else { k.loose[(t - k.base).to_u64()] }
 }
 
 pub fn Checker.node(mut k: Checker, s: Store, n: Node) -> u32 fails { Problem } {
     let shared = match n {
         .App(a, b) | .Lam(a, b) | .Pi(a, b) => a < k.base && b < k.base,
-        .Let(a, b, c) => a < k.base && b < k.base && c < k.base,
+        .Let(a, b, c) | .Have(a, b, c) => a < k.base && b < k.base && c < k.base,
         .Proj(_, _, e) => e < k.base,
         .Local(_) => false,
         .Nat(i) => i < BIG || (i - BIG).to_u64() < s.nats.len(),
@@ -235,7 +280,7 @@ pub fn Checker.node(mut k: Checker, s: Store, n: Node) -> u32 fails { Problem } 
     }
     let flags = match n {
         .App(a, b) | .Lam(a, b) | .Pi(a, b) => flags_of(n, k.flags(s, a), k.flags(s, b), 0),
-        .Let(a, b, c) => flags_of(n, k.flags(s, a), k.flags(s, b), k.flags(s, c)),
+        .Let(a, b, c) | .Have(a, b, c) => flags_of(n, k.flags(s, a), k.flags(s, b), k.flags(s, c)),
         .Proj(_, _, e) => k.flags(s, e),
         .Sort(l) => if k.level_open(s, l) { HAS_LEVELS } else { 0 },
         .Const(_, us) => {
@@ -499,11 +544,11 @@ priv fn substitute(mut k: Checker, s: Store, t: u32, d: u32, base: u64, n: u64) 
             let y = substitute(mut k, s, b, d + 1, base, n)?
             k.node(s, .Pi(x, y))?
         },
-        .Let(a, b, c) => {
+        .Let(a, b, c) | .Have(a, b, c) => {
             let x = substitute(mut k, s, a, d, base, n)?
             let y = substitute(mut k, s, b, d, base, n)?
             let z = substitute(mut k, s, c, d + 1, base, n)?
-            k.node(s, .Let(x, y, z))?
+            k.node(s, local_binding(node is .Have(_, _, _), x, y, z))?
         },
         .Proj(a, i, e) => {
             let x = substitute(mut k, s, e, d, base, n)?
@@ -553,11 +598,11 @@ priv fn abstracted(mut k: Checker, s: Store, t: u32, d: u32) -> u32 fails { Prob
             let y = abstracted(mut k, s, b, d + 1)?
             k.node(s, .Pi(x, y))?
         },
-        .Let(a, b, c) => {
+        .Let(a, b, c) | .Have(a, b, c) => {
             let x = abstracted(mut k, s, a, d)?
             let y = abstracted(mut k, s, b, d)?
             let z = abstracted(mut k, s, c, d + 1)?
-            k.node(s, .Let(x, y, z))?
+            k.node(s, local_binding(node is .Have(_, _, _), x, y, z))?
         },
         .Proj(a, i, e) => {
             let x = abstracted(mut k, s, e, d)?
@@ -573,21 +618,57 @@ priv fn abstracted(mut k: Checker, s: Store, t: u32, d: u32) -> u32 fails { Prob
 // Close a term over variables, outermost first, with Pi or lambda.
 pub fn Checker.bind(mut k: Checker, s: Store, pi: bool, vars: Vec<u32>, body: u32) -> u32 fails { Problem } {
     if vars.is_empty() { return body }
+    k.bind_after(s, pi, [], [], vars, body)?
+}
+
+// The same over `first` and then `vars`, given what `types_over` says of
+// `first`.
+pub fn Checker.bind_after(mut k: Checker, s: Store, pi: bool, first: Vec<u32>, types: Vec<u32>, vars: Vec<u32>, body: u32)
+    -> u32 fails { Problem } {
     k.memo.clear()
-    for i in 0..vars.len() {
-        if k.at(s, vars[i]) is .Local(x) { k.spot[x.to_u64()] = i.to_u32() + 1 }
-    }
-    let n = vars.len()
-    let r = abstracted(mut k, s, body, n.to_u32())?
-    let i = n
+    let n = first.len()
+    in_scope(mut k, s, first, 0)
+    in_scope(mut k, s, vars, n)
+    let r = abstracted(mut k, s, body, (n + vars.len()).to_u32())?
+    let i = vars.len()
     while i > 0 {
         i -= 1
-        let .Local(x) = k.at(s, vars[i]) else { fail bad("not a variable") }
-        let ty = abstracted(mut k, s, k.locals[x.to_u64()], i.to_u32())?
+        let ty = type_over(mut k, s, vars[i], n + i)?
         r = k.node(s, if pi { Node.Pi(ty, r) } else { Node.Lam(ty, r) })?
     }
-    for v in vars { if k.at(s, v) is .Local(x) { k.spot[x.to_u64()] = 0 } }
+    i = n
+    while i > 0 {
+        i -= 1
+        r = k.node(s, if pi { Node.Pi(types[i], r) } else { Node.Lam(types[i], r) })?
+    }
+    out_of_scope(mut k, s, first)
+    out_of_scope(mut k, s, vars)
     r
+}
+
+// The types of variables, each closed over the variables before it.
+pub fn Checker.types_over(mut k: Checker, s: Store, vars: Vec<u32>) -> Vec<u32> fails { Problem } {
+    let types: Vec<u32> = []
+    k.memo.clear()
+    in_scope(mut k, s, vars, 0)
+    for i in 0..vars.len() { types.push(type_over(mut k, s, vars[i], i)?) }
+    out_of_scope(mut k, s, vars)
+    types
+}
+
+priv fn type_over(mut k: Checker, s: Store, v: u32, i: u64) -> u32 fails { Problem } {
+    let .Local(x) = k.at(s, v) else { fail bad("not a variable") }
+    abstracted(mut k, s, k.locals[x.to_u64()], i.to_u32())?
+}
+
+priv fn in_scope(mut k: Checker, s: Store, vars: Vec<u32>, from: u64) {
+    for i in 0..vars.len() {
+        if k.at(s, vars[i]) is .Local(x) { k.spot[x.to_u64()] = (from + i).to_u32() + 1 }
+    }
+}
+
+priv fn out_of_scope(mut k: Checker, s: Store, vars: Vec<u32>) {
+    for v in vars { if k.at(s, v) is .Local(x) { k.spot[x.to_u64()] = 0 } }
 }
 
 // A declaration's type or value at the given universe levels.
@@ -608,7 +689,8 @@ priv fn instantiate(mut k: Checker, s: Store, t: u32, params: u32, us: u32, id: 
     let hit = k.instances.get(key)
     if hit != NONE { return hit }
     k.enter()?
-    let r = match k.at(s, t) {
+    let node = k.at(s, t)
+    let r = match node {
         .Sort(l) => { let x = level_instance(mut k, s, l, params, us)?; k.node(s, .Sort(x))? },
         .Const(name, ls) => {
             let out: Vec<u32> = []
@@ -633,11 +715,11 @@ priv fn instantiate(mut k: Checker, s: Store, t: u32, params: u32, us: u32, id: 
             let y = instantiate(mut k, s, b, params, us, id)?
             k.node(s, .Pi(x, y))?
         },
-        .Let(a, b, c) => {
+        .Let(a, b, c) | .Have(a, b, c) => {
             let x = instantiate(mut k, s, a, params, us, id)?
             let y = instantiate(mut k, s, b, params, us, id)?
             let z = instantiate(mut k, s, c, params, us, id)?
-            k.node(s, .Let(x, y, z))?
+            k.node(s, local_binding(node is .Have(_, _, _), x, y, z))?
         },
         .Proj(a, i, e) => {
             let x = instantiate(mut k, s, e, params, us, id)?
@@ -729,6 +811,10 @@ priv fn identical(mut k: Checker, s: Store, a: u32, b: u32) -> bool fails { Prob
         },
         .Let(x, y, z) => {
             let .Let(u, v, w) = k.at(s, b) else { return false }
+            identical(mut k, s, x, u)? && identical(mut k, s, y, v)? && identical(mut k, s, z, w)?
+        },
+        .Have(x, y, z) => {
+            let .Have(u, v, w) = k.at(s, b) else { return false }
             identical(mut k, s, x, u)? && identical(mut k, s, y, v)? && identical(mut k, s, z, w)?
         },
         .Proj(m, i, x) => {

@@ -39,6 +39,27 @@ priv fn power(a: std.bigint.BigInt, b: std.bigint.BigInt) -> Option<std.bigint.B
     .Some(a.pow(e.to_u32()))
 }
 
+// Lean computes no numeral of more bytes than this. It estimates the size of a
+// power or a left shift before it computes one, and refuses what is too large.
+// The same terms are refused here.
+priv const LARGEST: u64 = 134217728
+
+// A number takes whole words, at least one.
+priv fn bytes_of(x: std.bigint.BigInt) -> u64 { 8 * std.num.max((x.bit_len() + 63) / 64, 1) }
+
+priv fn refuses(op: u32, a: std.bigint.BigInt, b: std.bigint.BigInt) -> bool {
+    if op != 3 && (op != 12 || a.is_zero()) { return false }
+    let .Some(n) = small(b) else { return true }
+    if n > 4294967295 { return true }
+    if op == 12 { return bytes_of(a) + n / 8 + 1 > LARGEST }
+    a.bit_len() > 1 && n != 0 && bytes_of(a) > LARGEST / n
+}
+
+// A short attempt may ask what Lean would not, so there it settles nothing.
+priv fn refused(attempt: bool) -> Problem {
+    if attempt { limit("literal size") } else { bad("Lean computes no numeral of this size") }
+}
+
 // Steps to charge for an operation, before doing it: about the number of
 // limbs it touches. Without this a few huge numbers would cost nothing.
 priv fn effort(op: u32, a: std.bigint.BigInt, b: std.bigint.BigInt) -> u64 {
@@ -156,6 +177,7 @@ pub fn Checker.native_step(mut k: Checker, s: Store, t: u32) -> u32 fails { Prob
         }
     }
     let (x, y) = (k.big(s, a), k.big(s, b))
+    if refuses(op, x, y) { fail refused(k.back) }
     k.steps += effort(op, x, y)
     if k.steps > k.fuel { fail limit("declaration work") }
     let r = compute(op, x, y)?
@@ -180,8 +202,10 @@ pub fn Checker.outgrows(mut k: Checker, s: Store, t: u32, u: u32) -> bool fails 
     let a = literal(mut k, s, x)?
     if a == NONE { return false }
     let b = literal(mut k, s, y)?
-    if b == NONE || k.big(s, n).bit_len() > MAX_BITS { return false }
-    exceeds(op, k.big(s, a), k.big(s, b))
+    if b == NONE { return false }
+    let (p, q) = (k.big(s, a), k.big(s, b))
+    if refuses(op, p, q) { fail refused(k.back) }
+    k.big(s, n).bit_len() <= MAX_BITS && exceeds(op, p, q)
 }
 
 // Whether a power (3) or left shift (12) is certainly 2^MAX_BITS or more.
@@ -221,6 +245,13 @@ test "literal operations agree with Lean at the edges" {
     assert compute(12, n(0), huge)? == n(0)
     assert compute(3, n(1), huge)? == n(1)
     assert power(n(2), huge) is .None
+    // Lean 4.37 and 4.38 compute the first of each pair and refuse the second.
+    let wide = std.bigint.BigInt.one().shl(65)
+    assert !refuses(3, n(2), n(16777216)) && refuses(3, n(2), n(16777217))
+    assert !refuses(3, wide, n(8388608)) && refuses(3, wide, n(8388609))
+    assert !refuses(3, n(1), n(4294967295)) && refuses(3, n(1), n(4294967296)) && refuses(3, n(0), huge)
+    assert !refuses(12, n(1), n(1073741759)) && refuses(12, n(1), n(1073741760))
+    assert !refuses(12, n(0), huge) && refuses(12, n(1), huge) && !refuses(2, huge, huge)
     assert exceeds(3, n(2), huge) && exceeds(3, n(3), n(MAX_BITS)) && exceeds(12, n(1), huge)
     assert !exceeds(3, n(1), huge) && !exceeds(3, n(0), huge) && !exceeds(12, n(0), huge)
     assert !exceeds(3, n(2), n(MAX_BITS - 1)) && exceeds(3, n(2), n(MAX_BITS))

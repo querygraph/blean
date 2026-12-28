@@ -1,0 +1,62 @@
+namespace blean.kernel
+
+test "an argument waits if its head may reduce or if it is large, and no other does" {
+    let s = Store.new(true)
+    let c = s.append(.Const(s.name(Component { parent: 0, text: "c", number: .None })?, 0))?
+    let k = Machine { fence: MACHINE_FUEL }
+    k.reset(s)
+    let ty = k.intern(.Sort(0))?
+    // The variables 0, 1 and 2 are a function, a variable and an application of that.
+    let fun = s.append(.Lam(c, s.append(.Var(0))?))?
+    let id = k.intern(.Lam(fun, 0))?
+    let y = take_local(mut k, ty)?
+    let z = k.join_one(y, y)?
+    k.stack.hold([z, y, id])?
+    let f = Frame { at: 2, context: 0, term: c, env: 0, origin: 0 }
+    let (f0, y1, z2) = (s.append(.Var(0))?, s.append(.Var(1))?, s.append(.Var(2))?)
+    assert k.delay(s, f0, f)? == id && k.delay(s, y1, f)? == y && k.delay(s, z2, f)? == z
+
+    // Built: what only a definition, a recursor or a projection could reduce.
+    let field = s.append(.Proj(7, 1, y1))?
+    let v = k.delay(s, field, f)?
+    assert k.at(v) == .Proj(7, 1, y)
+    assert k.at(k.delay(s, s.append(.Proj(7, 0, field))?, f)?) == .Proj(7, 0, v)
+    for h in [c, y1, z2, field] {
+        for a in [c, y1, z2, field] {
+            let x = k.delay(s, s.append(.App(h, a))?, f)?
+            assert x == k.join_one(k.delay(s, h, f)?, k.delay(s, a, f)?)?
+        }
+    }
+    // Waiting: a function or a let at the head, and a let itself.
+    let bound = s.append(.Let(c, y1, s.append(.Var(0))?))?
+    let waits = [s.append(.App(f0, y1))?, s.append(.App(fun, y1))?, s.append(.App(bound, y1))?, bound]
+    for t in waits {
+        let x = k.delay(s, t, f)?
+        assert k.at(x) is .Thunk(_, _)
+        assert k.force(s, x)? == (if t == waits[2] { z } else { y })
+        // It does not keep what it is part of from being built.
+        assert k.at(k.delay(s, s.append(.App(c, t))?, f)?) == k.at(k.join_one(k.delay(s, c, f)?, x)?)
+        assert k.at(k.delay(s, s.append(.Proj(7, 0, t))?, f)?) == .Proj(7, 0, x)
+    }
+    // Only as much as the limit allows is built at once. Count in
+    // blocks of 64, then in ones. The test has a smaller stack than
+    // a checker thread, and the size counts both uses of a shared term.
+    let block = c
+    for _ in 0..6 { block = s.append(.App(block, block))? }
+    assert s.rows[block.to_u64()].size() == 64
+    for wrap in [false, true] {
+        let t = y1
+        let n: u32 = 1
+        while n + 64 < PLAIN_SIZE.to_u32() {
+            t = s.append(.App(block, t))?
+            n += 64
+        }
+        while n < PLAIN_SIZE.to_u32() {
+            if wrap { t = s.append(.Proj(7, 0, t))?; n += 1 } else { t = s.append(.App(c, t))?; n += 1 }
+        }
+        assert s.rows[t.to_u64()].size() == PLAIN_SIZE
+        assert !(k.at(k.delay(s, t, f)?) is .Thunk(_, _))
+        t = if wrap { s.append(.Proj(7, 0, t))? } else { s.append(.App(c, t))? }
+        assert k.at(k.delay(s, t, f)?) is .Thunk(_, _)
+    }
+}

@@ -74,10 +74,14 @@ priv fn typed(mut k: Checker, s: Store, t: u32, check: bool) -> u32 fails { Prob
             while i > 0 { i -= 1; r = k.imax(s, us[i], r) }
             k.node(s, .Sort(r))?
         },
-        .Let(_, _, _) => {
+        .Let(_, _, _) | .Have(_, _, _) => {
             let e = t
             let n: u64 = 0
-            while k.at(s, e) is .Let(a, v, b) {
+            loop {
+                let (a, v, b) = match k.at(s, e) {
+                    .Let(a, v, b) | .Have(a, v, b) => (a, v, b),
+                    _ => { break },
+                }
                 let value = k.subst(s, v, base, n)?
                 if check {
                     let want = k.subst(s, a, base, n)?
