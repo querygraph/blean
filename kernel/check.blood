@@ -226,60 +226,67 @@ priv fn batch_size(tasks: u64, workers: u64) -> u64 {
 // straight to the reference kernel, which stops at the first error.
 priv const PATIENCE: u64 = 20000000
 
-// The first pass lets the fast kernel check declarations. Whatever does
-// not pass is only noted. The second pass gives those tasks to the
-// reference kernel, on a store where equal terms have equal ids.
-priv fn work(move j: Job) -> Outcome {
-    let Job { work } = move j
-    let out = Outcome {}
-    work.with({ w =>
-        let k = Checker {}
-        let m = Machine {}
-        let second: u64 = 0
-        let total = if w.mode.reference { w.chosen.len() } else { w.store.tasks.len() }
-        // Neighbours share definitions, so a worker takes a run of tasks.
-        // The reference kernel shares nothing and takes them one by one.
-        let run: u64 = if w.mode.reference { 1 } else { w.grain }
-        let parts = w.ends.len()
-        let part = parts
-        let helping = false
-        let i: u64 = 0
-        let stop: u64 = 0
-        loop {
+// Both passes report the earliest failure in file order. Later workers
+// can see it immediately even when they finish in a different order.
+priv fn report(w: Work, mut out: Outcome, at: u64, name: str, message: str, declined: bool) {
+    if at < out.at { out.at = at; out.message = "$name: $message"; out.declined = declined }
+    let seen = w.store.failed[0].load(.Relaxed)
+    while at < seen {
+        let (old, ok) = w.store.failed[0].compare_exchange(seen, at, .Relaxed, .Relaxed)
+        if ok { break }
+        seen = old
+    }
+}
+
+// The reference pass needs only a Checker. In particular, retrying a
+// single declaration does not allocate any of the fast worker's tables.
+priv fn reference_work(w: Work, mut out: Outcome) {
+    let k = Checker {}
+    loop {
+        let i = w.next.fetch_add(1, .Relaxed)
+        if i >= w.chosen.len() { break }
+        if i > 0 { w.first.wait() }
+        defer { if i == 0 { w.first.count_down() } }
+        let at = w.chosen[i]
+        // Only this pass visits the chosen tasks in file order.
+        if at > w.store.failed[0].load(.Relaxed) { break }
+        out.tasks += 1
+        let t = w.store.tasks[at]
+        k.typed = false
+        try { k.decide(w.store, t)? } catch {
+            Problem { why } => {
+                let Reason { message, declined } = why.take()
+                report(w, mut out, at, w.store.label(task_name(w.store, t)), message, declined)
+            },
+        }
+    }
+}
+
+// Claim the first run before building the machine. A short file can
+// finish while some of the requested threads are still starting.
+priv fn fast_work(w: Work, mut out: Outcome) {
+    let parts = w.ends.len()
+    let part = parts
+    let helping = false
+    let (i, stop) = take_run(w, mut part, mut helping)
+    if i >= stop { return }
+    let k = Checker {}
+    let m = Machine {}
+    let second: u64 = 0
+    loop {
+        while i < stop {
+            let at = if parts == 0 { i } else { w.order[i].to_u64() }
             i += 1
-            if i >= stop {
-                if parts == 0 {
-                    i = w.next.fetch_add(run, .Relaxed)
-                    if i >= total { break }
-                    stop = std.num.min(i + run, total)
-                } else {
-                    let (start, end) = take_run(w, mut part, mut helping)
-                    i = start
-                    stop = end
-                    if i == stop { break }
-                }
-            }
-            if w.mode.reference && i > 0 { w.first.wait() }
-            defer { if w.mode.reference && i == 0 { w.first.count_down() } }
-            let at = if w.mode.reference { w.chosen[i] } else if parts == 0 { i } else { w.order[i].to_u64() }
-            if at > w.store.failed[0].load(.Relaxed) {
-                // Only the reference pass is sorted by file position.
-                if w.mode.reference { break }
-                out.tasks += 1
+            out.tasks += 1
+            if at > w.store.failed[0].load(.Relaxed) || w.wasted.load(.Relaxed) > PATIENCE {
                 out.left.push(at)
                 continue
             }
-            out.tasks += 1
-            if !w.mode.reference && w.wasted.load(.Relaxed) > PATIENCE { out.left.push(at); continue }
-            if !w.mode.reference && w.repeated[at] { continue }
+            if w.repeated[at] { continue }
             let t = w.store.tasks[at]
             m.task_at = at
             try {
-                if w.mode.reference {
-                    // This pass relies on nothing.
-                    k.typed = false
-                    k.decide(w.store, t)?
-                } else if w.store.legacy {
+                if w.store.legacy {
                     if decide_old(mut m, mut k, w.store, t)? { second += 1 }
                 } else if !accepts(mut m, w.store, t)? {
                     k.typed = has_types(mut m, w.store, t)?
@@ -289,26 +296,29 @@ priv fn work(move j: Job) -> Outcome {
                 Problem { why } => {
                     let Reason { message, declined } = why.take()
                     let name = w.store.label(task_name(w.store, t))
-                    if !w.mode.reference {
-                        m.ready = false
-                        let _ = w.wasted.fetch_add(steps(m).to_u64() + 1000000, .Relaxed)
-                        out.left.push(at)
-                        if w.mode.notes { out.notes = "${out.notes}$name: $message\n" }
-                        // A limit is an ordinary reason to need the reference
-                        // kernel. Only an apparent error may pause later work.
-                        if declined || w.mode.resumed { continue }
-                    }
-                    if at < out.at { out.at = at; out.message = "$name: $message"; out.declined = declined }
-                    let seen = w.store.failed[0].load(.Relaxed)
-                    while at < seen {
-                        let (old, ok) = w.store.failed[0].compare_exchange(seen, at, .Relaxed, .Relaxed)
-                        if ok { break }
-                        seen = old
-                    }
+                    m.ready = false
+                    let _ = w.wasted.fetch_add(steps(m).to_u64() + 1000000, .Relaxed)
+                    out.left.push(at)
+                    if w.mode.notes { out.notes = "${out.notes}$name: $message\n" }
+                    // A limit is an ordinary reason to need the reference
+                    // kernel. Only an apparent error may pause later work.
+                    if !declined && !w.mode.resumed { report(w, mut out, at, name, message, declined) }
                 },
             }
         }
-        if w.mode.notes && second > 0 { out.notes = "${out.notes}decided again at once: $second\n" }
+        let (start, end) = take_run(w, mut part, mut helping)
+        i = start
+        stop = end
+        if i >= stop { break }
+    }
+    if w.mode.notes && second > 0 { out.notes = "${out.notes}decided again at once: $second\n" }
+}
+
+priv fn work(move j: Job) -> Outcome {
+    let Job { work } = move j
+    let out = Outcome {}
+    work.with({ w =>
+        if w.mode.reference { reference_work(w, mut out) } else { fast_work(w, mut out) }
     })
     work.release()
     out
@@ -512,6 +522,10 @@ priv const SHARE: u64 = 4
 // could be started.
 priv fn take_run(w: Work, mut part: u64, mut helping: bool) -> (u64, u64) {
     let parts = w.ends.len()
+    if parts == 0 {
+        let i = w.next.fetch_add(w.grain, .Relaxed)
+        return (i, std.num.min(i + w.grain, w.store.tasks.len()))
+    }
     let cursors = w.cursors.view_of()
     loop {
         if part == parts {

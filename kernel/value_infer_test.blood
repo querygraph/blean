@@ -85,3 +85,126 @@ test "a domain is compared unless the type has the same term with the same value
     let refused = try { !fits_type(mut k, s, t, 0, [], ty, 0, [])? } catch { Problem { .. } => true }
     assert refused
 }
+
+// A binder needs both the domain and the level of its type. The value
+// of a variable can still be delayed when we ask for its type.
+test "simple binder domains still need a sort before forcing" {
+    for legacy in [false, true] { simple_domains(legacy)? }
+}
+
+@inline(never)
+priv fn simple_domains(legacy: bool) fails { Problem } {
+    let k = Machine { fence: MACHINE_FUEL }
+    let s = Store.new(legacy)
+    let prop = s.append(.Sort(0))?
+    let var = s.append(.Var(0))?
+    let a = s.name(Component { parent: 0, text: "A", number: .None })?
+    let p = s.name(Component { parent: 0, text: "p", number: .None })?
+    let _ = s.declare(Decl { name: a, kind: .Axiom, params: 0, ty: prop })?
+    let ty = s.append(.Const(a, 0))?
+    let _ = s.declare(Decl { name: p, kind: .Axiom, params: 0, ty })?
+    let proof = s.append(.Const(p, 0))?
+    let domain = s.append(.Let(prop, ty, var))?
+    let other = s.append(.Let(ty, proof, var))?
+    for check in [false, true] {
+        k.reset(s)
+        k.limit = 2
+        let x = k.intern(.Thunk(domain, 0))?
+        let y = k.intern(.Thunk(other, 0))?
+        let v = k.intern(.Const(a, 0))?
+        let u = k.intern(.Sort(0))?
+        k.stack.push(x)?
+        let f = enter_with(mut k, s, var, 0, 0, 1)?
+        assert infer_domain(mut k, s, prop, f, check)? == (1u32, u)
+        assert infer_domain(mut k, s, ty, f, check)? == (0u32, v)
+        assert infer_domain(mut k, s, var, f, check)? == (0u32, v)
+        k.stack.put(0, y)
+        for t in [proof, var] {
+            let rejected = try { let _ = infer_domain(mut k, s, t, f, check)?; false }
+                catch { Problem { why } => !why.view().declined }
+            assert rejected
+        }
+        assert k.recs[y.to_u64()].memo.core == 0
+    }
+}
+
+// A lambda that the caller entered can already be at the stack end.
+// Give the two sides identical stored domains and independent captures.
+test "checking an entered lambda keeps its own near and distant variables" {
+    let s = Store.new(false)
+    let prop = s.append(.Sort(0))?
+    let a = s.name(Component { parent: 0, text: "A", number: .None })?
+    let b = s.name(Component { parent: 0, text: "B", number: .None })?
+    let _ = s.declare(Decl { name: a, kind: .Axiom, params: 0, ty: prop })?
+    let _ = s.declare(Decl { name: b, kind: .Axiom, params: 0, ty: prop })?
+    let k = Machine { fence: MACHINE_FUEL }
+    k.reset(s)
+    k.reset(s)
+    k.limit = 2
+    let x = k.intern(.Const(a, 0))?
+    let y = k.intern(.Const(b, 0))?
+    let first = s.append(.Var(1))?
+    for i in [0u32, 1, 61, 62, 63, 64, 103] {
+        // fun (h : X) (_ : X) => h against (Y -> Y -> Y).
+        let u = s.append(.Var(i))?
+        let v = s.append(.Var(i + 1))?
+        let w = s.append(.Var(i + 2))?
+        let lam = s.append(.Lam(u, s.append(.Lam(v, first))?))?
+        let pi = s.append(.Pi(u, s.append(.Pi(v, w))?))?
+        for a0 in [x, y] {
+            let n = i.to_u64() + 1
+            k.stack.clear()
+            // An off-by-one read in the capture would choose the other type.
+            k.stack.hold(Vec.filled(n, if a0 == x { y } else { x }))?
+            k.stack.put(0, a0)
+            let frame = enter_with(mut k, s, lam, 0, 0, n)?
+            let first_env = k.close(s, lam, frame)?
+            for b0 in [x, y] {
+                k.stack.clear()
+                k.stack.hold(Vec.filled(n, if b0 == x { y } else { x }))?
+                k.stack.put(0, b0)
+                let other = enter_with(mut k, s, pi, 0, 0, n)?
+                let second_env = k.close(s, pi, other)?
+                let want = k.intern(.Pi(pi, second_env))?
+                for spare in [false, true] {
+                    k.stack.clear()
+                    let f = enter(mut k, s, lam, first_env)?
+                    if spare { k.stack.push(y)? }
+                    let before = k.stack.height
+                    assert k.check(s, lam, f, want)? == (a0 == b0)
+                    assert k.stack.height == before && k.active.is_empty()
+                    assert variable(k, s, f, i)? == a0
+                    if spare { assert k.place(before - 1) == y }
+                }
+            }
+        }
+    }
+}
+
+// Only three slots remain. Checking the first argument needs a local,
+// and the type of the third argument must still see the second one.
+test "a lambda can use the slots of later arguments while it is checked" {
+    let s = Store.new(false)
+    let u = s.node(.Sort(s.level(.Succ(0))))?
+    let a = an_axiom(mut s, "A", u)?
+    let b = an_axiom(mut s, "B", u)?
+    let x = an_axiom(mut s, "x", a)?
+    let y = an_axiom(mut s, "y", b)?
+    let v = s.node(.Var(0))?
+    let arg = s.node(.Lam(a, v))?
+    let rest = s.node(.Pi(u, s.node(.Pi(v, s.node(.Var(1))?))?))?
+    let f = an_axiom(mut s, "f", s.node(.Pi(s.node(.Pi(a, a))?, rest))?)?
+    let k = Machine {}
+    prepare_machine(mut k, s)
+    let ty = value_in(mut k, s, b)?
+    let h = k.join_one(value_in(mut k, s, f)?, value_in(mut k, s, arg)?)?
+    let g = k.join_one(h, ty)?
+    let good = k.join_one(g, value_in(mut k, s, y)?)?
+    let wrong = k.join_one(g, value_in(mut k, s, x)?)?
+    k.stack.hold(Vec.filled(PLACES - 3, ty))?
+    assert verify(mut k, s, good)? == ty
+    assert k.stack.height == PLACES - 3 && !k.stack.full
+    let refused = try { let _ = verify(mut k, s, wrong)?; false }
+        catch { Problem { why } => !why.view().declined }
+    assert refused && !k.stack.full
+}

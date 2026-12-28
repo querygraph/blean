@@ -529,7 +529,19 @@ pub fn Machine.reset(mut k: Machine, s: Store) {
         k.level_memo = Vec.filled(1024, Cell {})
         k.list_memo = Vec.filled(LIST_PLACES, 0)
         k.top = k.open_cells
-    } else if k.open == 1 {
+        k.contexts = [(0, 0)]
+        k.proofs = long_zeros(s.decls.len())
+        k.projectors = long_zeros(s.decls.len())
+        k.copies.start()
+        for o in OPERATIONS { k.ops.push(s.child(s.known.nat, o)) }
+        // All caches are already empty. Start the first session without
+        // writing every slot a second time.
+        k.keys.push(.Var(0))
+        k.session = 1
+        k.ready = true
+        return
+    }
+    if k.open == 1 {
         // The first session is over. From here on there is a closed part.
         // With room for as much again, the first open value does not copy it.
         k.open = OPEN.to_u64()
@@ -567,19 +579,13 @@ pub fn Machine.reset(mut k: Machine, s: Store) {
     k.types.clear()
     k.checked.clear()
     k.context_envs.clear()
-    if k.ops.is_empty() || worn(k) {
+    if worn(k) {
         k.levels = Levels {}
         k.lists = Lists {}
         k.contexts = [(0, 0)]
         k.context_ids.clear()
         for x in mut k.level_memo { x.val = 0 }
         for i in 0..LIST_PLACES { k.list_memo[i] = 0 }
-    }
-    if k.ops.is_empty() {
-        k.proofs = long_zeros(s.decls.len())
-        k.projectors = long_zeros(s.decls.len())
-        k.copies.start()
-        for o in OPERATIONS { k.ops.push(s.child(s.known.nat, o)) }
     }
     forget_open(mut k)
     k.ready = true

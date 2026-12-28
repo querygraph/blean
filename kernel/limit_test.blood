@@ -3,6 +3,76 @@ namespace blean.kernel
 // Limits of the machine, and what is left as it was when one is reached.
 // These tests are by Astra, from a review of the machine.
 
+test "a spent guess can skip an argument only if a later body drops it" {
+    let s = Store.new(false)
+    let ty = an_axiom(mut s, "T", s.node(.Sort(s.level(.Succ(0))))?)?
+    let a = an_axiom(mut s, "a", ty)?
+    let b = an_axiom(mut s, "b", ty)?
+    let arrow = s.node(.Pi(ty, ty))?
+    let x = s.node(.Var(0))?
+    let op = an_axiom(mut s, "op", arrow)?
+    let extra = s.node(.App(op, x))?
+    let drop = a_definition(mut s, "drop", arrow, s.node(.Lam(ty, a))?, 1)?
+    let pass = a_definition(mut s, "pass", arrow, s.node(.Lam(ty, s.node(.App(drop, extra))?))?, 2)?
+    let keep = a_definition(mut s, "keep", arrow, s.node(.Lam(ty, extra))?, 1)?
+    let ty2 = s.node(.Pi(ty, arrow))?
+    let last = a_definition(mut s, "last", ty2, s.node(.Lam(ty, s.node(.Lam(ty, x))?))?, 1)?
+    let part = s.node(.App(last, a))?
+    let indirect = a_definition(mut s, "indirect", arrow, s.node(.Lam(ty, s.node(.App(part, x))?))?, 2)?
+    let k = Machine {}
+    prepare_machine(mut k, s)
+    let u = value_in(mut k, s, a)?
+    let v = value_in(mut k, s, b)?
+    for t in [pass, keep, part, indirect] {
+        let f = value_in(mut k, s, t)?
+        let p = k.join_one(f, u)?
+        let q = k.join_one(f, v)?
+        k.cut.put(either(p, q), 1)
+        let d = k.unfolds(s, p)
+        assert d != NONE
+        if t == pass {
+            // The two links need two steps. A short allowance cannot
+            // result in an answer, nor leave the applications joined.
+            let fence = k.fence
+            stop_at(mut k, steps(k) + 1)
+            let stopped = false
+            try { let _ = long_probe(mut k, s, p, q)? } catch {
+                Problem { why } => { stopped = why.view().declined },
+            }
+            assert stopped && k.left == -1 && k.root(p) != k.root(q)
+            stop_at(mut k, fence)
+            let paid = steps(k)
+            assert long_probe(mut k, s, p, q)? && steps(k) == paid + 2
+        }
+        assert erased_argument(mut k, s, p, q, d)? == (t == pass)
+        assert k.equal(s, p, q)? == (t == pass)
+        if t == pass { assert k.recs[p.to_u64()].memo.delta == 0 }
+    }
+    assert !k.equal(s, u, v)?
+}
+
+test "discarding a value cannot discard the universe of its head" {
+    let s = Store.new(true)
+    let u = a_name(mut s, "u")?
+    let l = s.level(.Param(u))
+    let one = s.level(.Succ(0))
+    let ty = an_axiom(mut s, "A", s.node(.Sort(one))?)?
+    let a = an_axiom(mut s, "a", ty)?
+    let name = a_name(mut s, "toSort")?
+    let body = s.node(.Lam(ty, s.node(.Sort(l))?))?
+    let arrow = s.node(.Pi(ty, s.node(.Sort(s.level(.Succ(l))))?))?
+    let d = s.declare(Decl { name, kind: .Def, params: s.list([u]), ty: arrow, body, height: 1 })?
+    let p = s.node(.App(s.node(.Const(name, s.list([0])))?, a))?
+    let q = s.node(.App(s.node(.Const(name, s.list([one])))?, a))?
+    let k = Machine {}
+    prepare_machine(mut k, s)
+    let left = value_in(mut k, s, p)?
+    let right = value_in(mut k, s, q)?
+    k.cut.put(either(left, right), 1)
+    assert !erased_argument(mut k, s, left, right, d)?
+    assert !k.equal(s, left, right)?
+}
+
 // Unforced nested lets charge exactly once per let. Fail with a nonempty
 // caller stack and with work already paid, including a nested rethrow.
 test "a guess given up leaves the caller as it was and bills its work" {
@@ -169,4 +239,70 @@ test "a domain is checked before it is evaluated" {
         Problem { why } => { normal = !why.view().declined && why.view().message == "let value has the wrong type"; limited = why.view().declined }
     }
     assert normal && !limited
+}
+
+test "a discarded argument through definitions in the short reference attempt" {
+    let s = Store.new(false)
+    let u = s.node(.Sort(s.level(.Succ(0))))?
+    let ty = an_axiom(mut s, "A", u)?
+    let a = an_axiom(mut s, "a", ty)?
+    let b = an_axiom(mut s, "b", ty)?
+    let fun_ty = s.node(.Pi(ty, ty))?
+    let v = s.node(.Var(0))?
+    let change = an_axiom(mut s, "change", fun_ty)?
+    let arg = s.node(.App(change, v))?
+    let drop = a_definition(mut s, "drop", fun_ty, s.node(.Lam(ty, a))?, 1)?
+    let other = a_definition(mut s, "other", fun_ty, s.node(.Lam(ty, b))?, 1)?
+    let pass = a_definition(mut s, "pass", fun_ty, s.node(.Lam(ty, s.node(.App(drop, arg))?))?, 2)?
+    let keep = a_definition(mut s, "keep", fun_ty, s.node(.Lam(ty, arg))?, 1)?
+    let pair = s.node(.Pi(ty, fun_ty))?
+    let choose = s.node(.Lam(ty, s.node(.Lam(ty, s.node(.Var(1))?))?))?
+    let first = a_definition(mut s, "first", pair, choose, 1)?
+    let last = a_definition(mut s, "last", pair, s.node(.Lam(ty, s.node(.Lam(ty, v))?))?, 1)?
+    let inner = s.node(.App(last, a))?
+    let use = a_definition(mut s, "use", fun_ty, s.node(.Lam(ty, s.node(.App(inner, v))?))?, 2)?
+    let left = s.node(.App(pass, a))?
+    let right = s.node(.App(pass, b))?
+    let k = Checker { back: true }
+    k.begin(s, 0, s.decls.len().to_u32())
+    let d = k.unfolds(s, left)
+    assert d != NONE && discarded(mut k, s, left, right, d)
+    assert k.equal(s, left, right)?
+    let x = k.node(s, .App(drop, a))?
+    let y = k.node(s, .App(other, a))?
+    assert !k.equal(s, x, y)?
+    let p = k.node(s, .App(keep, a))?
+    let q = k.node(s, .App(keep, b))?
+    assert !k.equal(s, p, q)?
+    // This definition drops only its second argument.
+    let m = k.node(s, .App(k.node(s, .App(first, a))?, b))?
+    let n = k.node(s, .App(k.node(s, .App(first, b))?, b))?
+    assert !k.equal(s, m, n)?
+    // The other definition drops its first argument. Applying it to
+    // two arguments, directly or behind a wrapper, keeps the second.
+    for head in [inner, use] {
+        let l = k.node(s, .App(head, a))?
+        let r = k.node(s, .App(head, b))?
+        assert !k.equal(s, l, r)?
+    }
+    k.steps = k.fuel
+    assert !discarded(mut k, s, left, right, d)
+}
+
+test "a discarded argument still needs identical universes" {
+    let s = Store.new(true)
+    let one = s.level(.Succ(0))
+    let u = a_name(mut s, "u")?
+    let l = s.level(.Param(u))
+    let ty = an_axiom(mut s, "T", s.node(.Sort(one))?)?
+    let t = an_axiom(mut s, "t", ty)?
+    let name = a_name(mut s, "constantSort")?
+    let body = s.node(.Lam(ty, s.node(.Sort(l))?))?
+    let pi = s.node(.Pi(ty, s.node(.Sort(s.level(.Succ(l))))?))?
+    let _ = s.declare(Decl { name, kind: .Def, params: s.list([u]), ty: pi, body, height: 1 })?
+    let x = s.node(.App(s.node(.Const(name, s.list([0])))?, t))?
+    let y = s.node(.App(s.node(.Const(name, s.list([one])))?, t))?
+    let k = Checker { back: true }
+    k.begin(s, 0, s.decls.len().to_u32())
+    assert !k.equal(s, x, y)?
 }

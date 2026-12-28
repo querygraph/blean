@@ -1,5 +1,43 @@
 namespace blean.kernel
 
+// An enclosing lambda has already bound one local. A nested binder's
+// result reads past both locals to the captured variable. In particular
+// variable 62 crosses the stack boundary, while 63 starts beyond it.
+test "inferring a nested binder preserves the enclosing frame and stack tail" {
+    let s = Store.new(false)
+    let prop = s.append(.Sort(0))?
+    let type1 = s.append(.Sort(s.level(.Succ(0))))?
+    let k = Machine { fence: MACHINE_FUEL }
+    k.reset(s)
+    k.reset(s)
+    let x = k.intern(.Sort(0))?
+    let y = k.intern(.Sort(1))?
+    for i in [0u32, 1, 61, 62, 63, 64, 101] {
+        let body = s.append(.Var(i + 2))?
+        let lam = s.append(.Lam(prop, body))?
+        for t in [lam, s.append(.Pi(prop, body))?, s.append(.Let(type1, prop, body))?] {
+            let parent = s.append(.Lam(prop, t))?
+            let n = i.to_u64() + 1
+            k.stack.hold(Vec.filled(n, y))?
+            k.stack.put(0, x)
+            let captures = k.close(s, parent, enter_with(mut k, s, parent, 0, 0, n)?)?
+            for spare in [false, true] {
+                k.stack.clear()
+                let outer = enter(mut k, s, parent, captures)?
+                k.stack.push(y)?
+                let f = outer.with(1)
+                if spare { k.stack.push(y)? }
+                let before = k.stack.height
+                let ty = k.infer(s, t, f, true)?
+                let result = if t == lam { k.codomain(s, ty, y)? } else { ty }
+                assert result == y
+                assert k.stack.height == before && k.stack.at(before - 1) == y
+                assert variable(k, s, f, i + 1)? == x && k.active.is_empty()
+            }
+        }
+    }
+}
+
 test "a part that leaves out a variable from 63 on has its own environment" {
     let s = Store.new(true)
     let (a, b, c) = (s.append(.Var(63))?, s.append(.Var(64))?, s.append(.Var(65))?)

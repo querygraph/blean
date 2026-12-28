@@ -178,6 +178,7 @@ priv fn lazy_step(mut k: Checker, s: Store, a: u32, b: u32) -> (u32, u32, Progre
         let regular = height > 0 && height < NONE
         if d == e && regular && k.at(s, a) is .App(_, _) && k.at(s, b) is .App(_, _) {
             if k.apart.get(either(a, b)) == NONE {
+                if k.back && discarded(mut k, s, a, b, d) { return (a, b, .Same) }
                 if same_spine(mut k, s, a, b)? { return (a, b, .Same) }
                 k.apart.put(either(a, b), 1)
             }
@@ -192,6 +193,31 @@ priv fn lazy_step(mut k: Checker, s: Store, a: u32, b: u32) -> (u32, u32, Progre
         .No => (x, y, .Different),
         .Unknown => (x, y, .More),
     }
+}
+
+// In the short attempt, look for a common reduct before comparing
+// arguments. Both sides must apply the same constant at the very same
+// levels to just one argument. Follow fun x => g (t x) if g is a visible
+// earlier definition. At each step only the argument may differ. Once
+// a body has no loose variable, both sides reduce to that same body.
+@inline(never)
+priv fn discarded(mut k: Checker, s: Store, a: u32, b: u32, d: u32) -> bool {
+    let .App(f, _) = k.at(s, a) else { return false }
+    let .App(h, _) = k.at(s, b) else { return false }
+    if f != h || !(k.at(s, f) is .Const(_, _)) { return false }
+    let i = d
+    while k.steps < k.fuel {
+        k.steps += 1
+        if k.kind(s, i) != .Def { return false }
+        let .Lam(_, body) = s.term(s.decls[i.to_u64()].body) else { return false }
+        if (s.flags_at(body.to_u64()) & LOOSE) == 0 { return true }
+        let .App(g, _) = s.term(body) else { return false }
+        if !(s.term(g) is .Const(_, _)) { return false }
+        let j = k.unfolds(s, g)
+        if j >= i { return false }
+        i = j
+    }
+    false
 }
 
 // Equal heads up to levels and pairwise equal arguments.

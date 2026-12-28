@@ -1,6 +1,6 @@
 # A general Lean kernel in Blood
 
-December 27, 2026. The implementation is in `kernel/`. Historical
+December 28, 2026. The implementation is in `kernel/`. Historical
 measurements below identify the versions they cover. See
 [BENCHMARKS.md](../BENCHMARKS.md) for the Blood 0.0.25 comparisons.
 
@@ -225,6 +225,11 @@ run with one atomic increment. The length is set once per file to the task count
 divided by four times the requested worker count, rounded down and clamped to
 1–128. At eight workers, 96 tasks give runs of three and 4,096 give runs of 128.
 
+A fast worker claims its first run before it builds the evaluator. A worker
+that finds no tasks returns immediately. Each new evaluator starts with
+empty caches, so only subsequent resets need to clear them. Reference
+workers build only a reference checker, even when checking the whole file.
+
 In the second pass, the file is read again with an index
 and the reference checks what was left, in file order. If the first pass used
 the fast reader, the two graphs are compared first, and if they differ
@@ -317,7 +322,7 @@ From `ASTRA-REVIEW2.md`:
 | Notes for every phase, also on failure | Done, `BLEAN_NOTES=1` |
 | Test that delays the first block | Not done. No more blocks are read at a time than there are buffers for. |
 | Levels with more than 128 parameters in the reference | Not done, declined |
-| `discarded-argument-chain` | Fixed. Once comparing arguments goes too deep, unfolding comes first for the rest of the declaration. |
+| `discarded-argument-chain` | Both kernels can find a common result through unary definitions that discard their argument. The reference kernel tries this during its short comparison. The fast kernel tries it after the short comparison runs out. |
 | 2 GiB stacks | Open |
 
 ## 10. Size on Mathlib
@@ -414,7 +419,13 @@ gap. That a term has no variable without a value is tested once, where it enters
 outside (`outside`): each binder adds a value, and a closure is made of values that are
 there. This took 2.5% of the instructions off Init and Std.
 
-The worker reserves 262,144 slots for values in a frame. A push that
+When inferring a nested lambda, function type or let at the top of the
+stack, the worker binds new locals directly above the enclosing frame.
+The frame keeps its original starting point so that distant variables
+still refer to the same environment. If something else occupies the top
+of the stack, the worker opens a separate frame for the subterm.
+
+The worker reserves 262,144 slots for values across all active frames. A push that
 would exceed this capacity fails. The worker records the failure even
 when an attempted comparison catches it. The reference kernel then
 decides the declaration. This limit applies to the fast pass only.
@@ -468,6 +479,19 @@ A domain unused in a function type still needs its sort. Once outside the
 shared prefix the worker may leave a gap for that local if the body cannot
 read it. This exception never applies to a shared binder, since the value
 may use a variable absent from its type.
+
+When a domain is a variable, constant or sort, looking up its type
+already gives the worker its value. The worker checks the sort before
+forcing a delayed variable. For a function into a proposition the final
+universe is zero, since `imax u 0 = 0`. This saves folding the levels once
+all the binders have been checked.
+
+Checking a lambda against a function type opens both under the same
+locals. If the caller has just opened that very lambda in the same
+environment at the end of the stack, its frame can stay in place. The
+worker leaves room for the common binders before opening the other frame
+if both closures carry variables. The two frames share new locals and
+keep their own captured variables.
 
 **Sessions.** After more than 30,000 open values a worker starts a fresh
 session at the next declaration to keep its tables small. But a value that mentions no variable is closed: it
@@ -537,6 +561,15 @@ at both records says so, and then the arguments come at once (`shared_head`). Th
 general way asks the same questions one by one. Astra ran all 7,059,233 such comparisons
 of Mathlib both ways and recorded 41 fields at each return. All of them agreed,
 including the answer and the step counts.
+
+After a short argument comparison has run out, a pair of applications
+can still have an immediate common result. Both must apply exactly the
+same constant at the same levels to a single argument. Look through
+definitions of the form `fun x => g (t x)` where `g` is a bare constant
+with an earlier, visible definition. At every step the arguments may
+differ. If the next body has no loose variable, both applications reduce
+to the very same term. This says nothing about equality of the arguments.
+If the search does not establish that fact, the long comparison follows.
 
 Two different applications are also equal if they are proofs of the same thing. To
 see that, their type is worked out. On Mathlib this was done 6.6 million times and
@@ -711,11 +744,15 @@ and environments that building it would give. A no only means it is built.
 This settled 52% of the arguments on Mathlib. Sorts, a further 28%, were added
 after that count.
 
-The worker checks a run of arguments under a single function type. It
-pushes the arguments once and advances a frame by one for each binder.
+The worker checks a run of arguments under a single function type.
 Only an exactly matching, already checked prefix can skip argument checks.
-When the next binder needs reduction, the worker computes the intermediate
-result, checks that it is a function type and starts another run.
+When checking by value, the worker pushes that prefix together. It then
+checks each remaining argument directly from the application and pushes
+it only after it passes. The domain can depend only on earlier arguments.
+The extra space lets nested functions use the stack while the later
+arguments wait. When the next binder needs reduction, the worker computes
+the intermediate result, checks that it is a function type and starts
+another run.
 
 **Calls.** A problem is one pointer to its text, so that results come back in
 registers. Tables with a slot for each term are arrays of a fixed size inside the

@@ -548,10 +548,36 @@ priv fn operates(k: Machine, s: Store, d: u32) -> bool {
     false
 }
 
+// A short comparison of the arguments ran out. Two applications of
+// one constant at the same levels need no comparison of their sole
+// arguments if unfolding would discard them. In fun x => g (t x)
+// the next head must itself be a bare, earlier definition.
+@inline(never)
+priv fn erased_argument(mut k: Machine, s: Store, a: u32, b: u32, d: u32) -> bool fails { Problem } {
+    if k.arity(a) != 1 || k.arity(b) != 1 || k.head(a) != k.head(b) { return false }
+    let i = d
+    loop {
+        tick(mut k)?
+        let def = s.decls[i.to_u64()]
+        if def.kind != .Def { return false }
+        let .Lam(_, body) = s.term(def.body) else { return false }
+        if s.rows[body.to_u64()].bits == 0 { return true }
+        let .App(f, _) = s.term(body) else { return false }
+        let .Const(name, us) = s.term(f) else { return false }
+        let j = k.find(s, name)
+        if j >= i || s.lists[us.to_u64()].len() != s.lists[s.decls[j.to_u64()].params.to_u64()].len() { return false }
+        i = j
+    }
+}
+
 // Compare the arguments to the end before unfolding both sides. If that goes
 // too deep once, unfolding comes first for the rest of the declaration: a
 // function may drop the very arguments that are so long to compare.
 priv fn long_probe(mut k: Machine, s: Store, a: u32, b: u32) -> bool fails { Problem } {
+    if !k.cut.used.is_empty() && k.cut.get(either(a, b)) != NONE {
+        let d = k.unfolds(s, a)
+        if d != NONE && compares_first(s, d) && erased_argument(mut k, s, a, b, d)? { return true }
+    }
     if k.hasty { return guess(mut k, s, a, b)? }
     let (room, eager) = (k.room, k.eager)
     let (base, terms) = (k.stack.height, k.terms.len())

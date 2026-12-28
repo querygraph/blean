@@ -1,5 +1,73 @@
 # Local measurements
 
+## Stack use and discarded arguments on Apple M1 Max
+
+On December 28, 2026, I compared the local kernel at `ddb928e` with the
+changes to worker startup, type inference and conversion. Both included
+the format 3.1 proof fixes on top of Arena revision `0f3064e`. Both used
+Blood 0.0.25, Clang 21.1.8, thin LTO, frame pointer omission and separate
+profiles of the same first 1,738 Init declarations. The host ran macOS 26.2.
+
+Each pair ran both binaries in fresh processes, reversing the order on
+alternate pairs. Tables give medians for `blean native -j N`, with elapsed
+time including startup, reading, checking and teardown. Instructions
+retired and maximum resident size come from `/usr/bin/time -lp`. MB and
+GB use powers of ten. The Mac was shared during the tests.
+
+| Short export | Workers | Pairs | Elapsed ms, before → after | Million instructions | Peak MB |
+| --- | ---: | ---: | ---: | ---: | ---: |
+| `tests/data/init38.ndjson` | 8 | 16 | 8.10 → 7.16 | 55.10 → 37.55 | 44.36 → 31.23 |
+| Same, reference only | 8 | 16 | 6.86 → 5.20 | 39.26 → 22.55 | 28.30 → 5.41 |
+| `perf/discarded-argument-chain` | 1 | 4 | 1,053 → 7.99 | 4,754 → 24.19 | 1,002 → 9.81 |
+| `perf/app-lam` | 1 | 4 | 4,865 → 200 | 15,452 → 2,034 | 3,178 → 228.67 |
+
+For the first three rows I timed direct subprocesses with a monotonic
+clock and collected counters in separate runs. On the 39-declaration
+file, reference workers no longer build an unused evaluator. With
+`BLEAN_REFERENCE=1` the discarded chain previously hit the recursion
+limit. The revised reference kernel accepts it. The fast kernel still
+has to check the arguments' types even when conversion can skip comparing
+their values.
+
+In `app-lam`, 4,000 nested functions used to exhaust the fast worker's
+262,144 value slots. Each baseline run retried one declaration in the
+reference kernel. Pushing arguments after checking them let all 22 tasks
+finish in the fast pass with the same stack limit.
+
+| Full export | Workers | Pairs | Elapsed s, before → after | Billion instructions | Peak GB |
+| --- | ---: | ---: | ---: | ---: | ---: |
+| Init 4.38-rc1 | 8 | 4 | 0.385 → 0.370 | 11.941 → 11.906 | 0.549 → 0.547 |
+| Std 4.38-rc1 | 1 | 4 | 3.230 → 3.295 | 20.068 → 19.973 | 0.495 → 0.494 |
+| Mathlib 4.38-rc1 | 8 | 4 | 7.560 → 6.565 | 202.929 → 202.083 | 4.134 → 4.135 |
+| Lean 4.37 | 8 | 2 | 2.865 → 2.755 | 57.621 → 57.204 | 1.019 → 1.023 |
+| Mathlib 4.37 | 8 | 1 | 252.310 → 165.730 | 3719.899 → 3698.919 | 14.477 → 13.814 |
+
+All eight runs of the 4.38 Mathlib export checked all 838,926
+declarations in 820,355 tasks with no work left for the reference
+pass. The new checker retired 0.42% fewer instructions and used 0.68%
+less total CPU time. Wall times ranged from 6.53 to 11.24 seconds
+before and 6.24 to 6.65 seconds after. The large spread in baseline
+times makes the difference in elapsed medians a poor estimate of the
+kernel speedup. On Std, instructions fell 0.47% while elapsed time
+rose 2.0%.
+
+The 4.37 Mathlib pair is a single correctness and resource check.
+Both builds accepted 759,038 declarations. For this export format,
+the reference checker immediately decides some tasks during the fast
+pass. It handled 154,966 of 741,199 tasks before the changes and 154,968
+after. Neither build needed another pass. This older proof path remains
+expensive. I sampled the baseline for one second during this run.
+
+The test suite passed 124 Blood tests and 57 Python tests, including
+comparisons with Lean 4.37 and 4.38.0-rc1. Both versions passed the
+example and schedule oracles. Against Arena snapshot `dd49b66`, the
+tuned native checker matched all 492 small verdicts at one and eight
+workers and all nine available large verdicts at eight workers. The
+local link for `navier-stokes-euler` had no target. All 3,000 fuzz
+trials (seed 2812) finished with no disagreements. The two kernels
+also matched the recorded Lean verdicts on 40 argument-chain variants
+at one, two and eight workers, including ten rejections.
+
 ## Mathlib on Blood 0.0.25
 
 On December 27, 2026, I measured all 838,926 declarations of the Lean
