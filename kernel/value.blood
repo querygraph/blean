@@ -1576,18 +1576,17 @@ priv fn eval_other(mut k: Machine, s: Store, t: u32, f: Frame) -> u32 fails { Pr
             k.constants[fixed_slot(t, c)] = (pair(t, c), r)
             r
         },
-        .Lam => {
+        .Lam | .Pi => {
             // To close one that uses variables costs more than to see that it
             // is as it was the last time.
             let bits = s.rows[t.to_u64()].bits
-            let again = bits != 0 && s.rows[t.to_u64()].repeated() && together(bits)
+            let again = s.rows[t.to_u64()].repeated() && together(bits)
             if again { let v = recall(k, t, f, bits); if v != 0 { return v } }
             let env = k.close(s, t, f)?
-            let r = k.bind(s, .Lam(t, env))?
+            let r = k.bind(s, if s.rows[t.to_u64()].tag == .Lam { .Lam(t, env) } else { .Pi(t, env) })?
             if again { keep_value(mut k, s, t, f, KEPT_NEAR, r) }
             r
         },
-        .Pi => { let env = k.close(s, t, f)?; k.bind(s, .Pi(t, env))? },
         .Nat => k.intern(.Nat(s.rows[t.to_u64()].first))?,
         .Str => k.intern(.Str(s.rows[t.to_u64()].first))?,
         .Bytes => k.intern(.Bytes(s.rows[t.to_u64()].first))?,
