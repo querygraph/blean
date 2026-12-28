@@ -306,6 +306,17 @@ priv fn check_binders(mut k: Machine, s: Store, decl: Decl, f: Frame, us: u32) -
     true
 }
 
+// Is the head of `t` a constructor of a family that can be in Prop?
+priv fn made_proof(k: Machine, s: Store, t: u32) -> bool {
+    let h = t
+    while s.rows[h.to_u64()].tag == .App { h = s.rows[h.to_u64()].first }
+    if s.rows[h.to_u64()].tag != .Const { return false }
+    let d = k.find(s, s.rows[h.to_u64()].first)
+    if k.kind(s, d) != .Constructor { return false }
+    let family = s.constructors[s.decls[d.to_u64()].extra.to_u64()].induct
+    !never_prop(s, family) && !s.inductives[family.to_u64()].k
+}
+
 @inline(never)
 priv fn infer_let(mut k: Machine, s: Store, t: u32, f: Frame, check: bool) -> u32 fails { Problem } {
     let env = k.close(s, t, f)?
@@ -318,6 +329,9 @@ priv fn infer_let(mut k: Machine, s: Store, t: u32, f: Frame, check: bool) -> u3
             let (_, want) = infer_domain(mut k, s, a, g, true)?
             let (have, x) = infer_value(mut k, s, v, g, true)?
             if !k.equal(s, have, want)? { fail bad("let value has the wrong type") }
+            // For Lean `x` stays a variable where a recursor looks at a proof. Here it
+            // has its value, so the reference kernel decides. See `decide_old`.
+            if s.legacy && made_proof(k, s, v) { k.odd += 1 }
             x
         } else { k.delay(s, v, g)? }
         k.stack.push(x)?

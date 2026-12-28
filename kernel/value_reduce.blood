@@ -126,6 +126,35 @@ priv fn never_prop(s: Store, row: u32) -> bool {
     s.levels[l.to_u64()] is .Succ(_)
 }
 
+// Does this argument have the head it is written with? If it waits in a thunk, a step
+// of beta or zeta may stand between it and its value.
+priv fn is_written(mut k: Machine, s: Store, v: u32) -> bool fails { Problem } {
+    let x = v
+    loop {
+        let .Thunk(t, env) = k.at(x) else { return true }
+        let h = t
+        while s.rows[h.to_u64()].tag == .App { h = s.rows[h.to_u64()].first }
+        if s.rows[h.to_u64()].tag != .Var { return s.rows[h.to_u64()].tag == .Const }
+        let mark = k.stack.height
+        let f = enter(mut k, s, t, env)?
+        x = variable(k, s, f, s.rows[h.to_u64()].first)?
+        k.stack.truncate(mark)
+        if h != t && k.at(x) is .Lam(_, _) { return false }
+    }
+}
+
+priv fn is_proof(mut k: Machine, s: Store, v: u32) -> bool fails { Problem } {
+    let ty = k.type_of(s, v)?
+    k.is_prop(s, ty)?
+}
+
+// `v` reduces to `r`, so the two are equal. For Lean before 4.38 two proofs were so only
+// if it found their types equal, and a step can change the type of a proof.
+@inline
+priv fn reduces(mut k: Machine, s: Store, v: u32, r: u32) fails { Problem } {
+    if !s.legacy || never_proof(mut k, s, v)? { k.merge(v, r) }
+}
+
 // A quotient or recursor step on arguments at `base`, or NONE.
 priv fn eliminate_value(mut k: Machine, s: Store, h: u32, base: u64, n: u64) -> u32 fails { Problem } {
     let .Const(name, us) = k.at(h) else { return NONE }
@@ -151,13 +180,15 @@ priv fn eliminate_value(mut k: Machine, s: Store, h: u32, base: u64, n: u64) -> 
     let shared = (r.np + r.motives + r.minors).to_u64()
     let at = shared + r.ni.to_u64()
     if n <= at { return NONE }
-    let major = k.force(s, k.place(base + at))?
+    let major = k.place(base + at)
+    // For Lean before 4.38 it can matter that a proof is not reduced, not even here.
+    let stays = s.legacy && !never_prop(s, r.major) && !is_written(mut k, s, major)? &&
+                is_proof(mut k, s, major)?
+    if !stays { major = k.force(s, major)? }
     if k.constructor(s, major) == NONE {
         if r.k { major = by_type_value(mut k, s, r, major)? }
         // A proof is not reduced. It may still expand below.
-        let proof = false
-        if !never_prop(s, r.major) { let ty = k.type_of(s, major)?; proof = k.is_prop(s, ty)? }
-        if !proof { major = k.whnf(s, major)? }
+        if never_prop(s, r.major) || !is_proof(mut k, s, major)? { major = k.whnf(s, major)? }
         match k.at(major) {
             .Nat(x) => {
                 if x == 0 { major = k.intern(.Const(s.known.zero, 0))? }
@@ -353,7 +384,7 @@ pub fn Machine.core(mut k: Machine, s: Store, v: u32, cheap: bool) -> u32 fails 
         if rests(mut k, s, cur) { break }
     }
     higher_up(mut k)
-    if first != cur { k.merge(first, cur) }
+    if first != cur { reduces(mut k, s, first, cur)? }
     // Any other value is its own normal form, and in a function type `cheap`
     // is a number of binders.
     let last = if k.at(cur) is .App(_, _) | .Proj(_, _, _) { cur } else { first }
@@ -427,7 +458,7 @@ pub fn Machine.unfold(mut k: Machine, s: Store, v: u32, d: u32) -> u32 fails { P
         if p != NO_PROJECTION && k.arity(v) >= p & 255 {
             let r = unfold_projection(mut k, s, v, p)?
             k.recs[v.to_u64()].memo.delta = r
-            k.merge(v, r)
+            reduces(mut k, s, v, r)?
             return r
         }
     }
@@ -447,7 +478,7 @@ pub fn Machine.unfold(mut k: Machine, s: Store, v: u32, d: u32) -> u32 fails { P
     if r == NONE { k.stack.truncate(base + n); r = k.apply(s, value, base, n)? }
     k.stack.truncate(base)
     k.recs[v.to_u64()].memo.delta = r
-    k.merge(v, r)
+    reduces(mut k, s, v, r)?
     r
 }
 
@@ -544,7 +575,7 @@ priv fn whnf_new(mut k: Machine, s: Store, v: u32) -> u32 fails { Problem } {
     }
     higher_up(mut k)
     k.recs[first.to_u64()].memo.full = cur
-    if first != cur { k.merge(first, cur) }
+    if first != cur { reduces(mut k, s, first, cur)? }
     k.recs[cur.to_u64()].memo.full = cur
     cur
 }

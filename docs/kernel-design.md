@@ -67,6 +67,9 @@ So a mistake in the fast kernel that makes it say no costs time. A mistake
 that makes it say yes is a soundness bug, and both kernels have to be trusted
 for that. None of the files in the table needs the reference as a fallback.
 
+In format 3.1 the reference kernel has the last word on more: on every declaration for
+which the fast kernel used an odd equality (section 11).
+
 ## 1. Terms
 
 `store.blood` holds what the file declares and is read-only while checking.
@@ -204,7 +207,10 @@ terms, declarations, blocks and task order. `BLEAN_COMPARE_READERS=1` runs it.
 They agree on Init, Std, Cedar, con-leche, all of Mathlib, and every small
 case that the fast reader takes, there also with blocks of 1, 10 and 1,000 terms.
 
-Checking has two passes. In the first, the fast kernel checks all tasks.
+Checking has two passes. In the first, the fast kernel checks all tasks. In format 3.1
+the reference kernel decides some of them there and then, in the same thread and without
+an index. These are 3% to 9% of the declarations of cedar, con-leche, reachability and
+Lean 4.37 itself.
 
 For parallel checks of at least 8,192 tasks, it cuts the tree of names into 8 to
 64 segments, if task indices fit in 32 bits and there are at most 16 names per
@@ -250,15 +256,6 @@ pattern this code uses.
   and reject what depends on it. 4.37 does, and the Arena's navier-stokes-euler,
   written by 4.34, needs it. We once took 4.36's rule for all of them, and only
   the full Arena set showed the mistake.
-- For exports of format 3.1 the fast kernel compares the types of two proofs as it finds
-  them, and those were evaluated. Lean infers them from the terms as written. The two
-  are equal by reduction, so this could matter only where Lean's algorithm stops half
-  way. We know of no file that shows it.
-- The variable of a `let` has the type of its value here. For Lean it has the type that
-  the `let` states. The two are equal, but in Lean 4.37 two types that both equal a third
-  need not be equal to each other, since `Acc.rec` can look into a proof. So with
-  format 3.1 a `let` in the place of a proof can be accepted here and refused by Lean.
-  Astra made such a file. What it states is true.
 - `imax u (max v u)` and `max u v` have the same value for all `u` and `v`. Both kernels
   here see that, as Lean 4.38.0-rc1 does. Lean 4.36.0 to 4.37.1 refuse a declaration that needs
   it. The same goes for a few similar levels.
@@ -281,6 +278,7 @@ pattern this code uses.
 - JSON that no exporter writes, such as `1e1` for 10 or a lone surrogate, is
   rejected.
 - A blank line, ids near 2^63 and variable numbers near 2^20 are accepted.
+- A file over 32 GiB is declined.
 
 ## 9. Response to the reviews
 
@@ -576,6 +574,28 @@ For two proofs in one argument Lean compares their types. Since 4.38 no recursor
 into a proof any more, and that finds what skipping them finds. For older exports the
 types are compared, but after all other arguments, since they take long.
 
+**How a proof is written, format 3.1.** For Lean before 4.38 that can matter. Take `A`,
+`B` and `C` such that it finds `A = B` and `B = C` and misses `A = C`. A proof of `A = A`
+can be used where `B = B` is wanted, and can reduce to one of `C = C`. Lean takes the types
+of two proofs from the terms as written. In `let h : T := v` the variable has the type `T`,
+even if `v` has another that is equal. The fast kernel cannot keep all this, since it is
+fast by treating equal things as one.
+
+So there its yes counts only if it used no odd equality. The reference kernel, which does
+all this as Lean does, decides the other declarations at once. The rule is enough because
+of what the fast kernel does keep: two proofs with one id are written alike. Without an
+odd equality any two proofs that it found equal have one id. To keep that,
+
+- a proof that waits in a thunk has its type compared before it is forced,
+- the bodies of two functions wait in the same way,
+- a proof does not join the set of what it reduces to.
+
+Lean 4.37 also never reduces a proof that a recursor looks at. `Acc.rec` computes on
+`Acc.intro …` but not on `(fun h => h) (Acc.intro …)`, and not on `h` in
+`let h := Acc.intro …`. The fast kernel forces such a proof only if no step stands between
+it and what is written. It does not tell the variable from its value, so a `let` with a
+constructor of a proposition as its value counts as an odd equality.
+
 Failed argument lists are still remembered by id and not by set: they say
 something about those arguments and nothing about the values.
 
@@ -748,6 +768,11 @@ proves anything false. About
 hashes, one entry in each table, keys from the first step, or a new session for
 every declaration give the same verdicts.
 
+Stock Lean 4.37.1 was also run on 550 small exports of format 3.1 and on 3,000
+randomly changed ones. Every difference is one of section 8, comes from the missing
+recursors, or is a false definition of an operation on numbers, which stock Lean
+trusts and BLean rejects.
+
 Its author also plants mistakes to see whether the tests notice, and so do we, one
 at a time. Of 14 in the fast kernel's tables our own cases caught three, and both
 sets together missed nine. `tools/reuse.py` now writes 292 exports, most of them
@@ -783,7 +808,7 @@ stay: `tests/test_nested.py` for guesses given up inside function types,
 `tests/test_copies.py` for copies whose variables changed places, and those of the
 machine's limits.
 
-`tests/test_sets.py` is Astra's too. It builds 495 small exports on two exports of
+`tests/test_sets.py` is Astra's too. It builds 511 small exports on two exports of
 Init, for Lean 4.37 and 4.38: x equal to y, y to z and then x to z, where one step
 needs eta, proof irrelevance or a type with one value, as one file, as its start only,
 and with a step that is wrong. Both kernels must say at 1, 2 and 8 workers what the
@@ -795,6 +820,14 @@ sum is taken for an ordinary one. Astra's files for these (`proofTwo` and `nativ
 notice both. They also showed that the kernel itself made a mistake of the second kind.
 It noted the odd answer for the pair and found it there later. So it accepted a sum of
 over 2,000 steps that is true, but that Lean 4.37 and the reference kernel refuse.
+
+`tests/test_proofs.py` has 618 exports of format 3.1 in which it matters how a proof is
+written, or what stands for the variable of a `let`. Lean 4.37.0 refuses 231 of them. The
+last build without the rule in section 11 got 71 wrong. The same questions were first
+asked in 15,794 files made in bulk. They missed one mistake that three of the large
+exports showed: a step of reduction can lead to the variable of a `let`. Of 19 mistakes
+planted in this part the tests notice 17. The other two let a proof join the set of what
+it reduces to. At present no proof is ever reduced, so they change nothing.
 
 Thirty-five more were planted in the code that keeps a closure's values on the stack.
 The tests and exports noticed 26, and `kernel/frames_test.blood` was written for five

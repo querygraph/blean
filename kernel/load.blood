@@ -228,6 +228,10 @@ priv fn refs(b: [u8], at: u64, ids: Ids) -> Vec<u32> fails { Problem } {
     }
 }
 
+// The largest file taken. A record has more than sixteen bytes, so there are fewer
+// than 2^31 of each kind and no table can run out of 32-bit ids.
+pub const LARGEST_FILE: u64 = 34359738368
+
 pub fn load(b: [u8]) -> Store fails { Problem } {
     let l = Loader { store: Store.new(false) }
     l.names.set(0, 0)?

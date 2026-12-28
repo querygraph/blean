@@ -1448,7 +1448,7 @@ pub fn load_blocks(file: str, workers: u64, block: u64) -> Option<Store> needs {
     // What goes wrong here is for the strict reader to say.
     let fd = try { std.sys.Fs.open(file, .Read)? } catch { std.sys.IoError { .. } => { return .None } }
     let size = try { std.sys.Fs.size(fd)? } catch { std.sys.IoError { .. } => 0 }
-    let r = if size == 0 { Option<Store>.None } else { load_open(fd, size, workers, block) }
+    let r = if size == 0 || size > LARGEST_FILE { Option<Store>.None } else { load_open(fd, size, workers, block) }
     try { std.sys.Fs.close(move fd)? } catch { std.sys.IoError { .. } => () }
     r
 }
