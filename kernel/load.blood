@@ -102,6 +102,7 @@ priv fn quoted(b: [u8], mut p: u64) -> (u64, u64, bool) fails { Problem } {
 
 priv fn text(b: [u8], mut p: u64) -> str fails { Problem } {
     let (start, end, escaped) = quoted(b, mut p)?
+    if end - start >= LONGEST_TEXT { fail limit("text length") }
     if !std.bytes.is_valid_utf8_range(b, start, end) { fail malformed() }
     if escaped {
         let whole = try { b[start - 1..end + 1].to_str()? } catch { std.Malformed { .. } => { fail malformed() } }
@@ -231,6 +232,10 @@ priv fn refs(b: [u8], at: u64, ids: Ids) -> Vec<u32> fails { Problem } {
 // The largest file taken. A record has more than sixteen bytes, so there are fewer
 // than 2^31 of each kind and no table can run out of 32-bit ids.
 pub const LARGEST_FILE: u64 = 34359738368
+
+// Texts and byte arrays are shorter than this. The kernels give the size of one as a
+// numeral, and from 2^31 on a numeral in a term is a place in the table of large ones.
+priv const LONGEST_TEXT: u64 = 2147483648
 
 pub fn load(b: [u8]) -> Store fails { Problem } {
     let l = Loader { store: Store.new(false) }

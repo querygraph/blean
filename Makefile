@@ -25,6 +25,7 @@ test: blean
 	python3 tests/test_domains.py
 	python3 tests/test_arguments.py
 	python3 tests/test_proofs.py
+	python3 tests/test_names.py
 
 oracle: blean
 	python3 tools/oracle.py

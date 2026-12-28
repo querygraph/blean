@@ -347,6 +347,26 @@ priv fn Store.no_meaning(s: Store, name: str) -> bool {
     if name == "String" { s.known.string == NONE } else { s.known.bytes == NONE }
 }
 
+// Before format 3.2 a text literal stands for String.ofList of its characters, each made
+// by Char.ofNat. If the file has these two they must have Lean's types, or a literal would
+// turn into a term of another type. What they compute is as the file says.
+priv fn spelled(s: Store, string: u32) -> bool {
+    let (make, of_nat) = (s.child(string, "ofList"), s.path("Char", "ofNat"))
+    let (char, list) = (s.child(0, "Char"), s.child(0, "List"))
+    if make == NONE || of_nat == NONE { return true }
+    let (d, e) = (s.decl_of[make.to_u64()], s.decl_of[of_nat.to_u64()])
+    if d == 0 || e == 0 { return true }
+    let (x, y) = (s.decls[(d - 1).to_u64()], s.decls[(e - 1).to_u64()])
+    if x.params != 0 || y.params != 0 || char == NONE || list == NONE { return false }
+    let .Pi(chars, a) = s.term(x.ty) else { return false }
+    let .App(f, c) = s.term(chars) else { return false }
+    let .Pi(n, b) = s.term(y.ty) else { return false }
+    let .Const(l, us) = s.term(f) else { return false }
+    l == list && s.lists[us.to_u64()].len() == 1 && s.lists[us.to_u64()][0] == 0 && s.term(c) == .Const(char, 0) &&
+        s.term(a) == .Const(string, 0) && s.known.nat != NONE && s.term(n) == .Const(s.known.nat, 0) &&
+        s.term(b) == .Const(char, 0)
+}
+
 // Runs before any worker starts. The result does not change afterwards.
 pub fn admit(mut s: Store) {
     let p = Prints {}
@@ -380,7 +400,7 @@ pub fn admit(mut s: Store) {
         }
     }
     let string = s.child(0, "String")
-    if pinned(mut p, s, decl_named(s, string, .Inductive), "String") {
+    if pinned(mut p, s, decl_named(s, string, .Inductive), "String") && (!s.legacy || spelled(s, string)) {
         s.known.string = string
         s.known.of_list = s.child(string, "ofList")
         s.known.char = s.child(0, "Char")

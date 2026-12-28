@@ -154,6 +154,15 @@ and holds data, but matches no pin, is declined. A type that holds no data is
 no Lean version's, and the literal is rejected. Operations on large numbers are
 charged for their size before they run. Blood's SHA-256 has not been audited.
 
+Before format 3.2 a text literal stands for `String.ofList` of its characters, each made
+by `Char.ofNat`. BLean takes these two by name. If the file gives them other types than
+Lean does, its text literals are declined.
+
+Lean drops `outParam`, `semiOutParam`, `optParam` and `autoParam` from the binder types
+of a recursor, by name, and trusts the result. BLean drops them too, but types every
+recursor. So a file that gives one of these names another meaning cannot get a proof
+out of it. See `tests/test_names.py`.
+
 Lean 4.37 and 4.38 also estimate the size of a power or a left shift
 before computing it. For example, a one-word base of 2 and an exponent
 of 16,777,216 use the full allowance of 134,217,728 bytes in that estimate.
@@ -278,7 +287,10 @@ pattern this code uses.
 - JSON that no exporter writes, such as `1e1` for 10 or a lone surrogate, is
   rejected.
 - A blank line, ids near 2^63 and variable numbers near 2^20 are accepted.
-- A file over 32 GiB is declined.
+- A file over 32 GiB is declined, and so is a text or a byte array of 2 GiB or more. Ids
+  have 32 bits, and from 2^31 on a numeral in a term is a place in the table of large
+  numbers. Until `0f3064e` the size of a byte array became a numeral without that limit,
+  and both kernels accepted a wrong size for a string of exactly 2 GiB.
 
 ## 9. Response to the reviews
 
@@ -767,11 +779,6 @@ proves anything false. About
 360 files leave out recursors and were run with a build that allows it. Builds with colliding
 hashes, one entry in each table, keys from the first step, or a new session for
 every declaration give the same verdicts.
-
-Stock Lean 4.37.1 was also run on 550 small exports of format 3.1 and on 3,000
-randomly changed ones. Every difference is one of section 8, comes from the missing
-recursors, or is a false definition of an operation on numbers, which stock Lean
-trusts and BLean rejects.
 
 Its author also plants mistakes to see whether the tests notice, and so do we, one
 at a time. Of 14 in the fast kernel's tables our own cases caught three, and both
