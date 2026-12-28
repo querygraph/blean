@@ -332,14 +332,25 @@ def native_sum(e, mode):
     return e.data()
 
 
+# A local function has no constant's mask. Positions are zero-based.
+PROOF_SLOTS = {"proofLocal": None, "proof59": 59, "proof60": 60}
+
+
 def changed_proof(e, rule, mode):
     # Before reduction the proof has type A = A. After beta, zeta or delta
     # it is rfl B. Both fit the argument of use, but only B agrees with C.
     n, a, b, c = on_proof(e, "elimDef")
     aa, bb = e.eq(n, a, a), e.eq(n, b, b)
-    use = e.decl("use", e.pi(bb, n))
+    ty = e.pi(bb, n)
+    slot = PROOF_SLOTS.get(rule, 0)
+    if slot is None:
+        use = e.var(0)
+    else:
+        for _ in range(slot):
+            ty = e.pi(n, ty)
+        use = e.app(e.decl("use", ty), *([c] * slot))
     rb = e.refl(n, b)
-    if rule == "proofBeta":
+    if rule == "proofBeta" or rule in PROOF_SLOTS:
         proof = e.app(e.lam(aa, e.var(0)), rb)
     elif rule == "proofLet":
         proof = e.let(aa, rb, e.var(0))
@@ -348,9 +359,32 @@ def changed_proof(e, rule, mode):
     x = e.app(use, proof)
     other = {"A": a, "B": b, "C": c}[mode.removesuffix("-reverse")]
     y = e.app(use, e.refl(n, other))
+    if slot is None:
+        n, x, y = e.pi(ty, n), e.lam(ty, x), e.lam(ty, y)
     if mode.endswith("-reverse"):
         x, y = y, x
     e.decl("target", e.eq(n, x, y), e.refl(n, x), "thm")
+    return e.data()
+
+
+def let_scope(e, rule, mode):
+    # The argument and the check inside the let see the annotation.
+    # A let around the entire application reduces before its arguments
+    # are compared, so there the value decides instead.
+    n, a, b, c = on_proof(e, "elimDef")
+    use = e.decl("use", e.pi(e.eq(n, b, b), n))
+    declared, value = (a, b) if mode == "A" else (b, a)
+    ty, pf = e.eq(n, declared, declared), e.refl(n, value)
+    x, y = e.app(use, e.var(0)), e.app(use, e.refl(n, c))
+    if rule == "letInside":
+        test = e.let(e.eq(n, x, y), e.refl(n, x), e.refl(n, c))
+        e.decl("target", e.eq(n, c, c), e.let(ty, pf, test), "thm")
+    else:
+        if rule == "letOutside":
+            x = e.let(ty, pf, x)
+        else:
+            x = e.app(use, e.let(ty, pf, e.var(0)))
+        e.decl("target", e.eq(n, x, y), e.refl(n, x), "thm")
     return e.data()
 
 
@@ -387,7 +421,9 @@ def make(base, rule, mode):
         return unit_functions(e, mode)
     if rule == "nativeSum":
         return native_sum(e, mode)
-    if rule in ("proofBeta", "proofLet", "proofDef"):
+    if rule in ("letArgument", "letInside", "letOutside"):
+        return let_scope(e, rule, mode)
+    if rule in ("proofBeta", "proofLet", "proofDef") or rule in PROOF_SLOTS:
         return changed_proof(e, rule, mode)
     if rule in MORE:
         t, a, b, c = on_proof(e, rule)
@@ -481,17 +517,24 @@ def cases(version):
     for mode in ("forward", "reverse", "count", "bad"):
         yield "nativeSum", mode
     if version == "37":
+        for rule in PROOF_SLOTS:
+            for mode in ("A", "C", "C-reverse"):
+                yield rule, mode
+        # proofLet-C below already covers the other direction.
+        yield "letArgument", "B"
+        for rule in ("letInside", "letOutside"):
+            for mode in ("A", "B"):
+                yield rule, mode
         for rule in ("proofBeta", "proofLet", "proofDef"):
             for mode in ("A", "B", "C", "A-reverse", "C-reverse"):
-                # Lean refuses the let at C, and BLean does not. The statement is
-                # true. See the known differences in docs/kernel-design.md.
-                if rule != "proofLet" or not mode.startswith("C"):
-                    yield rule, mode
+                yield rule, mode
 
 
 def rejection(version, rule, mode):
     """Pin the official verdict and first failing theorem, including prefix tests."""
-    if rule in ("proofBeta", "proofLet", "proofDef"):
+    if rule in ("letArgument", "letInside", "letOutside"):
+        return "target" if mode == ("B" if rule == "letOutside" else "A") else None
+    if rule in ("proofBeta", "proofLet", "proofDef") or rule in PROOF_SLOTS:
         return "target" if mode.removesuffix("-reverse") == "C" else None
     if rule == "nativeSum":
         if mode in ("count", "bad"):

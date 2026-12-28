@@ -59,6 +59,21 @@ priv fn has_types(mut m: Machine, s: Store, t: Task) -> bool fails { Problem } {
     true
 }
 
+// Lean before 4.38 found fewer things equal. What it found could depend on how a
+// proof was written, and on which of two equal types a variable had. The fast
+// kernel does not keep all of that. It makes no difference to a declaration for
+// which no odd equality was used, see `Machine.equal`. The reference kernel decides
+// all others, and does so at once, for old exports have many. Says if it did.
+priv fn decide_old(mut m: Machine, mut k: Checker, s: Store, t: Task) -> bool fails { Problem } {
+    let before = m.odd
+    let sure = try { accepts(mut m, s, t)? } catch { Problem { .. } => { m.ready = false; false } }
+    if sure && m.odd == before { return false }
+    let typed = try { !sure && has_types(mut m, s, t)? } catch { Problem { .. } => { m.ready = false; false } }
+    k.typed = typed && m.odd == before
+    k.decide(s, t)?
+    true
+}
+
 priv struct Job { work: Shared<Work> }
 
 pub const STACK: u64 = 2147483648
@@ -220,6 +235,7 @@ priv fn work(move j: Job) -> Outcome {
     work.with({ w =>
         let k = Checker {}
         let m = Machine {}
+        let second: u64 = 0
         let total = if w.mode.reference { w.chosen.len() } else { w.store.tasks.len() }
         // Neighbours share definitions, so a worker takes a run of tasks.
         // The reference kernel shares nothing and takes them one by one.
@@ -259,9 +275,14 @@ priv fn work(move j: Job) -> Outcome {
             let t = w.store.tasks[at]
             m.task_at = at
             try {
-                if w.mode.reference || !accepts(mut m, w.store, t)? {
-                    // The reference pass relies on nothing.
-                    k.typed = !w.mode.reference && has_types(mut m, w.store, t)?
+                if w.mode.reference {
+                    // This pass relies on nothing.
+                    k.typed = false
+                    k.decide(w.store, t)?
+                } else if w.store.legacy {
+                    if decide_old(mut m, mut k, w.store, t)? { second += 1 }
+                } else if !accepts(mut m, w.store, t)? {
+                    k.typed = has_types(mut m, w.store, t)?
                     k.decide(w.store, t)?
                 }
             } catch {
@@ -287,6 +308,7 @@ priv fn work(move j: Job) -> Outcome {
                 },
             }
         }
+        if w.mode.notes && second > 0 { out.notes = "${out.notes}decided again at once: $second\n" }
     })
     work.release()
     out
@@ -314,6 +336,7 @@ priv fn admitted(move s: Store) -> Store needs { std.sys.Threads } fails { std.s
 pub fn load_file(file: str) -> Store needs { std.sys.Fs } fails { Problem, std.sys.IoError } {
     let map = std.sys.Fs.mmap_ro_os(std.path.OsPath.from_str(file))?
     defer { try { std.ReadMap.close(move map)? } catch { std.os.Errno { .. } => () } }
+    if map.view_of().len() > LARGEST_FILE { fail limit("file size") }
     load(map.view_of())?
 }
 

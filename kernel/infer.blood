@@ -75,6 +75,7 @@ priv fn typed(mut k: Checker, s: Store, t: u32, check: bool) -> u32 fails { Prob
             k.node(s, .Sort(r))?
         },
         .Let(_, _, _) | .Have(_, _, _) => {
+            let vars: Vec<u32> = []
             let e = t
             let n: u64 = 0
             loop {
@@ -83,19 +84,29 @@ priv fn typed(mut k: Checker, s: Store, t: u32, check: bool) -> u32 fails { Prob
                     _ => { break },
                 }
                 let value = k.subst(s, v, base, n)?
-                if check {
+                if check || s.legacy {
                     let want = k.subst(s, a, base, n)?
-                    let ty = typed(mut k, s, want, true)?
-                    let _ = k.sort_of(s, ty)?
-                    let have = typed(mut k, s, value, true)?
-                    if !k.equal(s, have, want)? { fail bad("let value has the wrong type") }
+                    if check {
+                        let ty = typed(mut k, s, want, true)?
+                        let _ = k.sort_of(s, ty)?
+                        let have = typed(mut k, s, value, true)?
+                        if !k.equal(s, have, want)? { fail bad("let value has the wrong type") }
+                    }
+                    // For Lean the variable has the type it is declared with, not that
+                    // of its value. Before 4.38 a third type could equal one of the two
+                    // and not the other. Since then it makes no difference.
+                    if s.legacy {
+                        value = k.defined(s, want, value)?
+                        vars.push(value)
+                    }
                 }
                 k.stack.push(value)
                 n += 1
                 e = b
             }
             let body = k.subst(s, e, base, n)?
-            typed(mut k, s, body, check)?
+            let ty = typed(mut k, s, body, check)?
+            k.outside(s, vars, ty)?
         },
         .Proj(name, i, x) => projection(mut k, s, name, i, x, check)?,
     }

@@ -200,7 +200,8 @@ pub fn Checker.predecessor(mut k: Checker, s: Store, n: u32) -> u32 fails { Prob
 
 // Beta, zeta, projection and recursor steps, without unfolding the head.
 // In cheap mode a projected structure is not unfolded either.
-pub fn Checker.core(mut k: Checker, s: Store, e: u32, cheap: bool) -> u32 fails { Problem } {
+pub fn Checker.core(mut k: Checker, s: Store, t: u32, cheap: bool) -> u32 fails { Problem } {
+    let e = k.value(s, t)
     if !(k.at(s, e) is .App(_, _) | .Let(_, _, _) | .Have(_, _, _) | .Proj(_, _, _)) { return e }
     let hit = k.heads.get(e.to_u64())
     if hit == NONE && cheap { hit = k.cheap.get(e.to_u64()) }
@@ -231,7 +232,8 @@ pub fn Checker.core(mut k: Checker, s: Store, e: u32, cheap: bool) -> u32 fails 
         }
         k.stack.truncate(base)
         if next == NONE { break }
-        cur = next
+        // A step can lead to a variable with a value.
+        cur = k.value(s, next)
         k.steps += 1
         if k.steps > k.fuel { fail limit("declaration work") }
         let known = k.heads.get(cur.to_u64())
@@ -265,7 +267,8 @@ pub fn Checker.unfold(mut k: Checker, s: Store, t: u32, d: u32) -> u32 fails { P
     r
 }
 
-pub fn Checker.whnf(mut k: Checker, s: Store, e: u32) -> u32 fails { Problem } {
+pub fn Checker.whnf(mut k: Checker, s: Store, t: u32) -> u32 fails { Problem } {
+    let e = k.value(s, t)
     if !(k.at(s, e) is .App(_, _) | .Let(_, _, _) | .Have(_, _, _) | .Proj(_, _, _) | .Const(_, _)) { return e }
     let hit = k.full.get(e.to_u64())
     if hit != NONE { return hit }

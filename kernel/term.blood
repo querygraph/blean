@@ -125,6 +125,8 @@ pub struct Checker {
     used: Vec<u32> = [],
     // The type of each variable handed out. Never handed out twice.
     locals: Vec<u32> = [],
+    // The value of each that a `let` defines, and NONE for the others.
+    values: Vec<u32> = [],
     // One plus a variable's position while its binder is being closed.
     spot: Vec<u32> = [],
     stack: Vec<u32> = [],
@@ -187,6 +189,7 @@ pub fn Checker.begin(mut k: Checker, s: Store, params: u32, limit: u32) {
     for i in k.used { k.slots[i.to_u64()] = 0 }
     k.used.clear()
     k.locals.clear()
+    k.values.clear()
     k.spot.clear()
     k.stack.clear()
     if !k.levels.is_empty() {
@@ -319,8 +322,29 @@ pub fn Checker.app(mut k: Checker, s: Store, f: u32, a: u32) -> u32 fails { Prob
 pub fn Checker.local(mut k: Checker, s: Store, ty: u32) -> u32 fails { Problem } {
     let i = k.locals.len().to_u32()
     k.locals.push(ty)
+    k.values.push(NONE)
     k.spot.push(0)
     k.node(s, .Local(i))?
+}
+
+// A variable with a value, to which it reduces.
+pub fn Checker.defined(mut k: Checker, s: Store, ty: u32, value: u32) -> u32 fails { Problem } {
+    let x = k.local(s, ty)?
+    k.values[k.values.len() - 1] = value
+    x
+}
+
+// The value of a variable that has one, and any other term as it is.
+@inline
+pub fn Checker.value(k: Checker, s: Store, e: u32) -> u32 {
+    let r = e
+    loop {
+        let .Local(i) = k.at(s, r) else { break }
+        let v = k.values[i.to_u64()]
+        if v == NONE { break }
+        r = v
+    }
+    r
 }
 
 // --- Universe levels -------------------------------------------------
@@ -659,6 +683,23 @@ pub fn Checker.types_over(mut k: Checker, s: Store, vars: Vec<u32>) -> Vec<u32> 
 priv fn type_over(mut k: Checker, s: Store, v: u32, i: u64) -> u32 fails { Problem } {
     let .Local(x) = k.at(s, v) else { fail bad("not a variable") }
     abstracted(mut k, s, k.locals[x.to_u64()], i.to_u32())?
+}
+
+// The same term outside the scope of `vars`, each with a value: that takes its
+// place. A value can mention the variables before it, so the last one comes first.
+pub fn Checker.outside(mut k: Checker, s: Store, vars: Vec<u32>, t: u32) -> u32 fails { Problem } {
+    let r = t
+    let i = vars.len()
+    while i > 0 && (k.flags(s, r) & HAS_LOCALS) != 0 {
+        i -= 1
+        let .Local(x) = k.at(s, vars[i]) else { fail bad("not a variable") }
+        k.memo.clear()
+        k.spot[x.to_u64()] = 1
+        let open = abstracted(mut k, s, r, 1)?
+        k.spot[x.to_u64()] = 0
+        if open != r { r = k.subst1(s, open, k.values[x.to_u64()])? }
+    }
+    r
 }
 
 priv fn in_scope(mut k: Checker, s: Store, vars: Vec<u32>, from: u64) {

@@ -415,7 +415,7 @@ pub struct Machine {
     // Guesses that ran out.
     cut: Table = Table {},
     // How often an odd equality was used. See `equal`.
-    odd: u64 = 0,
+    pub odd: u64 = 0,
     // Pairs found unequal. Only a shortcut to a "no".
     unequal: Table = Table {},
     limit: u32 = 0,

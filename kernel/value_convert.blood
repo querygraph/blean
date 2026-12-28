@@ -39,9 +39,14 @@ priv fn equal_new(mut k: Machine, s: Store, a: u32, b: u32) -> bool fails { Prob
         return r
     }
     let (x, y) = (a, b)
-    if k.at(a) is .Thunk(_, _) || k.at(b) is .Thunk(_, _) {
-        x = k.force(s, a)?
-        y = k.force(s, b)?
+    if p.val is .Thunk(_, _) || q.val is .Thunk(_, _) {
+        // In format 3.1 a delayed proof can change its type under beta or zeta.
+        // Unless one side rules out a proof, leave both for `compare_rest` to
+        // compare their types before `core` forces them.
+        if !s.legacy || data_shape(p.val) || data_shape(q.val) {
+            x = k.force(s, a)?
+            y = k.force(s, b)?
+        }
     }
     let (rx, ry) = (k.recs[x.to_u64()].link, k.recs[y.to_u64()].link)
     let marks = k.recs[x.to_u64()].memo.flags & k.recs[y.to_u64()].memo.flags
@@ -73,6 +78,11 @@ priv fn note_answer(mut k: Machine, a: u32, b: u32, r: bool, before: u64) {
         k.odd = before
         if !k.skipped { note_unequal(mut k, a, b) }
     }
+}
+
+@inline
+priv fn data_shape(v: Val) -> bool {
+    v is .Sort(_) | .Pi(_, _) | .PiOf(_, _) | .Nat(_) | .Str(_) | .Bytes(_)
 }
 
 // Most comparisons are of two applications of one constant to as many arguments, with
@@ -187,8 +197,10 @@ priv fn closures(mut k: Machine, s: Store, a: u32, b: u32) -> bool fails { Probl
         x = p
         y = q
     }
-    let left = result(mut k, s, x, f, tof)?
-    let right = result(mut k, s, y, g, uof)?
+    // A body can be a proof, and for Lean before 4.38 its type is that of the term as written.
+    let written = s.legacy && functions
+    let left = if written { k.delay(s, x, f)? } else { result(mut k, s, x, f, tof)? }
+    let right = if written { k.delay(s, y, g)? } else { result(mut k, s, y, g, uof)? }
     k.stack.truncate(base)
     k.equal(s, left, right)?
 }
@@ -484,7 +496,7 @@ priv fn last_step(mut k: Machine, s: Store, v: u32, d: u32, other: u32) -> u32 f
     }
     if !numeric(k, s, cur) {
         k.recs[v.to_u64()].memo.full = cur
-        k.merge(v, cur)
+        reduces(mut k, s, v, cur)?
         k.recs[cur.to_u64()].memo.full = cur
     }
     cur
