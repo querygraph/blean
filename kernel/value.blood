@@ -216,10 +216,20 @@ pub struct Recent { key: u64 = 4294967295, value: u32 = 0, used: u32 = 0, seen: 
 @derive(Copy)
 pub struct Remote { key: u64 = 4294967295, value: u32 = 0, used: u32 = 0, seen: [u32; 16] = [0; 16] }
 
+// The same for a term with a variable from 63 on or with more than sixteen, up to
+// 32 in all, and their values in order. Few terms are like that, but in a deep
+// proof the same ones come up thousands of times.
+@derive(Copy)
+pub struct Distant { key: u64 = 0, value: u32 = 0, seen: [u32; 32] = [0; 32] }
+
 priv const RECENT: u64 = 4096
 priv const APPLIED: u64 = 4096
 priv const PROVEN: u64 = 2048
 priv const REMOTE: u64 = 2048
+priv const FAR_PLACES: u64 = 1024
+
+// The answer of `recall_remote` for a term that belongs to `far`. No value has it.
+priv const ASK_FAR: u32 = 4294967295
 
 // Field `i` of the structure `x` is `value`. With at least `needs` arguments `short`
 // does the same. `end` is where the projections that follow lead, if it is not 0,
@@ -391,6 +401,9 @@ pub struct Machine {
     applied: [(u32, u32); 4096] = nothing_applied(),
     // Like `evaluated`, for applications whose variables are further apart.
     remote: [Remote; 2048] = nothing_remote(),
+    // And for those that `remote` has no room for. Wiped only if it was used.
+    far: [Distant; 1024] = nothing_far(),
+    far_used: bool = false,
     // Fields of structures, see `find_field`.
     fields: [Field; 4096] = no_fields(),
     // And for the types of terms, checked ones apart from the others.
@@ -460,6 +473,7 @@ pub struct Machine {
 
 priv fn no_constants() -> [(u64, u32); 65536] { [(0, 0); 65536] }
 priv fn nothing_remote() -> [Remote; 2048] { [Remote {}; 2048] }
+priv fn nothing_far() -> [Distant; 1024] { [Distant {}; 1024] }
 priv fn no_prefixes() -> [Prefix; 4096] { [Prefix {}; 4096] }
 priv fn nothing_evaluated() -> [Recent; 4096] { [Recent {}; 4096] }
 priv fn nothing_applied() -> [(u32, u32); 4096] { [(0, 0); 4096] }
@@ -607,6 +621,8 @@ priv fn forget_open(mut k: Machine) {
     for i in 0..APPLIED { k.applied[i] = (0, 0) }
     for i in 0..FIELDS { k.fields[i] = Field {} }
     for i in 0..REMOTE { k.remote[i] = Remote {} }
+    if k.far_used { for i in 0..FAR_PLACES { k.far[i] = Distant {} } }
+    k.far_used = false
     for i in 0..PROVEN { k.proven[i] = Recent {}; k.typed[i] = Recent {} }
     for i in 0..PREFIXES { k.prefixes[i] = Prefix {} }
     k.stack.clear()
@@ -1381,13 +1397,15 @@ priv fn recent(k: Machine, t: u32, f: Frame, bits: u32, value: u32) -> Recent {
     x
 }
 
+// The same for the others, or `ASK_FAR`.
 @inline(never)
 priv fn recall_remote(k: Machine, s: Store, t: u32, f: Frame) -> u32 {
     let mask = s.mask_of(s.rows[t.to_u64()])
+    if mask > ON_STACK { return ASK_FAR }
     let z = mask.trailing_zeros() & 63
     let i = f.at.wrapping_sub(z) & (PLACES - 1)
     let place = spot(k, t, i) & (REMOTE - 1)
-    if k.remote[place].key != pair(f.context, t) { return 0 }
+    if k.remote[place].key != pair(f.context, t) { return if mask.popcount() > 16 { ASK_FAR } else { 0 } }
     let used = k.remote[place].used
     if used != 0 {
         let low = std.simd.u32x8.load_slice(k.stack.cells[0..EXTENT], i + MARGIN - 7) == std.simd.u32x8.load_slice(k.remote[place].seen[0..16], 0)
@@ -1405,7 +1423,7 @@ priv fn recall_remote(k: Machine, s: Store, t: u32, f: Frame) -> u32 {
 }
 
 // Sixteen places if they are enough, else up to sixteen values. A term with more
-// variables, or one with a number from 63 on, is not kept.
+// variables, or one with a number from 63 on, is for `far`.
 @inline(never)
 priv fn keep_remote(mut k: Machine, s: Store, t: u32, f: Frame, value: u32) {
     let mask = s.mask_of(s.rows[t.to_u64()])
@@ -1603,10 +1621,43 @@ priv fn eval_application(mut k: Machine, s: Store, t: u32, f: Frame) -> u32 fail
     }
     if s.rows[t.to_u64()].repeated() {
         let v = recall_remote(k, s, t, f)
-        if v != 0 { return v }
+        if v != 0 { return if v == ASK_FAR { eval_far(mut k, s, t, f)? } else { v } }
         return eval_spine(mut k, s, t, f, KEPT_REMOTE)?
     }
     eval_spine(mut k, s, t, f, KEPT_NOT)?
+}
+
+// `eval_application` for a term that belongs to `far`. The numbers below 63 are in
+// its mask, and `wide` lists the others. The place depends on all their values.
+@inline(never)
+priv fn eval_far(mut k: Machine, s: Store, t: u32, f: Frame) -> u32 fails { Problem } {
+    let w = wide_of(mut k, s, t)?
+    let (at, end) = (w.to_u64() + 1, wide_end(k, w))
+    let rest = s.mask_of(s.rows[t.to_u64()]) & ON_STACK
+    if rest.popcount() + (end - at) > 32 { return eval_spine(mut k, s, t, f, KEPT_NOT)? }
+    let x = Distant { key: pair(f.context, t) }
+    let h = x.key
+    let n: u64 = 0
+    while rest != 0 {
+        let v = near(k, f, rest.trailing_zeros())
+        x.seen[n & 31] = v
+        h = ((h ^ (h >> 31)) ^ v.to_u64()).wrapping_mul(0x9e37_79b9_7f4a_7c15)
+        n = n.wrapping_add(1)
+        rest = rest & rest.wrapping_sub(1)
+    }
+    for j in at..end {
+        let v = frame_get(k, s, f, k.wide_cells[j])
+        x.seen[n & 31] = v
+        h = ((h ^ (h >> 31)) ^ v.to_u64()).wrapping_mul(0x9e37_79b9_7f4a_7c15)
+        n = n.wrapping_add(1)
+    }
+    let place = (h >> 40) & (FAR_PLACES - 1)
+    let known = k.far[place].value
+    if known != 0 && k.far[place].key == x.key && k.far[place].seen == x.seen { return known }
+    x.value = eval_spine(mut k, s, t, f, KEPT_NOT)?
+    k.far[place] = x
+    k.far_used = true
+    x.value
 }
 
 @inline(never)

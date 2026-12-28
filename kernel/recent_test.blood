@@ -51,21 +51,93 @@ test "what a term gave is found again exactly if every variable it reads is the 
             let near_enough = together(s.rows[t.to_u64()].bits)
             keep_value(mut k, s, t, f, if near_enough { KEPT_NEAR } else { KEPT_REMOTE }, 77)
             let known = near_enough || (m >> m.trailing_zeros()) < 65536 || m.popcount() <= 16
-            assert remembered(k, s, t, f) == (if known { 77 } else { 0 })
+            // With more than sixteen variables it belongs to `far`.
+            let nothing: u32 = if known { 0 } else { ASK_FAR }
+            assert remembered(k, s, t, f) == (if known { 77 } else { nothing })
             if known { kept += 1 }
             // Under other universe parameters it is another term.
-            assert remembered(k, s, t, Frame { context: 4, ..f }) == 0
+            assert remembered(k, s, t, Frame { context: 4, ..f }) == nothing
             for j in 0..n {
                 let old = k.place(n - 1 - j)
                 k.stack.put(n - 1 - j, 5)
                 let read = j < 63 && ((m >> j) & 1) != 0
-                assert remembered(k, s, t, f) == (if known && !read { 77 } else { 0 })
+                assert remembered(k, s, t, f) == (if known && !read { 77 } else { nothing })
                 k.stack.put(n - 1 - j, old)
             }
-            assert remembered(k, s, t, f) == (if known { 77 } else { 0 })
+            assert remembered(k, s, t, f) == (if known { 77 } else { nothing })
         }
     }
     assert kept > 500
+}
+
+// Give everything that `far` has for `t` another value, and count it.
+priv fn mark_far(mut k: Machine, t: u32, v: u32) -> u64 {
+    let n: u64 = 0
+    for i in 0..FAR_PLACES {
+        if k.far[i].value != 0 && k.far[i].key == pair(0, t) { k.far[i].value = v; n += 1 }
+    }
+    n
+}
+
+test "a term with far or many variables is found again exactly if every one is the same" {
+    let s = Store.new(true)
+    let prop = s.append(.Sort(0))?
+    let c = an_axiom(mut s, "c", prop)?
+    let lists: Vec<Vec<u32>> = [[63], [0, 63], [62, 64], [63, 64, 65], [100], [1, 70, 130], [5, 63, 200]]
+    // Seventeen in a row, 32 and 33 on both sides of 63, and 32 that are all far.
+    for (first, count) in [(3u32, 17u32), (40, 32), (40, 33), (70, 32), (0, 40)] {
+        let xs: Vec<u32> = []
+        for i in 0..count { xs.push(first + i) }
+        lists.push(xs)
+    }
+    let terms: Vec<u32> = []
+    for xs in lists {
+        let t = c
+        for x in xs { let v = s.append(.Var(x))?; t = s.append(.App(t, v))? }
+        terms.push(t)
+    }
+    let k = Machine { fence: MACHINE_FUEL }
+    k.reset(s)
+    k.reset(s)
+    let (mark, other) = (k.intern(.Str(1))?, k.intern(.Str(2))?)
+    for i in 0..lists.len() {
+        let t = terms[i]
+        let top = lists[i][lists[i].len() - 1].to_u64()
+        let n = top + 3
+        let cells: Vec<u32> = []
+        for j in 0..n { cells.push(k.intern(.Nat(j.to_u32()))?) }
+        k.stack.hold(cells)?
+        let f = enter_with(mut k, s, t, 0, 0, n)?
+        let v = eval_far(mut k, s, t, f)?
+        assert k.arity(v) == lists[i].len()
+        // The same values once more, those from 63 on in an environment.
+        let env = k.close(s, t, f)?
+        let g = enter(mut k, s, t, env)?
+        assert eval_far(mut k, s, t, g)? == v
+        let kept = lists[i].len() <= 32
+        assert mark_far(mut k, t, mark) == (if kept { 1 } else { 0 })
+        let again = if kept { mark } else { v }
+        assert eval_far(mut k, s, t, f)? == again && eval_far(mut k, s, t, g)? == again
+        for j in 0..n {
+            let place = n - 1 - j
+            let old = k.place(place)
+            k.stack.put(place, other)
+            let r = eval_far(mut k, s, t, f)?
+            let read = false
+            for x in lists[i] { if x.to_u64() == j { read = true } }
+            assert if read { r != mark && r != v } else { r == again }
+            k.stack.put(place, old)
+            let _ = mark_far(mut k, t, mark)
+        }
+        // Another session starts without them.
+        if i % 3 == 0 {
+            assert k.far_used
+            forget_open(mut k)
+            assert !k.far_used && mark_far(mut k, t, mark) == 0
+            mark = k.intern(.Str(1))?
+            other = k.intern(.Str(2))?
+        }
+    }
 }
 
 test "the bits of eight variables are turned around" {
