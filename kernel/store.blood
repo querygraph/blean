@@ -151,9 +151,10 @@ pub struct Known {
     eager: u32 = NONE,
 }
 
+// The size of a term too large to have one here.
 pub const NOT_PLAIN: u32 = 8191
-// Only a variable at the head of this spine can require a check here.
-// The arguments of a constant are each delayed on their own.
+// The head of this application may reduce. The arguments do not matter for
+// that, since each is delayed on its own.
 pub const IF_STUCK: u32 = 4096
 
 @inline
@@ -579,7 +580,8 @@ pub fn Store.append_counted(mut s: Store, n: Node, uses: u8) -> u32 fails { Prob
         _ => {},
     }
     let plain: u16 = match n {
-        .Let(_, _, _) | .Have(_, _, _) | .Proj(_, _, _) => NOT_PLAIN.to_u16(),
+        // Built together with what it is taken from.
+        .Proj(_, _, e) => plain_together(1, s.rows[e.to_u64()].size().to_u32()),
         _ => 1,
     }
     let id = s.rows.len().to_u32()
@@ -598,8 +600,8 @@ pub fn Store.append_app(mut s: Store, a: u32, b: u32, uses: u8) {
     let x = s.rows[b.to_u64()]
     let head: u32 = match f.tag {
         .Const | .App => f.size().to_u32(),
-        .Var => IF_STUCK + 1,
-        _ => NOT_PLAIN,
+        .Proj => f.size().to_u32() & (IF_STUCK - 1),
+        _ => IF_STUCK + 1,
     }
     let bits = f.bits | x.bits
     let meta = ((f.packed | x.packed) & LEVELS_BIT) | (uses.to_u16() << 13)

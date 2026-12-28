@@ -92,7 +92,7 @@ test "a chunk and the strict reader count two uses the same way" {
     assert graph_difference(fast, strict).is_empty()
 }
 
-test "only a variable at the head needs a check before building the spine" {
+test "the head alone says whether a spine may reduce, and its size what is built with it" {
     let s = Store.new(false)
     let x = s.append(.Var(0))?
     let c = s.append(.Const(0, 0))?
@@ -104,9 +104,27 @@ test "only a variable at the head needs a check before building the spine" {
     assert s.rows[f.to_u64()].size() == 3
     assert s.rows[w.to_u64()].size().to_u32() == IF_STUCK + 5
     assert s.rows[g.to_u64()].size() == 8
-    let proj = s.append(.Proj(0, 0, x))?
-    let h = s.append(.App(g, proj))?
-    assert s.rows[h.to_u64()].size().to_u32() == NOT_PLAIN
+    // A projection counts with what it is taken from. Nothing reduces at its head.
+    let p = s.append(.Proj(0, 0, v))?
+    assert s.rows[p.to_u64()].size() == 3
+    assert s.rows[s.append(.App(g, p))?.to_u64()].size() == 11
+    assert s.rows[s.append(.App(p, c))?.to_u64()].size() == 4
+    // A function or a let is one closure as an argument, and may reduce at the head.
+    let l = s.append(.Lam(c, g))?
+    let e = s.append(.Let(c, g, g))?
+    for t in [l, e] {
+        assert s.rows[t.to_u64()].size() == 1
+        assert s.rows[s.append(.App(c, t))?.to_u64()].size() == 2
+        let h = s.append(.App(t, c))?
+        assert s.rows[h.to_u64()].size().to_u32() == IF_STUCK + 2
+        assert s.rows[s.append(.Proj(0, 0, h))?.to_u64()].size() == 3
+    }
+    // What is too large stays so in all that contains it.
+    let big = g
+    while s.rows[big.to_u64()].size().to_u32() != NOT_PLAIN { big = s.append(.App(big, big))? }
+    for t in [s.append(.App(c, big))?, s.append(.App(x, big))?, s.append(.App(big, c))?, s.append(.Proj(0, 0, big))?] {
+        assert s.rows[t.to_u64()].size().to_u32() == NOT_PLAIN
+    }
 }
 
 test "a shared upper entry must have both the right bound and the right universe flag" {

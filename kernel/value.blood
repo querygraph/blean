@@ -479,7 +479,7 @@ priv fn nothing_evaluated() -> [Recent; 4096] { [Recent {}; 4096] }
 priv fn nothing_applied() -> [(u32, u32); 4096] { [(0, 0); 4096] }
 priv fn nothing_typed() -> [Recent; 2048] { [Recent {}; 2048] }
 
-priv const PLAIN_SIZE: u16 = 1000
+priv const PLAIN_SIZE: u16 = 4000
 priv const MACHINE_FUEL: i64 = 100000000
 priv const MACHINE_DEPTH: i32 = 400000
 // Open values kept from one declaration to the next, at most.
@@ -1461,7 +1461,8 @@ priv fn buildable(k: Machine, s: Store, t: u32, f: Frame) -> bool {
     if p < IF_STUCK.to_u16() || p > IF_STUCK.to_u16() + PLAIN_SIZE { return false }
     let h = t
     while s.rows[h.to_u64()].tag == .App { h = s.rows[h.to_u64()].first }
-    if s.rows[h.to_u64()].tag != .Var { return true }
+    // A function reduces, and a `let` may give one.
+    if s.rows[h.to_u64()].tag != .Var { return false }
     let i = s.rows[h.to_u64()].first
     let v = frame_get(k, s, f, i)
     // No function, and nothing that may turn out to be one.
@@ -1493,6 +1494,7 @@ priv fn delay_other(mut k: Machine, s: Store, t: u32, f: Frame) -> u32 fails { P
 priv fn delay_rest(mut k: Machine, s: Store, t: u32, f: Frame) -> u32 fails { Problem } {
     match s.rows[t.to_u64()].tag {
         .App if buildable(k, s, t, f) => eval_application(mut k, s, t, f)?,
+        .Proj if s.rows[t.to_u64()].size() <= PLAIN_SIZE => eval_other(mut k, s, t, f)?,
         .App | .Let | .Have | .Proj => {
             let env = k.close(s, t, f)?
             k.intern(.Thunk(t, env))?
@@ -1575,7 +1577,9 @@ priv fn eval_other(mut k: Machine, s: Store, t: u32, f: Frame) -> u32 fails { Pr
         .Proj => {
             let (idx, e) = s.rows[t.to_u64()].parts()
             let (n, i) = s.details[idx.to_u64()]
+            deeper(mut k)?
             let x = k.delay(s, e, f)?
+            higher_up(mut k)
             k.intern(.Proj(n, i, x))?
         },
         .Let | .Have => {

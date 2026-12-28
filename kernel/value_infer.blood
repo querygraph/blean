@@ -510,7 +510,15 @@ priv fn stands_built(mut k: Machine, s: Store, t: u32, f: Frame, v: u32) -> bool
         },
         .Lam => match k.at(v) { .Lam(u, e) => k.copies.same(t, u) && closes_to(k, s, t, f, e), _ => false },
         .Pi => match k.at(v) { .Pi(u, e) => k.copies.same(t, u) && closes_to(k, s, t, f, e), _ => false },
-        .Let | .Have | .Proj => match k.at(v) { .Thunk(u, e) => t == u && closes_to(k, s, t, f, e), _ => false },
+        .Proj => match k.at(v) {
+            .Proj(name, i, x) => {
+                let (idx, e) = s.rows[t.to_u64()].parts()
+                s.details[idx.to_u64()] == (name, i) && stands(mut k, s, e, f, x)
+            },
+            .Thunk(u, e) => t == u && closes_to(k, s, t, f, e),
+            _ => false,
+        },
+        .Let | .Have => match k.at(v) { .Thunk(u, e) => t == u && closes_to(k, s, t, f, e), _ => false },
         _ => false,
     }
 }
