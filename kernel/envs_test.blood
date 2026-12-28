@@ -5,7 +5,8 @@ namespace blean.kernel
 test "a closure has the environment with the values of its variables" {
     let s = Store.new(true)
     let sort = s.node(.Sort(0))?
-    let k = a_machine(s)
+    let k = Machine { fence: MACHINE_FUEL }
+    prepare_machine(mut k, s)
     let values: Vec<u32> = []
     for i in 0u32..40 { values.push(k.intern(.Str(i + 1))?) }
     // The last value is variable 0.

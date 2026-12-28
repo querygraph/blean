@@ -35,7 +35,8 @@ test "what a term gave is found again exactly if every variable it reads is the 
     }
     let terms: Vec<u32> = []
     for m in masks { terms.push(that_reads(mut s, c, m)?) }
-    let k = a_machine(s)
+    let k = Machine { fence: MACHINE_FUEL }
+    prepare_machine(mut k, s)
     let kept: u64 = 0
     for shift in [0u64, 1, 5] {
         for i in 0..masks.len() {

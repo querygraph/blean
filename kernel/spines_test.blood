@@ -50,7 +50,8 @@ test "applications are equal only if every argument is" {
             proofs.push((applied_but(mut s, g, n, p, NONE, p)?, applied_but(mut s, g, n, p, j, q)?))
         }
     }
-    let k = a_machine(s)
+    let k = Machine { fence: MACHINE_FUEL }
+    prepare_machine(mut k, s)
     for call in calls {
         let (t, other, same, far) = call
         let (u, v, w, x) = (value_in(mut k, s, t)?, value_in(mut k, s, other)?, value_in(mut k, s, same)?, value_in(mut k, s, far)?)
@@ -93,7 +94,8 @@ test "every argument is checked, whatever the application before had in common" 
             calls.push((s.node(.App(applied_but(mut s, g, n, b, j, a)?, p))?, j == 0))
         }
     }
-    let k = a_machine(s)
+    let k = Machine { fence: MACHINE_FUEL }
+    prepare_machine(mut k, s)
     for call in calls {
         let (t, good) = call
         assert passes(mut k, s, t) == good
@@ -108,7 +110,8 @@ test "arguments in common count only for the same function" {
     let f = an_axiom(mut s, "f", s.node(.Pi(ty, ty))?)?
     let g = an_axiom(mut s, "g", s.node(.Pi(no, ty))?)?
     let (good, bad) = (s.node(.App(f, a))?, s.node(.App(g, a))?)
-    let k = a_machine(s)
+    let k = Machine { fence: MACHINE_FUEL }
+    prepare_machine(mut k, s)
     let v = value_in(mut k, s, f)?
     // Both have the same place in the table of the last applications.
     let i: u32 = 0

@@ -8,7 +8,8 @@ test "a constant is known from its declaration on, and not before" {
     let ty = an_axiom(mut s, "A", sort)?
     let a = an_axiom(mut s, "a", ty)?
     let c = a_definition(mut s, "c", ty, a, 1)?
-    let k = a_machine(s)
+    let k = Machine { fence: MACHINE_FUEL }
+    prepare_machine(mut k, s)
     start(mut k, s, 2)
     let v = value_in(mut k, s, c)?
     let .Const(name, _) = k.at(v) else { fail bad("constant expected") }
@@ -49,7 +50,8 @@ test "a constant does what its declaration says" {
     // Unsafe declarations are not known to safe ones.
     let hidden = a_name(mut s, "u")?
     let _ = s.declare(Decl { name: hidden, kind: .Def, safety: .Unsafe, params: 0, ty, body: a })?
-    let k = a_machine(s)
+    let k = Machine { fence: MACHINE_FUEL }
+    prepare_machine(mut k, s)
     let list = k.level_list([0])
     for call in calls {
         let (name, d, does) = call
@@ -75,7 +77,8 @@ test "a body that takes cases or projects is looked at every time, an ordinary o
     let to = s.node(.Pi(ty, ty))?
     let same = a_definition(mut s, "same", to, s.node(.Lam(ty, s.node(.Var(0))?))?, NONE)?
     let first = a_definition(mut s, "first", to, s.node(.Lam(ty, s.node(.Proj(fields, 0, s.node(.Var(0))?))?))?, NONE)?
-    let k = a_machine(s)
+    let k = Machine { fence: MACHINE_FUEL }
+    prepare_machine(mut k, s)
     let v = value_in(mut k, s, a)?
     for f in [same, first] {
         let h = value_in(mut k, s, f)?
@@ -135,7 +138,8 @@ test "recursors and numbers take their steps through these marks" {
     s.known.succ = succ
     s.native = 1
     assert OPERATIONS[0] == "add"
-    let k = a_machine(s)
+    let k = Machine { fence: MACHINE_FUEL }
+    prepare_machine(mut k, s)
     let f = k.intern(.Const(name, 0))?
     let (p, a, b) = (k.intern(.Str(1))?, k.intern(.Str(2))?, k.intern(.Str(3))?)
     for x in [p, a, b] { f = k.join_one(f, x)? }
