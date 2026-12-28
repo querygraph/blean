@@ -1262,13 +1262,36 @@ priv fn close_long(mut k: Machine, s: Store, child: u32, f: Frame) -> u32 fails 
     }
     if (mask >> 63) != 0 {
         let w = wide_of(mut k, s, child)?
-        for j in w.to_u64() + 1..wide_end(k, w) {
-            let v = frame_get(k, s, f, k.wide_cells[j])
-            if v == 0 { fail bad("unbound variable") }
-            k.tmp.push(v)
-        }
+        far_values(mut k, s, f, w)?
     }
     intern_env(mut k)?
+}
+
+// Add the values of the variables in the list `w` to `tmp`. The environment of
+// the frame has them in the order of its own list, so one walk along both does.
+priv fn far_values(mut k: Machine, s: Store, f: Frame, w: u32) fails { Problem } {
+    let n = f.at.wrapping_sub(f.origin)
+    let (j, end) = (w.to_u64() + 1, wide_end(k, w))
+    while j < end && k.wide_cells[j].to_u64() < n + 63 {
+        let v = near(k, f, k.wide_cells[j].to_u64())
+        if v == 0 { fail bad("unbound variable") }
+        k.tmp.push(v)
+        j += 1
+    }
+    if j == end { return }
+    let mask = s.mask_of(s.rows[f.term.to_u64()])
+    let u = if mask <= ON_STACK { NONE } else { k.wide.get(f.term.to_u64()) }
+    if u == NONE { fail bad("unbound variable") }
+    let (i, stop) = (u.to_u64() + 1, wide_end(k, u))
+    // The cell of the variable at `i` of that list.
+    let cell = start_of(f.env) + 1 + (mask & ON_STACK).popcount()
+    while j < end {
+        let x = k.wide_cells[j] - n.to_u32()
+        while i < stop && k.wide_cells[i] < x { i += 1; cell += 1 }
+        if i == stop || k.wide_cells[i] != x || k.cells[cell] == 0 { fail bad("unbound variable") }
+        k.tmp.push(k.cells[cell])
+        j += 1
+    }
 }
 
 // --- Universes -------------------------------------------------------
@@ -1702,8 +1725,9 @@ priv fn eval_far(mut k: Machine, s: Store, t: u32, f: Frame) -> u32 fails { Prob
         n = n.wrapping_add(1)
         rest = rest & rest.wrapping_sub(1)
     }
-    for j in at..end {
-        let v = frame_get(k, s, f, k.wide_cells[j])
+    k.tmp.clear()
+    far_values(mut k, s, f, w)?
+    for v in k.tmp {
         x.seen[n & 31] = v
         h = ((h ^ (h >> 31)) ^ v.to_u64()).wrapping_mul(0x9e37_79b9_7f4a_7c15)
         n = n.wrapping_add(1)
