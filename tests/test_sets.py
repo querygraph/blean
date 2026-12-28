@@ -280,7 +280,34 @@ MORE = ("elimRec", "elimDef", "elimAbbrev", "fieldDef", "fieldAbbrev", "applyDef
         "addRight", "proofType", "proofEq")
 
 
+def mask_probe(base, position, bad):
+    # The first 60 bits are for proofs. The four above them are flags.
+    # Only one argument is data. Warm the same head on a separate pair
+    # of proofs before comparing the two terms in the conclusion.
+    e = Export(base)
+    prop = e.eq(e.nat, e.zero, e.zero)
+    p, q, r, s = [e.decl("proof" + str(i), prop) for i in range(4)]
+    other = e.decl("other", e.nat)
+    ty = e.nat
+    for i in reversed(range(65)):
+        ty = e.pi(e.nat if i == position else prop, ty)
+    head = e.decl("maskProbe", ty)
+
+    def term(proof, number=e.zero):
+        args = [proof] * 65
+        args[position] = number
+        return e.app(head, *args)
+
+    warm = e.eq(e.nat, term(p), term(q))
+    claim = e.eq(e.nat, term(r), term(s, other if bad else e.zero))
+    value = e.let(warm, e.refl(e.nat, term(p)), e.refl(e.nat, term(r)))
+    e.decl("target", claim, value, "thm")
+    return e.data()
+
+
 def make(base, rule, mode):
+    if rule.startswith("mask-"):
+        return mask_probe(base, int(rule.split("-")[1]), mode == "bad")
     e = Export(base)
     if rule in MORE:
         t, a, b, c = on_proof(e, rule)
@@ -356,6 +383,9 @@ VERSIONS = {"37": ("4.37.0", "3.1.0"), "38": ("4.38.0-rc1", "3.2.0")}
 
 
 def cases():
+    for position in range(59, 65):
+        for mode in ("good", "bad"):
+            yield f"mask-{position}", mode
     for rule in RULES:
         for mode in MODES:
             # In 3.2 the Acc results are proofs, so another proof is not
@@ -370,6 +400,8 @@ def cases():
 
 def rejection(version, rule, mode):
     """Pin the official verdict and first failing theorem, including prefix tests."""
+    if rule.startswith("mask-"):
+        return "target" if mode == "bad" else None
     if rule in MORE and version == "37" and mode != "cold":
         if rule == "match":
             return "second"
