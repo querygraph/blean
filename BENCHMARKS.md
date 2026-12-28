@@ -67,6 +67,20 @@ The version after it takes 203.8 billion, 8.6% less:
 - The reader works out both operands of an application together and notes
   the index of a variable beside its id (1.6%).
 
+The next version takes 198.2 billion, another 2.8% less:
+
+- The loop over the arguments of an application borrows the terms once, and
+  the compiler can prove its bounds (1.2%).
+- A new application of a constant is stored together with its arguments, and
+  two of them are compared directly (0.7%).
+- Lists of levels stand in one vector, a key beside its value, and the reader
+  takes the counts of a chunk once (0.5%).
+- The value of a closed term takes one word, with room for twice as many
+  terms (0.4%).
+
+Two builds from the same source can differ by 0.3%. The training run reads
+its file with several threads, and the compiler goes by what they counted.
+
 Apart from the Arena's own numbers these are local counts. The wall
 times above belong to the earlier builds.
 

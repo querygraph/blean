@@ -213,6 +213,12 @@ everything is checked again. The earliest failure
 is the verdict. If the first pass wastes much work on failures, the file is
 probably wrong, and everything not yet checked goes to the second pass.
 
+Once a declaration looks wrong, the workers put off all tasks behind it, and a
+reduction that has begun there stops. The proofs that use a wrong definition can take
+very long. The reference then decides about what was left up to that place. If it
+finds an error there, that is the verdict. If not, both passes start again and put nothing
+off. So a suspicion can cost time, but it never decides anything.
+
 Workers are OS threads with 2 GiB of reserved stack. The build pins Blood
 0.0.25. This includes the fix in 0.0.23 for triangular pair loops, a
 pattern this code uses.
@@ -468,7 +474,8 @@ declaration's parameters hold for the next one's. What `max`, `imax` and `succ`
 came to is kept by their operands from session to session, and so is
 the environment of each universe context, which gives a parameter its level. Lists
 of levels are found by a hash over their cells, in a table that holds only their
-numbers.
+numbers. The lists themselves stand one after the other in one vector, and the reader
+keeps those of a chunk in the same way.
 
 **Variables.** A variable is named by its exact type id and its position
 among the variables of that type in scope. In `fun (x y : Nat) => x` the
@@ -505,6 +512,11 @@ arguments first, within the probe's limit. An argument is skipped if the
 constant's type makes it a proof: when the other arguments agree, both proofs
 have the same type. After the probe the order is the reference's. Unequal
 pairs are remembered. A wrong "unequal" could only cause a fallback.
+
+Most comparisons are of this kind, with nothing noted yet about either side. One look
+at both records says so, and then the arguments come at once (`shared_head`). The
+general way asks the same questions one by one. Astra ran all 7,059,233 such comparisons
+of Mathlib both ways. The answers, the steps and the state after each were the same.
 
 Two different applications are also equal if they are proofs of the same thing. To
 see that, their type is worked out. On Mathlib this was done 6.6 million times and
@@ -598,6 +610,10 @@ their contents at the session boundary. The first table also keeps applications 
 the export uses only once: the function around them is often entered again with the
 same values.
 
+A closed term reads no values. Another table has the last value for each of its 131,072
+places. The place says the lower bits of the term, and one word has the others, the
+universe context and the value. It outlives a session, as closed values do.
+
 The value of a constant keeps where its declaration is and what the constant does:
 whether it unfolds, reduces by a rule, computes on literals or makes a structure. So
 a reduction step finds that with the head and asks nothing else. A task sees only
@@ -605,8 +621,9 @@ earlier declarations. The number a worker may see grows until it starts from not
 so what it found about a constant stays true until then.
 
 Each application row holds its argument count. The evaluator walks
-the spine once, handling variables, small applications and constant
-heads directly. Only the variables mentioned in a closure's mask
+the spine once, from the last argument to the first, handling variables, small
+applications and constant heads directly. The caller has read the first row
+already and passes it on. Only the variables mentioned in a closure's mask
 have to be supplied. Those from 63 on are in a sorted list, and the environment has
 its own in the same order, so one walk along both lists collects them. For a checked application, the worker advances
 one frame as it consumes arguments and compares a shared prefix with
@@ -797,7 +814,11 @@ Measured on Init and Mathlib, and taken out again:
   already known.
 - Comparing two closures of one term by their variables first. It saved 1%,
   which is not worth another way to say yes.
-- Keeping each table's keys next to its values.
+- Keeping each table's keys next to its values. Tables that are asked much have
+  it now. That saves 0.1%.
+- Environments in the order of the stack, so that the values of a closure without gaps
+  go back as one block. It saves 0.2% of the instructions, but in a few declarations a
+  probe then ran out at another place, and Mathlib took 0.2% more steps.
 - `--opt 3`, which changed nothing. Link-time optimization did not help at first
   either. Later its thin form took 5% off, and the build uses it. The full form
   takes 20% to 24% more instructions than the thin one. Training the build on other
