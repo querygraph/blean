@@ -4,7 +4,9 @@ namespace blean.kernel
 
 // Parse the lines of `b` that start before `end`, all of them step by step.
 priv fn read_by_steps(b: [u8], end: u64, mut seen: Vec<u32>) -> Rows {
-    let r = Rows { index: 1, uses: Vec.filled(end / 16 + 1, 0) }
+    let r = Rows { index: 1 }
+    let uses: Vec<u8> = Vec.filled(end / 16 + 1, 0)
+    let counts = uses.slice_mut(0, uses.len())
     let next = Next { seen: std.mem.take(mut seen) }
     let at = std.bytes.find_byte(b, 0, b.len(), 10) + 1
     try {
@@ -12,9 +14,9 @@ priv fn read_by_steps(b: [u8], end: u64, mut seen: Vec<u32>) -> Rows {
             let stop = std.bytes.find_byte(b, at, b.len(), 10)
             if starts(b, at, "{\"app\":{\"arg\":") {
                 let p = at
-                application_line(mut r, mut next, b, mut p)?
+                application_line(mut r, mut next, mut counts, b, mut p)?
                 if p != stop { fail Irregular {} }
-            } else if stop > at { parse_line(mut r, mut next, b, at, stop)? }
+            } else if stop > at { parse_line(mut r, mut next, mut counts, b, at, stop)? }
             else { fail Irregular {} }
             at = stop + 1
         }
@@ -23,6 +25,7 @@ priv fn read_by_steps(b: [u8], end: u64, mut seen: Vec<u32>) -> Rows {
         Problem { .. } => { r.regular = false },
     }
     seen = move next.seen
+    r.uses = move uses
     r
 }
 
@@ -113,11 +116,12 @@ test "lines read at once give what the steps give, whichever byte is changed" {
 }
 
 test "the next id is kept as text" {
+    let counts: [u8; 1] = [0]
     for from in [0u64, 85, 960, 9940, 99930, 999920, 9999910, 99999900, 123456780, 999999890, 2147483300] {
         let r = Rows { first_node: from }
         let next = Next {}
         for id in from + 1..from + 260 {
-            add(mut r, mut next, .Sort(0))
+            add(mut r, mut next, mut counts, .Sort(0))
             let t: Vec<u8> = []
             t.push_str("},\"ie\":${id}}\n")
             assert next.id == id && next.size == t.len()
@@ -216,6 +220,7 @@ test "references are counted up to two, inside a chunk and out of it" {
 }
 
 test "each application layout checks its whole line before adding a term" {
+    let counts: [u8; 1] = [0]
     let shapes = app_shapes()
     let id: u64 = 199999999
     let a: u64 = 123456789
@@ -232,7 +237,7 @@ test "each application layout checks its whole line before adding a term" {
             let r = Rows { first_node: id, uses: [0] }
             let next = Next { seen: Vec.filled(SEEN, NONE) }
             let seed = Rows { first_node: id - 1 }
-            add(mut seed, mut next, .Sort(0))
+            add(mut seed, mut next, mut counts, .Sort(0))
             // A bad byte cannot select another layout to escape the check.
             let at = start
             for k in start..end {
@@ -240,12 +245,12 @@ test "each application layout checks its whole line before adding a term" {
                 for bad in [255u8, 32, 44, 10] {
                     if bad == old { continue }
                     line[k] = bad
-                    assert !application_at(mut r, mut next, line.view_of(), mut at, shapes.view_of())
+                    assert !application_at(mut r, mut next, mut counts, line.view_of(), mut at, shapes.view_of())
                 }
                 line[k] = old
             }
             assert at == start && next.id == id && r.nodes.is_empty() && r.outside.is_empty()
-            assert application_at(mut r, mut next, line.view_of(), mut at, shapes.view_of())
+            assert application_at(mut r, mut next, mut counts, line.view_of(), mut at, shapes.view_of())
             assert at == end && next.id == id + 1 && r.nodes == [(f.to_u32(), a.to_u32())] && r.extra.is_empty()
             f = f / 10
         }
@@ -254,32 +259,35 @@ test "each application layout checks its whole line before adding a term" {
 }
 
 test "application layout limits defer to the ordinary reader" {
+    let counts: [u8; 1] = [0]
     let shapes = app_shapes()
     let next = Next { seen: Vec.filled(SEEN, NONE) }
     let id: u64 = 300000000
     let seed = Rows { first_node: id - 1 }
-    add(mut seed, mut next, .Sort(0))
+    add(mut seed, mut next, mut counts, .Sort(0))
     let r = Rows { first_node: id, uses: [0] }
     for arg in ["", "01", "000000001", "200000001", "300000000", "1000000000"] {
         let b: Vec<u8> = []
         b.push_str("{\"app\":{\"arg\":$arg,\"fn\":1},\"ie\":$id}\n")
         for _ in 0..SPAN { b.push(32) }
         let at: u64 = 0
-        assert !application_at(mut r, mut next, b.view_of(), mut at, shapes.view_of())
+        assert !application_at(mut r, mut next, mut counts, b.view_of(), mut at, shapes.view_of())
         assert at == 0 && next.id == id && r.nodes.is_empty()
     }
 }
 
 test "outside references survive hits and collisions in one slot" {
+    let counts: [u8; 1] = [0]
     let next = Next { seen: Vec.filled(SEEN, NONE) }
     let r = Rows { first_node: BIG.to_u64() - 1 }
     let a = BIG - 2
     let b = a - SEEN.to_u32()
-    for t in [a, a, a, b, b, b, a, b] { count(mut r, mut next, t) }
+    for t in [a, a, a, b, b, b, a, b] { count(mut r, mut next, mut counts, t) }
     assert r.outside == [a, a, b, b, a, b]
 }
 
 test "both operands agree with the printed numbers at every pair of widths" {
+    let counts: [u8; 1] = [0]
     let shapes = app_shapes()
     let numbers = [0u32, 1, 9, 10, 23, 99, 100, 321, 999, 1234, 56789, 987654,
                    1000000, 3456701, 10000000, 56789321, 99999999, 100000000, 123456789, 199999999]
@@ -288,13 +296,13 @@ test "both operands agree with the printed numbers at every pair of widths" {
             let next = Next { seen: Vec.filled(SEEN, NONE) }
             let r = Rows { first_node: 200000000 }
             let seed = Rows { first_node: 199999999 }
-            add(mut seed, mut next, .Sort(0))
+            add(mut seed, mut next, mut counts, .Sort(0))
             let b: Vec<u8> = []
             b.push_str("{\"app\":{\"arg\":$a,\"fn\":$f},\"ie\":200000000}\n")
             let n = b.len()
             b.push_str("abcdefghijklmnopqrstuvwxyzABCDEFGHIJKLMNOPQRSTUVWXYZ")
             let at = 0u64
-            assert application_at(mut r, mut next, b.view_of(), mut at, shapes.view_of())
+            assert application_at(mut r, mut next, mut counts, b.view_of(), mut at, shapes.view_of())
             assert at == n && r.nodes.len() == 1 && r.nodes[0] == (f, a)
         }
     }
