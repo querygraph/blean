@@ -470,6 +470,8 @@ pub struct Machine {
     // for this kernel? Then only the reference kernel can tell whether Lean
     // asks for it too.
     refused: bool = false,
+    // File position for dropping a costly reduction after an earlier failure.
+    task_at: u64 = 0,
 }
 
 priv fn no_constants() -> [(u64, u32); 65536] { [(0, 0); 65536] }

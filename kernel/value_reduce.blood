@@ -417,6 +417,7 @@ priv fn unfold_projection(mut k: Machine, s: Store, v: u32, p: u64) -> u32 fails
 pub fn Machine.unfold(mut k: Machine, s: Store, v: u32, d: u32) -> u32 fails { Problem } {
     let hit = k.recs[v.to_u64()].memo.delta
     if hit != 0 { return hit }
+    if k.task_at > s.failed[0].load(.Relaxed) { fail limit("earlier failure") }
     tick(mut k)?
     let h = k.head(v)
     let .Const(_, us) = k.at(h) else { return v }

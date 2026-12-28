@@ -42,7 +42,6 @@ test "a helper can finish a segment before its owner returns" {
     for start in [0u64, 7, 7] { cursors.push(std.sync.Atomic.new(start)) }
     let w = Work {
         store: Store.new(true), mode: Mode {}, next: std.sync.Atomic.new(0u64),
-        failed: std.sync.Atomic.new(18446744073709551615u64),
         wasted: std.sync.Atomic.new(0u64), first: std.sync.Latch.new(1),
         ends: [7, 7, 9], cursors: move cursors,
     }

@@ -8,8 +8,6 @@ pub struct Work {
     next: std.sync.Atomic<u64>,
     // Length of a run when the fast pass uses file order.
     grain: u64 = RUN,
-    // The earliest failure so far. Later tasks need not run.
-    failed: std.sync.Atomic<u64>,
     mode: Mode,
     // Steps the fast kernel spent on tasks that did not pass.
     wasted: std.sync.Atomic<u64>,
@@ -38,7 +36,7 @@ pub struct Outcome {
 
 // `reference` checks with the reference kernel alone, to compare the two.
 @derive(Copy)
-pub struct Mode { reference: bool = false, notes: bool = false }
+pub struct Mode { reference: bool = false, notes: bool = false, resumed: bool = false }
 
 // The fast kernel's word is enough to accept a declaration, and nothing
 // else is taken from it.
@@ -248,12 +246,18 @@ priv fn work(move j: Job) -> Outcome {
             if w.mode.reference && i > 0 { w.first.wait() }
             defer { if w.mode.reference && i == 0 { w.first.count_down() } }
             let at = if w.mode.reference { w.chosen[i] } else if parts == 0 { i } else { w.order[i].to_u64() }
-            // Only the reference pass stops early. Its tasks are sorted by file position.
-            if w.mode.reference && at > w.failed.load(.Relaxed) { break }
+            if at > w.store.failed[0].load(.Relaxed) {
+                // Only the reference pass is sorted by file position.
+                if w.mode.reference { break }
+                out.tasks += 1
+                out.left.push(at)
+                continue
+            }
             out.tasks += 1
             if !w.mode.reference && w.wasted.load(.Relaxed) > PATIENCE { out.left.push(at); continue }
             if !w.mode.reference && w.repeated[at] { continue }
             let t = w.store.tasks[at]
+            m.task_at = at
             try {
                 if w.mode.reference || !accepts(mut m, w.store, t)? {
                     // The reference pass relies on nothing.
@@ -269,12 +273,14 @@ priv fn work(move j: Job) -> Outcome {
                         let _ = w.wasted.fetch_add(steps(m).to_u64() + 1000000, .Relaxed)
                         out.left.push(at)
                         if w.mode.notes { out.notes = "${out.notes}$name: $message\n" }
-                        continue
+                        // A limit is an ordinary reason to need the reference
+                        // kernel. Only an apparent error may pause later work.
+                        if declined || w.mode.resumed { continue }
                     }
                     if at < out.at { out.at = at; out.message = "$name: $message"; out.declined = declined }
-                    let seen = w.failed.load(.Relaxed)
+                    let seen = w.store.failed[0].load(.Relaxed)
                     while at < seen {
-                        let (old, ok) = w.failed.compare_exchange(seen, at, .Relaxed, .Relaxed)
+                        let (old, ok) = w.store.failed[0].compare_exchange(seen, at, .Relaxed, .Relaxed)
                         if ok { break }
                         seen = old
                     }
@@ -375,7 +381,6 @@ priv fn run(move store: Store, workers: u64, mode: Mode, move chosen: Vec<u64>, 
         repeated: move repeated,
         order: move order, ends: move ends, cursors: move cursors,
         store: move ready, next: std.sync.Atomic.new(0u64), grain: batch_size(tasks, wanted),
-        failed: std.sync.Atomic.new(18446744073709551615u64),
         wasted: std.sync.Atomic.new(0u64), first: std.sync.Latch.new(1), mode, chosen: move chosen,
     })
     let threads: Vec<std.sys.Thread<Outcome>> = Vec.new_linear()
@@ -400,7 +405,7 @@ priv fn run(move store: Store, workers: u64, mode: Mode, move chosen: Vec<u64>, 
     }
     if started == 0 { fail limit("thread") }
     // A worker that vanished must not look like success.
-    if all.at == 18446744073709551615 && all.tasks != tasks { fail limit("worker") }
+    if (!mode.reference || all.at == 18446744073709551615) && all.tasks != tasks { fail limit("worker") }
     all
 }
 
@@ -412,6 +417,7 @@ pub fn check_export(file: str, workers: u64, mode: Mode, mut notes: str) -> u64
     needs { std.sys.Fs, std.sys.Threads, std.tasks.Tasks } fails { Problem, std.sys.IoError } {
     let left: Vec<u64> = []
     let regular = false
+    let paused = false
     let t = std.perf.now_ns()
     if !mode.reference {
         let store = match load_fast(file, workers) {
@@ -427,6 +433,11 @@ pub fn check_export(file: str, workers: u64, mode: Mode, mut notes: str) -> u64
         if first.left.is_empty() { return total }
         left = first.left.clone()
         left.sort()
+        // Confirm the earliest suspected error and any preceding declines
+        // before spending time on a proof that may depend on a bad definition.
+        let n: u64 = 0
+        for i in left { if i > first.at { break }; n += 1 }
+        if n < left.len() { left.truncate(n); paused = true }
         t = std.perf.now_ns()
     }
     let store = load_file(file)?
@@ -449,6 +460,13 @@ pub fn check_export(file: str, workers: u64, mode: Mode, mut notes: str) -> u64
     let last = run(move store, workers, Mode { reference: true, ..mode }, move left, mut notes)?
     notes.push("reference kernel: ${last.tasks} tasks, ${since(t)} ms\n")
     if last.at != 18446744073709551615 { fail problem(last.message, last.declined) }
+    if paused && !whole {
+        // The reference kernel cleared the suspected errors. Check every
+        // task, including all those skipped, with pausing now disabled.
+        if mode.resumed { fail limit("missing tasks") }
+        notes.push("resuming the complete check\n")
+        return check_export(file, workers, Mode { resumed: true, ..mode }, mut notes)?
+    }
     total
 }
 

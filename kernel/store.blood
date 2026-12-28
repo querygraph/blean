@@ -336,6 +336,11 @@ pub struct Store {
     known: Known = Known {},
     // Bit n: the nth operation in natural.blood computes on literals.
     native: u32 = 0,
+    // Keep the signal in its own allocation. With an atomic stored inline,
+    // the optimizer reloads the row pointer and length in every loop.
+    // Workers can abandon a reduction when an earlier task has failed.
+    // Only an error from the reference pass decides the verdict.
+    failed: Vec<std.sync.Atomic<u64>> = [std.sync.Atomic.new(18446744073709551615u64)],
 }
 
 priv const HAS_LEVELS: u32 = 2147483648
