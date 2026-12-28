@@ -1686,7 +1686,7 @@ priv fn eval_other(mut k: Machine, s: Store, t: u32, f: Frame) -> u32 fails { Pr
             if again { let v = recall(k, t, f, bits); if v != 0 { return v } }
             let env = k.close(s, t, f)?
             let r = k.bind(s, if s.rows[t.to_u64()].tag == .Lam { .Lam(t, env) } else { .Pi(t, env) })?
-            if again { keep_value(mut k, s, t, f, bits, r) }
+            if again { remember_near(mut k, t, f, bits, r) }
             r
         },
         .Nat => k.intern(.Nat(s.rows[t.to_u64()].first))?,
@@ -1890,17 +1890,22 @@ priv fn fixed_value(k: Machine, s: Store, t: u32, f: Frame) -> u32 {
 }
 
 @inline(always)
+priv fn remember_near(mut k: Machine, t: u32, f: Frame, bits: u32, r: u32) {
+    let place = spot(k, t, lowest(f, bits)) & (RECENT - 1)
+    k.evaluated[place] = recent(k, t, f, bits, r)
+}
+
+@inline(always)
 priv fn keep_value(mut k: Machine, s: Store, t: u32, f: Frame, kept: u32, r: u32) {
     if kept == KEPT_NOT { return }
     if kept < BIG {
-        let bits = kept
-        let place = spot(k, t, lowest(f, bits)) & (RECENT - 1)
-        k.evaluated[place] = recent(k, t, f, bits, r)
+        remember_near(mut k, t, f, kept, r)
     } else if kept == KEPT_REMOTE {
         keep_remote(mut k, s, t, f, r)
+    } else if kept == KEPT_PARAM {
+        fixed_put(mut k, t, f.context, r)
     } else {
-        let c: u32 = if kept == KEPT_PARAM { f.context } else { 0 }
-        fixed_put(mut k, t, c, r)
+        fixed_put(mut k, t, 0, r)
     }
 }
 
