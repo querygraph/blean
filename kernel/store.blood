@@ -443,6 +443,12 @@ pub fn Store.list(mut s: Store, move items: Vec<u32>) -> u32 {
     id
 }
 
+// The same without making a vector for a list that is there already.
+pub fn Store.list_of(mut s: Store, items: [u32]) -> u32 {
+    if Map.index_of_slice_opt(s.list_ids, items) is .Some(i) { return s.list_ids.values_view()[i] }
+    s.list(items.to_vec())
+}
+
 pub fn Store.level(mut s: Store, l: RawLevel) -> u32 {
     if s.level_ids.lookup(l) is .Some(id) { return id }
     let has = match l {

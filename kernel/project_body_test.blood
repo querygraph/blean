@@ -22,7 +22,7 @@ test "selecting a field respects the frame and leaves the whole record alone" {
     let k = Machine { fence: MACHINE_FUEL }
     k.reset(s)
     k.limit = d
-    let val = k.intern(.Const(swap, k.level_list([0])))?
+    let val = k.intern(.Const(swap, k.lists.number([0])))?
     let left = k.intern(.Nat(13))?
     let right = k.intern(.Nat(27))?
     let one = k.join_one(val, left)?
@@ -78,7 +78,7 @@ test "projected lambdas and suspended fields keep the producer frame" {
     k.stack.push(other)?
     for level in [1u32, 7] {
         for arg in [13u32, 29] {
-            let val = k.intern(.Const(make, k.level_list([level])))?
+            let val = k.intern(.Const(make, k.lists.number([level])))?
             let x = k.intern(.Nat(arg))?
             let app = k.join_one(val, x)?
             for i in 0u32..2 {

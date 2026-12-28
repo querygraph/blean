@@ -1,0 +1,57 @@
+namespace blean.kernel
+
+// Lists of numbers by id. Equal lists have the same id. The empty one is 0, and
+// the others count up from there in the order they came. All stand in one
+// vector, since one for each would cost more than everything done with it.
+pub struct Lists {
+    cells: Vec<u32> = [],
+    // List `i` goes from `starts[i]` up to `starts[i + 1]`.
+    starts: Vec<u64> = [0, 0],
+    // Where to find a list, by its hash. Zero is an empty slot.
+    slots: Vec<u32> = [],
+}
+
+// How many there are, the empty one included.
+@inline
+pub fn Lists.len(l: Lists) -> u64 { l.starts.len() - 1 }
+
+@inline
+pub fn Lists.at(l: Lists, id: u32) -> [u32] { l.cells[l.starts[id.to_u64()]..l.starts[id.to_u64() + 1]] }
+
+// The id of these numbers, which may be a new list.
+pub fn Lists.number(mut l: Lists, items: [u32]) -> u32 {
+    if items.len() == 0 { return 0 }
+    if l.len() * 2 > l.slots.len() { more_lists(mut l) }
+    let mask = l.slots.len() - 1
+    let i = (hash_cells(items) >> 7) & mask
+    loop {
+        let id = l.slots[i]
+        if id == 0 { break }
+        if equal_lists(l.at(id), items) { return id }
+        i = i.wrapping_add(1) & mask
+    }
+    let id = l.len().to_u32()
+    l.slots[i] = id
+    for x in items { l.cells.push(x) }
+    l.starts.push(l.cells.len())
+    id
+}
+
+@inline
+priv fn equal_lists(a: [u32], b: [u32]) -> bool {
+    if a.len() != b.len() { return false }
+    for i in 0..a.len() { if a[i] != b[i] { return false } }
+    true
+}
+
+@cold
+priv fn more_lists(mut l: Lists) {
+    let slots: Vec<u32> = Vec.filled(std.num.max(l.slots.len() * 2, 1024), 0)
+    let mask = slots.len() - 1
+    for id in 1..l.len() {
+        let i = (hash_cells(l.at(id.to_u32())) >> 7) & mask
+        while slots[i] != 0 { i = (i + 1) & mask }
+        slots[i] = id.to_u32()
+    }
+    l.slots = move slots
+}

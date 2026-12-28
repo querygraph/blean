@@ -31,8 +31,8 @@ test "a prefix is known only for the same values in the same universe context" {
     k.reset(s)
     k.reset(s)
     let (x, y) = (k.intern(.Nat(1))?, k.intern(.Nat(2))?)
-    let low = k.context(params, k.level_list([0]))?
-    let high = k.context(params, k.level_list([1]))?
+    let low = k.context(params, k.lists.number([0]))?
+    let high = k.context(params, k.lists.number([1]))?
     // The last variable is the only one that differs. It is the lowest on the stack.
     for n in [1u64, 2, 62, 63, 64, 65, 80] {
         let t = s.append(.App(s.append(.App(level, s.append(.Var(0))?))?, s.append(.Var((n - 1).to_u32()))?))?

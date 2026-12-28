@@ -318,7 +318,7 @@ test "one environment serves a wide lambda and a call through renewal" {
     k.limit = 1
     let h = k.intern(.Const(name, 0))?
     let a = k.intern(.Sort(0))?
-    let us = k.level_list([1])
+    let us = k.lists.number([1])
     let ctx = k.context(params, us)?
     assert k.cells[start_of(ctx)] == h
     // Moving bit 63 under a binder sets bit 62 as well. The closure
@@ -437,13 +437,13 @@ test "a list of levels keeps its number while their table grows" {
     let first = k.lists.len().to_u32()
     for again in [false, true] {
         for j in 0..lists.len() {
-            assert k.level_list(lists[j]) == first + j.to_u32()
+            assert k.lists.number(lists[j].view_of()) == first + j.to_u32()
             assert again || k.lists.len() == first.to_u64() + j + 1
         }
-        assert k.level_list([]) == 0
+        assert k.lists.number([]) == 0
     }
-    for j in 0..lists.len() { assert k.lists[first.to_u64() + j] == lists[j] }
-    assert k.list_slots.len() >= 2 * k.lists.len()
+    for j in 0..lists.len() { assert k.lists.at(first + j.to_u32()) == lists[j].view_of() }
+    assert k.lists.slots.len() >= 2 * k.lists.len()
 }
 
 // Astra. Low term bits are omitted because the context and slot recover

@@ -37,8 +37,8 @@ test "a domain is compared unless the type has the same term with the same value
     k.limit = 4
     let x = k.intern(.Const(names[0], 0))?
     let y = k.intern(.Const(names[1], 0))?
-    let low = k.context(params, k.level_list([0]))?
-    let high = k.context(params, k.level_list([1]))?
+    let low = k.context(params, k.lists.number([0]))?
+    let high = k.context(params, k.lists.number([1]))?
 
     // An outer variable, near and far.
     for n in [1u64, 2, 62, 63, 64, 65, 100] {

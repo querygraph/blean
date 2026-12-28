@@ -9,7 +9,7 @@ priv fn constant_type(mut k: Machine, s: Store, v: u32, name: u32, us: u32) -> u
     let d = k.find(s, name)
     if d == NONE { fail bad("unknown constant") }
     let decl = s.decls[d.to_u64()]
-    if k.lists[us.to_u64()].len() != s.lists[decl.params.to_u64()].len() {
+    if k.lists.at(us).len() != s.lists[decl.params.to_u64()].len() {
         fail bad("wrong number of universe levels")
     }
     let r = instance_value(mut k, s, decl.ty, decl.params, us)?

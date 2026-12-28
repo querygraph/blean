@@ -3,7 +3,7 @@ namespace blean.kernel
 // Reduction on values. Each rule mirrors the one in reduce.blood.
 
 priv fn list_value(mut k: Machine, s: Store, element: u32, items: Vec<u32>) -> u32 fails { Problem } {
-    let us = k.level_list([0])
+    let us = k.lists.number([0])
     let ty = k.intern(.Const(element, 0))?
     let nil = k.intern(.Const(s.known.nil, us))?
     let cons = k.intern(.Const(s.known.cons, us))?
@@ -64,7 +64,7 @@ priv fn project_value(mut k: Machine, s: Store, name: u32, i: u32, c: u32) -> u3
                 items.push(k.join_one(of_nat, code)?)
             }
             let list = list_value(mut k, s, s.known.uint8, items)?
-            let us = k.level_list([0])
+            let us = k.lists.number([0])
             let mk = k.intern(.Const(s.known.array_mk, us))?
             let ty = k.intern(.Const(s.known.uint8, 0))?
             let f = k.join_one(mk, ty)?
@@ -179,7 +179,7 @@ priv fn eliminate_value(mut k: Machine, s: Store, h: u32, base: u64, n: u64) -> 
         if rule.ctor != ctor { continue }
         let have = k.arity(major)
         let nf = rule.nf.to_u64()
-        if nf > have || k.lists[us.to_u64()].len() != s.lists[decl.params.to_u64()].len() { return NONE }
+        if nf > have || k.lists.at(us).len() != s.lists[decl.params.to_u64()].len() { return NONE }
         let mark = k.stack.height
         for i in 0..shared { k.stack.push(k.place(base + i))? }
         for _ in 0..nf { k.stack.push(0)? }

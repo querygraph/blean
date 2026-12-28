@@ -52,7 +52,7 @@ test "a constant does what its declaration says" {
     let _ = s.declare(Decl { name: hidden, kind: .Def, safety: .Unsafe, params: 0, ty, body: a })?
     let k = Machine { fence: MACHINE_FUEL }
     prepare_machine(mut k, s)
-    let list = k.level_list([0])
+    let list = k.lists.number([0])
     for call in calls {
         let (name, d, does) = call
         let v = k.intern(.Const(name, 0))?

@@ -375,9 +375,7 @@ pub struct Machine {
     locals: Vec<u32> = [],
     active: Vec<u32> = [],
     levels: Levels = Levels {},
-    lists: Vec<Vec<u32>> = [[]],
-    // Where the lists are, by their hash.
-    list_slots: Vec<u32> = [],
+    lists: Lists = Lists {},
     // The last value of a sort, constant or closed application by term and context,
     // at a slot of its own.
     constants: [u64; 65536] = no_constants(),
@@ -566,8 +564,7 @@ pub fn Machine.reset(mut k: Machine, s: Store) {
     k.context_envs.clear()
     if k.ops.is_empty() || worn(k) {
         k.levels = Levels {}
-        k.lists = [[]]
-        k.list_slots = []
+        k.lists = Lists {}
         k.contexts = [(0, 0)]
         k.context_ids.clear()
         k.level_memo.clear()
@@ -1317,49 +1314,12 @@ priv fn far_values(mut k: Machine, s: Store, f: Frame, w: u32) fails { Problem }
 
 // --- Universes -------------------------------------------------------
 
-pub fn Machine.level_list(mut k: Machine, us: Vec<u32>) -> u32 {
+// The list of its own universe parameters, by which a declaration is checked.
+// This stops at the most parameters a level can have.
+priv fn own_levels(mut k: Machine, s: Store, decl: Decl) -> u32 fails { Problem } {
     k.tmp.clear()
-    for u in us { k.tmp.push(u) }
-    list_of_levels(mut k)
-}
-
-// The number of the list in `tmp`.
-priv fn list_of_levels(mut k: Machine) -> u32 {
-    if k.tmp.is_empty() { return 0 }
-    if k.lists.len() * 2 > k.list_slots.len() { more_lists(mut k) }
-    let mask = k.list_slots.len() - 1
-    let i = (hash_cells(k.tmp.view_of()) >> 7) & mask
-    loop {
-        let id = k.list_slots[i]
-        if id == 0 { break }
-        if same_levels(k.lists[id.to_u64()], k.tmp) { return id }
-        i = i.wrapping_add(1) & mask
-    }
-    let id = k.lists.len().to_u32()
-    k.list_slots[i] = id
-    let us: Vec<u32> = Vec.with_capacity(k.tmp.len())
-    for u in k.tmp { us.push(u) }
-    k.lists.push(move us)
-    id
-}
-
-@inline
-priv fn same_levels(a: Vec<u32>, b: Vec<u32>) -> bool {
-    if a.len() != b.len() { return false }
-    for i in 0..a.len() { if a[i] != b[i] { return false } }
-    true
-}
-
-@cold
-priv fn more_lists(mut k: Machine) {
-    let slots: Vec<u32> = Vec.filled(std.num.max(k.list_slots.len() * 2, 1024), 0)
-    let mask = slots.len() - 1
-    for id in 1..k.lists.len() {
-        let i = (hash_cells(k.lists[id].view_of()) >> 7) & mask
-        while slots[i] != 0 { i = (i + 1) & mask }
-        slots[i] = id.to_u32()
-    }
-    k.list_slots = move slots
+    for i in 0..s.lists[decl.params.to_u64()].len() { let u = k.levels.parameter(i.to_u32())?; k.tmp.push(u) }
+    k.lists.number(k.tmp.view_of())
 }
 
 // The environment that only gives universe parameters their levels.
@@ -1387,7 +1347,7 @@ pub fn Machine.level(mut k: Machine, s: Store, l: u32, context: u32) -> u32 fail
     if s.levels[l.to_u64()] is .Param(name) {
         let (params, us) = k.contexts[context.to_u64()]
         for i in 0..s.lists[params.to_u64()].len() {
-            if s.lists[params.to_u64()][i] == name { return k.lists[us.to_u64()][i] }
+            if s.lists[params.to_u64()][i] == name { return k.lists.at(us)[i] }
         }
         fail bad("undeclared universe parameter")
     }
@@ -1425,7 +1385,7 @@ priv fn levels_in(mut k: Machine, s: Store, us: u32, c: u32) -> u32 fails { Prob
 priv fn new_levels(mut k: Machine, s: Store, us: u32, c: u32) -> u32 fails { Problem } {
     k.tmp.clear()
     for i in 0..s.lists[us.to_u64()].len() { let u = k.level(s, s.lists[us.to_u64()][i], c)?; k.tmp.push(u) }
-    let list = list_of_levels(mut k)
+    let list = k.lists.number(k.tmp.view_of())
     k.list_memo.put(pair(c, us), list)
     list
 }
@@ -2209,7 +2169,7 @@ priv fn look_up(mut k: Machine, s: Store, h: u32, name: u32, us: u32) -> u32 {
     let d = k.find(s, name)
     if d == NONE { return COMPUTES }
     let r = KNOWN | (match s.decls[d.to_u64()].kind {
-        .Def | .Theorem => if s.lists[s.decls[d.to_u64()].params.to_u64()].len() == k.lists[us.to_u64()].len() { UNFOLDS } else { 0 },
+        .Def | .Theorem => if s.lists[s.decls[d.to_u64()].params.to_u64()].len() == k.lists.at(us).len() { UNFOLDS } else { 0 },
         .Recursor | .QuotLift | .QuotInd => BY_RULE,
         .Constructor => MAKES,
         _ => 0,
@@ -2281,11 +2241,9 @@ priv fn start(mut k: Machine, s: Store, limit: u32) {
 // Check the type of a declaration. Returns the list of its universe
 // parameters, the frame of the type and the level of its sort.
 priv fn check_type(mut k: Machine, s: Store, decl: Decl) -> (u32, Frame, u32) fails { Problem } {
-    let us: Vec<u32> = []
     // This stops at the most parameters a level can have, so it comes first.
-    for i in 0..s.lists[decl.params.to_u64()].len() { us.push(k.levels.parameter(i.to_u32())?) }
+    let list = own_levels(mut k, s, decl)?
     distinct(s, decl.params)?
-    let list = k.level_list(us)
     let a = outside(mut k, s, decl.ty, decl.params, list)?
     let sort = k.infer(s, decl.ty, a, true)?
     let level = k.sort_of(s, sort)?
@@ -2316,11 +2274,9 @@ pub fn Machine.check_types(mut k: Machine, s: Store, row: u32) fails { Problem }
 pub fn Machine.check_decl(mut k: Machine, s: Store, d: u32) fails { Problem } {
     start(mut k, s, d)
     let decl = s.decls[d.to_u64()]
-    let us: Vec<u32> = []
     // This stops at the most parameters a level can have, so it comes first.
-    for i in 0..s.lists[decl.params.to_u64()].len() { us.push(k.levels.parameter(i.to_u32())?) }
+    let list = own_levels(mut k, s, decl)?
     distinct(s, decl.params)?
-    let list = k.level_list(us)
     let a = outside(mut k, s, decl.ty, decl.params, list)?
     if decl.kind != .Axiom && s.rows[decl.ty.to_u64()].tag == .Pi
         && check_binders(mut k, s, decl, a, list)? {

@@ -39,7 +39,7 @@ priv fn same_rows(x: Rows, y: Rows) -> bool {
     }
     x.nodes == y.nodes && x.extra == y.extra && x.first_node == y.first_node && x.uses == y.uses && x.outside == y.outside &&
         x.names == y.names && x.first_name == y.first_name && x.need_names == y.need_names && x.levels == y.levels &&
-        x.first_level == y.first_level && x.need_levels == y.need_levels && x.lists == y.lists && x.nats == y.nats &&
+        x.first_level == y.first_level && x.need_levels == y.need_levels && x.lists.cells == y.lists.cells && x.lists.starts == y.lists.starts && x.nats == y.nats &&
         x.strings == y.strings && x.text.view_of() == y.text.view_of()
 }
 

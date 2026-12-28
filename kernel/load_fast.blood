@@ -26,8 +26,9 @@ pub struct Rows {
     // Names and levels that must exist before this chunk.
     need_names: u64 = 0,
     need_levels: u64 = 0,
-    lists: Vec<Vec<u32>> = [],
-    list_ids: Map<Vec<u32>, u32> = Map.new(),
+    // The lists of levels in its constants. A line's own is made in `items`.
+    lists: Lists = Lists {},
+    items: Vec<u32> = [],
     nats: Vec<std.bigint.BigInt> = [],
     strings: Vec<str> = [],
     // Lines of other kinds, with how many rows came before each. They are
@@ -512,20 +513,16 @@ priv fn parse_line(mut r: Rows, mut next: Next, mut counts: [u8], b: [u8], from:
         p += 17
         let n = name_ref(mut r, b, mut p)?
         word(b, mut p, ",\"us\":[")?
-        let us: Vec<u32> = []
+        r.items.clear()
         while p < b.len() && b[p] != 93 {
-            if !us.is_empty() { word(b, mut p, ",")? }
-            us.push(level_ref(mut r, b, mut p)?)
+            if !r.items.is_empty() { word(b, mut p, ",")? }
+            let u = level_ref(mut r, b, mut p)?
+            r.items.push(u)
         }
         word(b, mut p, "]},\"ie\":")?
         let _ = term_id(mut r, b, mut p)?
         word(b, mut p, "}")?
-        let list = r.list_ids.lookup(us) ?? NONE
-        if list == NONE {
-            list = r.lists.len().to_u32()
-            r.lists.push(us.clone())
-            r.list_ids.insert(move us, list)
-        }
+        let list = r.lists.number(r.items.view_of())
         add(mut r, mut next, mut counts, .Const(n, list))
     } else if starts(b, p, "{\"bvar\":") {
         p += 8
@@ -820,7 +817,7 @@ priv fn plain_declaration(l: Loader, b: [u8], mut us: Vec<u32>) -> Decl fails { 
 // Read what is not a term, a name or a level.
 priv fn declare_line(mut l: Loader, b: [u8], mut us: Vec<u32>) fails { Problem } {
     let d = try { plain_declaration(l, b, mut us)? } catch { Irregular {} => { record(mut l, b)?; return } }
-    if !us.is_empty() { d.params = l.store.list(us.clone()) }
+    if !us.is_empty() { d.params = l.store.list_of(us.view_of()) }
     l.closed.push(d.ty)
     l.closed.push(d.body)
     let id = l.store.declare(d)?
@@ -866,7 +863,7 @@ priv fn join_rows(mut l: Loader, mut sent: Sent, batches: std.sync.Channel<Batch
         level += 1
     }
     let lists: Vec<u32> = []
-    for us in r.lists { lists.push(l.store.list(us.clone())) }
+    for i in 0..r.lists.len() { lists.push(l.store.list_of(r.lists.at(i.to_u32()))) }
     let nats: Vec<u32> = []
     for n in r.nats { nats.push(l.store.number(n.clone())) }
     let strings: Vec<u32> = []
