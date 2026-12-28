@@ -792,11 +792,20 @@ priv fn new_application(mut k: Machine, h: u32, args: u32) -> u32 fails { Proble
         id = closed_value(mut k, .App(h, args))
         k.recs[id.to_u64()].given = given
     } else {
-        id = k.recs.len().to_u32()
-        if id >= ID { fail limit("value arena") }
         let bit = k.local_bit(h) | env_bit(k, args)
-        k.recs.push(Rec { val: .App(h, args), memo: Memo { pool: bit }, link: id, given })
+        return open_application(mut k, h, args, given, bit)?
     }
+    k.cells[args.to_u64() + 2] = id
+    id
+}
+
+// Allocate only after interning the environment. If allocation fails
+// its application slot must still be empty for a subsequent call.
+@inline(always)
+priv fn open_application(mut k: Machine, h: u32, args: u32, given: u32, bit: u32) -> u32 fails { Problem } {
+    let id = k.recs.len().to_u32()
+    if id >= ID { fail limit("value arena") }
+    k.recs.push(Rec { val: .App(h, args), memo: Memo { pool: bit }, link: id, given })
     k.cells[args.to_u64() + 2] = id
     id
 }
@@ -926,20 +935,29 @@ priv fn short_env(mut k: Machine, xs: [u32; 16], n: u64) -> u32 fails { Problem 
 @inline(always)
 @overflow(wrap)
 priv fn hashed_env(mut k: Machine, xs: [u32; 16], n: u64, h: u64, all: u32) -> u32 fails { Problem } {
+    short_cells(mut k, xs, n, h, all, false)?
+}
+
+// If applying, xs starts with a constant followed by one or more arguments.
+// A known environment may hold a closure chain. Only a fresh one can skip
+// that check. A constant never contributes a local to the application.
+@inline(always)
+@overflow(wrap)
+priv fn short_cells(mut k: Machine, xs: [u32; 16], n: u64, h: u64, all: u32, applying: bool) -> u32 fails { Problem } {
     if all < OPEN {
         let (i, known) = seek_short(k, k.closed_env_slots, h, xs, n)
-        if known != 0 { return known }
+        if known != 0 { return if applying { application_over(mut k, xs[0], known)? } else { known } }
         if roomy(mut k, n) {
             spend(mut k, n / 8)
             let id = closed_env(mut k, n)
             let at = start_of(id)
             for j in 0..n { k.cells[at + j] = xs[j] }
             k.closed_env_slots[i] = id | tag_of(h)
-            return id
+            return if applying { new_application(mut k, xs[0], id)? } else { id }
         }
     }
     let (i, known) = seek_short(k, k.env_slots, h, xs, n)
-    if known != 0 { return known }
+    if known != 0 { return if applying { application_over(mut k, xs[0], known)? } else { known } }
     spend(mut k, n / 8)
     let id = k.top
     let bit: u32 = 0
@@ -955,7 +973,8 @@ priv fn hashed_env(mut k: Machine, xs: [u32; 16], n: u64, h: u64, all: u32) -> u
     for j in 0u64..16 { row[3 + j] = xs[j] }
     let end = id + HEADER.to_u64() + n
     if end + BLOCK > k.cells.len() { more_cells(mut k, end) }
-    open_env(mut k, i, id, end, h)?
+    let args = open_env(mut k, i, id, end, h)?
+    if applying { open_application(mut k, xs[0], args, n.to_u32() - 1, bit)? } else { args }
 }
 
 @inline(always)
@@ -1788,8 +1807,7 @@ priv fn eval_spine(mut k: Machine, s: Store, t: u32, f: Frame, kept: u32) -> u32
         if h == 0 { h = eval_fixed(mut k, s, head, f)? }
         xs[0] = h
         let code = end_hash(fold_cell(hash, h))
-        let args = hashed_env(mut k, xs, n.wrapping_add(1), code, all | h)?
-        r = application_over(mut k, h, args)?
+        r = short_cells(mut k, xs, n.wrapping_add(1), code, all | h, true)?
     } else { r = complex_head(mut k, s, head, f, xs, n)? }
     higher_up(mut k)
     keep_value(mut k, s, t, f, kept, r)

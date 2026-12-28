@@ -73,3 +73,55 @@ test "a function of many binders gives back the right argument" {
         }
     }
 }
+// Astra. When the environment just allocated is also the argument list,
+// evaluation must give the same result as reusing a list made in advance.
+// The first cell may already be the context of a whole chain of closures.
+test "constant applications remember their actual arguments and any previous closures" {
+    let k = Machine { fence: MACHINE_FUEL }
+    let s = Store.new(true)
+    let c = s.node(.Const(1, 0))?
+    let ty = s.node(.Sort(0))?
+    for mode in 0u64..6 {
+        k.reset(s)
+        k.reset(s)
+        k.crowded = mode == 2 || mode == 5
+        let h = k.intern(.Const(1, 0))?
+        let typ = k.intern(.Sort(0))?
+        assert (h >= OPEN) == k.crowded && !k.open_value(h)
+        for n in 1u64..16 {
+            for local in 0..n + 1 {
+                let t = c
+                let body = c
+                k.stack.clear()
+                for i in 0..n {
+                    let v = if i == local { take_local(mut k, typ)? }
+                            else { k.intern(.Nat((mode * 10000 + n * 500 + local * 20 + i).to_u32()))? }
+                    k.stack.push(v)?
+                    t = s.node(.App(t, s.node(.Var((n - 1 - i).to_u32()))?))?
+                    body = s.node(.App(body, s.node(.Var((i + 1).to_u32()))?))?
+                }
+                let f = enter_with(mut k, s, c, 0, 0, n)?
+                let lam = s.node(.Lam(ty, body))?
+                if mode % 3 == 1 { k.crowded = true }
+                let e: u32 = 0
+                let old: u32 = 0
+                if mode >= 3 {
+                    k.tmp = [h]
+                    for v in k.stack.values() { k.tmp.push(v) }
+                    e = intern_env(mut k)?
+                    old = k.bind(s, .Lam(lam, e))?
+                    assert app_of(k, e) == 0
+                }
+                let r = eval_spine(mut k, s, t, f, KEPT_NOT)?
+                assert k.head(r) == h && k.arity(r) == n && k.open_value(r) == (local < n)
+                for i in 0..n { assert k.argument(r, i) == k.place(i) }
+                let .App(_, env) = k.at(r) else { fail bad("application expected") }
+                if mode >= 3 { assert e == env && k.bind(s, .Lam(lam, e))? == old }
+                assert app_of(k, env) == r && k.intern(.App(h, env))? == r
+                assert k.join(h, 0, n)? == r && eval_spine(mut k, s, t, f, KEPT_NOT)? == r
+                assert k.stack.len() == n
+                if mode % 3 == 1 { k.crowded = false }
+            }
+        }
+    }
+}
