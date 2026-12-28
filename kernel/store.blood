@@ -446,18 +446,25 @@ priv fn hash_name(parent: u32, text: str, number: Option<u64>) -> u64 {
 }
 
 priv fn hash_text(b: [u8]) -> u64 {
-    let h = b.len()
+    let n = b.len()
+    let h = n.wrapping_mul(MULT)
     let i: u64 = 0
-    while i + 8 <= b.len() {
-        h = (h ^ std.bytes.load_u64_le(b, i)).wrapping_mul(MULT)
-        h = h ^ (h >> 32)
+    while i + 8 < n {
+        h = stir(h ^ std.bytes.load_u64_le(b, i))
         i += 8
     }
-    let last: u64 = 0
-    while i < b.len() { last = (last << 8) | b[i].to_u64(); i += 1 }
-    h = (h ^ last).wrapping_mul(MULT)
-    h ^ (h >> 32)
+    // The last eight bytes, of which some may be in `h` already, or all of a
+    // shorter text. Two texts of the same length differ here or before.
+    let last: u64 = if n >= 8 { std.bytes.load_u64_le(b, n - 8) }
+        else if n >= 4 { std.bytes.load_u32_le(b, 0).to_u64() | (std.bytes.load_u32_le(b, n - 4).to_u64() << 32) }
+        else if n > 0 { b[0].to_u64() | (b[n / 2].to_u64() << 8) | (b[n - 1].to_u64() << 16) }
+        else { 0 }
+    stir(h ^ last)
 }
+
+// Both halves of the product, so that every bit of `x` counts for all bits.
+@inline(always)
+priv fn stir(x: u64) -> u64 { x.wrapping_mul(MULT) ^ x.mul_hi(MULT) }
 
 @cold
 priv fn grow_names(mut s: Store) {

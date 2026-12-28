@@ -139,6 +139,90 @@ test "lines read at once give what the steps give, whichever byte is changed" {
     assert wrong == [] && good > 500
 }
 
+// Read one line of the name with number 5 in a block whose first name is 4.
+priv fn read_name(b: [u8], end: u64) -> Option<(Component, u64)> {
+    let r = Rows { first: 1, first_name: 4, rest: [] }
+    r.names.push(Component { parent: 0, text: "a", number: .None })
+    r.hashes.push(0)
+    let rows: Vec<Row> = []
+    let at = try { other_line(mut r, 1, mut rows.view_of_mut(), board_of(3), b, 1)? } catch {
+        Irregular {} => { return .None }
+        Problem { .. } => { return .None }
+    }
+    assert at == end && r.names.len() == 2 && r.hashes.len() == 2 && r.others.is_empty()
+    let c = r.names.pop() ?? { return .None }
+    .Some((move c, r.hashes[1]))
+}
+
+test "a name of any length is read alike with and without room behind it" {
+    for size in 0..70 {
+        for parent in [0u32, 1, 4] {
+            let t: Vec<u8> = []
+            for i in 0..size { t.push((32 + (i * 7 + size) % 95).to_u8()) }
+            for i in 0..size { if t[i] == 34 || t[i] == 92 { t[i] = 65 } }
+            let whole = try { t.view_of().to_str()? } catch { std.Malformed { .. } => { assert false; return } }
+            let b: Vec<u8> = [10]
+            b.push_str("{\"in\":5,\"str\":{\"pre\":$parent,\"str\":\"$whole\"}}\n")
+            let end = b.len()
+            let .Some((x, h)) = read_name(b.view_of(), end) else { assert false; return }
+            // With room behind the line the quick way reads it if it is short.
+            for i in 0..FAR { b.push((33 + i % 90).to_u8()) }
+            let .Some((y, g)) = read_name(b.view_of(), end) else { assert false; return }
+            assert x == y && h == g && h == hash_name(parent, whole, .None)
+            assert x.parent == parent && x.text == whole && x.number is .None
+        }
+    }
+}
+
+test "only plain text of a name is taken as it is" {
+    for size in [1u64, 2, 7, 8, 9, 30, 31, 32, 33] {
+        let b: Vec<u8> = [10]
+        b.push_str("{\"in\":5,\"str\":{\"pre\":4,\"str\":\"")
+        let from = b.len()
+        for _ in 0..size { b.push(97) }
+        b.push_str("\"}}\n")
+        let end = b.len()
+        for _ in 0..FAR { b.push(97) }
+        for k in from..from + size {
+            for bad in [0u8, 9, 10, 31, 34, 92, 128, 195, 255] {
+                b[k] = bad
+                assert read_name(b.view_of(), end) is .None
+                b[k] = 97
+            }
+            for good in [32u8, 33, 35, 91, 93, 126, 127] {
+                b[k] = good
+                assert read_name(b.view_of(), end) is .Some(_)
+                b[k] = 97
+            }
+        }
+        // Every byte around the text counts too.
+        for k in 1..end {
+            if k >= from && k < from + size { continue }
+            let old = b[k]
+            for bad in [0u8, 32, 48, 57, 255] {
+                if bad == old { continue }
+                b[k] = bad
+                // Another parent is no error, but another name.
+                if read_name(b.view_of(), end) is .Some((c, _)) { assert c.parent < 4 }
+                b[k] = old
+            }
+        }
+        assert read_name(b.view_of(), end) is .Some(_)
+    }
+}
+
+test "short texts that differ in length or in one byte have different hashes" {
+    let seen: Set<u64> = Set.new()
+    for size in 0..20 {
+        let b: Vec<u8> = Vec.filled(size, 97)
+        assert seen.insert(hash_text(b.view_of()))
+        for i in 0..size {
+            for c in 98u8..123 { b[i] = c; assert seen.insert(hash_text(b.view_of())) }
+            b[i] = 97
+        }
+    }
+}
+
 test "the next id is kept as text" {
     for from in [0u64, 85, 960, 9940, 99930, 999920, 9999910, 99999900, 123456780, 999999890, 2147483300] {
         let next = next_from(from)
