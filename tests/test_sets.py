@@ -204,7 +204,7 @@ def on_proof(e, rule):
     def definition(name, ty, value):
         return e.decl(name, ty, value, "def", abbrev=rule.endswith("Abbrev"))
 
-    if rule in ("elimDef", "elimAbbrev", "proofType", "proofEq"):
+    if rule in ("elimDef", "elimAbbrev") or rule.startswith("proof"):
         go = definition("go", e.pi(dom, n), e.lam(dom, e.app(go, e.var(0))))
     if rule.startswith(("field", "apply", "rebuild")):
         extra = rule.startswith("apply")
@@ -256,6 +256,17 @@ def on_proof(e, rule):
         # The two arguments both check at P B. Comparing their inferred types
         # asks whether P A = P C, a different question.
         a, b, c = e.app(go, h), e.app(go, intro), z
+        if rule in ("proofTwo", "proofTwoFlip"):
+            bb = e.eq(n, b, b)
+            use = e.decl("use2", e.pi(bb, e.pi(bb, n)))
+
+            def pair(x, y):
+                if rule == "proofTwoFlip":
+                    x, y = y, x
+                return e.app(use, e.refl(n, x), e.refl(n, y))
+
+            # B and A agree. A and C do not in 3.1. Either position matters.
+            return n, pair(b, a), pair(b, b), pair(a, c)
         if rule == "proofEq":
             use = e.decl("use", e.pi(e.eq(n, b, b), n))
             return n, *(e.app(use, e.refl(n, v)) for v in (a, b, c))
@@ -277,7 +288,70 @@ def on_proof(e, rule):
 
 MORE = ("elimRec", "elimDef", "elimAbbrev", "fieldDef", "fieldAbbrev", "applyDef",
         "applyAbbrev", "rebuildDef", "rebuildAbbrev", "match", "quot", "addLeft",
-        "addRight", "proofType", "proofEq")
+        "addRight", "proofType", "proofEq", "proofTwo", "proofTwoFlip")
+
+
+def unit_functions(e, mode):
+    # x = eta x = eta y = y. Both versions accept each link for PUnit,
+    # but only 4.38 accepts the endpoints. Use Nat as a negative control.
+    n = e.nat
+    ty = e.pi(n, n if mode == "bad" else e.const("PUnit", e.one))
+    x, y = e.decl("axX", ty), e.decl("axY", ty)
+    ex, ey = (e.lam(n, e.app(f, e.var(0))) for f in (x, y))
+    links = ((x, ex), (ex, ey), (ey, y))
+    value = e.refl(ty, x)
+    if mode == "local":
+        for a, b in reversed(links):
+            value = e.let(e.eq(ty, a, b), e.refl(ty, a), value)
+    if mode in ("chain", "chain-prefix"):
+        prev = None
+        for name, (a, b) in zip(("first", "second", "third"), links):
+            proof = e.refl(ty, a)
+            if prev is not None:
+                proof = e.let(*prev, proof)
+            claim = e.eq(ty, a, b)
+            prev = claim, e.decl(name, claim, proof, "thm")
+        value = e.let(*prev, value)
+    if mode != "chain-prefix":
+        e.decl("target", e.eq(ty, x, y), value, "thm")
+    return e.data()
+
+
+def native_sum(e, mode):
+    n, a, b, z = on_proof(e, "elimDef")
+    # Counting by Nat.rec takes longer than the 2,000-step native attempt.
+    steps = e.expr(natVal="3000")
+    step = e.lam(n, e.lam(n, e.app(e.const("Nat.succ"), e.var(0))))
+    count = e.app(e.const("Nat.rec", e.one), e.lam(n, n), z, step, steps)
+    x, y = (e.app(e.const("Nat.add"), v, count) for v in (a, b))
+    if mode == "reverse":
+        x, y = y, x
+    if mode in ("count", "bad"):
+        x, y = y, steps if mode == "count" else e.expr(natVal="3001")
+    e.decl("target", e.eq(n, x, y), e.refl(n, x), "thm")
+    return e.data()
+
+
+def changed_proof(e, rule, mode):
+    # Before reduction the proof has type A = A. After beta, zeta or delta
+    # it is rfl B. Both fit the argument of use, but only B agrees with C.
+    n, a, b, c = on_proof(e, "elimDef")
+    aa, bb = e.eq(n, a, a), e.eq(n, b, b)
+    use = e.decl("use", e.pi(bb, n))
+    rb = e.refl(n, b)
+    if rule == "proofBeta":
+        proof = e.app(e.lam(aa, e.var(0)), rb)
+    elif rule == "proofLet":
+        proof = e.let(aa, rb, e.var(0))
+    else:
+        proof = e.decl("proof", aa, rb, "def")
+    x = e.app(use, proof)
+    other = {"A": a, "B": b, "C": c}[mode.removesuffix("-reverse")]
+    y = e.app(use, e.refl(n, other))
+    if mode.endswith("-reverse"):
+        x, y = y, x
+    e.decl("target", e.eq(n, x, y), e.refl(n, x), "thm")
+    return e.data()
 
 
 def mask_probe(base, position, bad):
@@ -309,6 +383,12 @@ def make(base, rule, mode):
     if rule.startswith("mask-"):
         return mask_probe(base, int(rule.split("-")[1]), mode == "bad")
     e = Export(base)
+    if rule == "unitFunctions":
+        return unit_functions(e, mode)
+    if rule == "nativeSum":
+        return native_sum(e, mode)
+    if rule in ("proofBeta", "proofLet", "proofDef"):
+        return changed_proof(e, rule, mode)
     if rule in MORE:
         t, a, b, c = on_proof(e, rule)
     elif rule.startswith("acc"):
@@ -382,7 +462,7 @@ WORKERS = (1, 2, 8)
 VERSIONS = {"37": ("4.37.0", "3.1.0"), "38": ("4.38.0-rc1", "3.2.0")}
 
 
-def cases():
+def cases(version):
     for position in range(59, 65):
         for mode in ("good", "bad"):
             yield f"mask-{position}", mode
@@ -396,16 +476,33 @@ def cases():
     for rule in MORE:
         for mode in ("cold", "chain-prefix", "chain", "bad"):
             yield rule, mode
+    for mode in ("cold", "chain-prefix", "chain", "local", "bad"):
+        yield "unitFunctions", mode
+    for mode in ("forward", "reverse", "count", "bad"):
+        yield "nativeSum", mode
+    if version == "37":
+        for rule in ("proofBeta", "proofLet", "proofDef"):
+            for mode in ("A", "B", "C", "A-reverse", "C-reverse"):
+                # Lean refuses the let at C, and BLean does not. The statement is
+                # true. See the known differences in docs/kernel-design.md.
+                if rule != "proofLet" or not mode.startswith("C"):
+                    yield rule, mode
 
 
 def rejection(version, rule, mode):
     """Pin the official verdict and first failing theorem, including prefix tests."""
+    if rule in ("proofBeta", "proofLet", "proofDef"):
+        return "target" if mode.removesuffix("-reverse") == "C" else None
+    if rule == "nativeSum":
+        if mode in ("count", "bad"):
+            return "target" if mode == "bad" else None
+        return "target" if version == "37" else None
     if rule.startswith("mask-"):
         return "target" if mode == "bad" else None
     if rule in MORE and version == "37" and mode != "cold":
         if rule == "match":
             return "second"
-        if rule not in ("elimDef", "fieldDef", "rebuildDef", "proofType", "proofEq"):
+        if rule not in ("elimDef", "fieldDef", "rebuildDef") and not rule.startswith("proof"):
             return "first"
     if mode == "bad":
         return "target"
@@ -470,7 +567,7 @@ class Sets(unittest.TestCase):
         base, checker = toolchain(version)
         with tempfile.TemporaryDirectory() as folder:
             paths = {}
-            for rule, mode in cases():
+            for rule, mode in cases(version):
                 path = Path(folder) / f"{version}-{rule}-{mode}.ndjson"
                 path.write_bytes(make(base, rule, mode))
                 paths[rule, mode] = path

@@ -63,9 +63,13 @@ priv fn equal_new(mut k: Machine, s: Store, a: u32, b: u32) -> bool fails { Prob
     r
 }
 
+// While something is passed over, only an equality that is not odd may be kept.
+// Lean might not find the others, for it takes the steps in another order.
 @inline
 priv fn note_answer(mut k: Machine, a: u32, b: u32, r: bool, before: u64) {
-    if r { note_same(mut k, a, b, k.odd != before) } else {
+    if r {
+        if k.odd == before || !k.skipped { note_same(mut k, a, b, k.odd != before) }
+    } else {
         k.odd = before
         if !k.skipped { note_unequal(mut k, a, b) }
     }

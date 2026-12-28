@@ -254,6 +254,14 @@ pattern this code uses.
   them, and those were evaluated. Lean infers them from the terms as written. The two
   are equal by reduction, so this could matter only where Lean's algorithm stops half
   way. We know of no file that shows it.
+- The variable of a `let` has the type of its value here. For Lean it has the type that
+  the `let` states. The two are equal, but in Lean 4.37 two types that both equal a third
+  need not be equal to each other, since `Acc.rec` can look into a proof. So with
+  format 3.1 a `let` in the place of a proof can be accepted here and refused by Lean.
+  Astra made such a file. What it states is true.
+- `imax u (max v u)` and `max u v` have the same value for all `u` and `v`. Both kernels
+  here see that, as Lean 4.38.0-rc1 does. Lean 4.36.0 to 4.37.1 refuse a declaration that needs
+  it. The same goes for a few similar levels.
 - If a copy of the prelude changes the body of `Nat.add` to return zero, both
   BLean kernels follow the supplied definition. Lean 4.37.0 and 4.38.0-rc1
   still compute the usual sum. With that artificial change, BLean accepts
@@ -575,9 +583,9 @@ Arithmetic on literals usually comes before unfolding, but a summand can take
 long to evaluate when the two sums are equal term by term. So an operation gets
 2,000 steps in a comparison. If that is too few, the worker first tries to decide
 the pair by unfolding, passing over such operations, for at most 50,000 steps. It
-trusts only a "yes" from that attempt and records no "no". The Arena's
-`unfold-before-literal` went from 5.7 seconds to 4 ms, and the libraries cost the
-same as before.
+trusts only a "yes" from that attempt, and no odd one. Nothing else is noted, about
+this pair or its parts. The Arena's `unfold-before-literal` went from 5.7 seconds to
+4 ms, and the libraries cost the same as before.
 
 **Unfolding by cases** (`value_cases.blood`). A match unfolds to a `casesOn`,
 that to a recursor, and its rule to one case applied to a constructor's fields.
@@ -775,15 +783,18 @@ stay: `tests/test_nested.py` for guesses given up inside function types,
 `tests/test_copies.py` for copies whose variables changed places, and those of the
 machine's limits.
 
-`tests/test_sets.py` is Astra's too. It builds 424 small exports on two exports of
+`tests/test_sets.py` is Astra's too. It builds 495 small exports on two exports of
 Init, for Lean 4.37 and 4.38: x equal to y, y to z and then x to z, where one step
 needs eta, proof irrelevance or a type with one value, as one file, as its start only,
 and with a step that is wrong. Both kernels must say at 1, 2 and 8 workers what the
 two Leans say. The fast kernel failed 112 of the first 408 before it told odd equalities
 from others, all of them in the older format. Then 31 mistakes were planted in that part.
-Those that could let something wrong pass are noticed, but for two: when only the first
+Those that could let something wrong pass were noticed, but for two: when only the first
 of several pairs of proofs has its types compared, and when an odd answer about a long
-sum is taken for an ordinary one. There are no files for these yet.
+sum is taken for an ordinary one. Astra's files for these (`proofTwo` and `nativeSum`)
+notice both. They also showed that the kernel itself made a mistake of the second kind.
+It noted the odd answer for the pair and found it there later. So it accepted a sum of
+over 2,000 steps that is true, but that Lean 4.37 and the reference kernel refuse.
 
 Thirty-five more were planted in the code that keeps a closure's values on the stack.
 The tests and exports noticed 26, and `kernel/frames_test.blood` was written for five
