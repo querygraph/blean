@@ -446,6 +446,77 @@ test "a list of levels keeps its number while their table grows" {
     assert k.lists.slots.len() >= 2 * k.lists.len()
 }
 
+// There are more pairs here than places, so many answers take the place of
+// another one and are worked out again.
+test "levels and lists of them in a context are the same, remembered or not" {
+    let s = Store.new(true)
+    let u = s.name(Component { parent: 0, text: "u", number: .None })?
+    let v = s.name(Component { parent: 0, text: "v", number: .None })?
+    let params = s.list([u, v])
+    let a = s.level(.Param(u))
+    let b = s.level(.Param(v))
+    let next = s.level(.Succ(a))
+    let items: Vec<u32> = [0, a, b, next, s.level(.Max(next, b))]
+    let pairs: Vec<u32> = []
+    for i in items { for j in items { pairs.push(s.list([i, j])) } }
+    let one = s.list([b])
+    let three = s.list([a, b, a])
+    let k = Machine { fence: MACHINE_FUEL }
+    // The table of levels is small in the first session.
+    for size in [1024u64, LEVEL_PLACES] {
+        k.reset(s)
+        assert k.level_memo.len() == size
+        for n in 0u32..24000 {
+            // Up and then down again.
+            let i = if n < 12000 { n } else { 23999 - n }
+            let (x, y) = (i / 80, i % 80)
+            let given = k.lists.number([x, y])
+            let _ = k.context(params, given)?
+            let c = k.context_ids.get(pair(params, given))
+            let values: Vec<u32> = [0, x, y, x + 1, std.num.max(x + 1, y)]
+            for j in 0..pairs.len() {
+                let list = levels_in(mut k, s, pairs[j], c)?
+                assert k.lists.at(list) == [values[j / 5], values[j % 5]]
+            }
+            assert levels_in(mut k, s, pairs[7], c)? == given
+            let short = levels_in(mut k, s, one, c)?
+            let long = levels_in(mut k, s, three, c)?
+            assert k.lists.at(short) == [y] && k.lists.at(long) == [x, y, x]
+            assert levels_in(mut k, s, 0, c)? == 0
+        }
+    }
+}
+
+// The stamp of a list leaves out what its place says. Two lists that share a
+// place, in one context or in two, must still be told apart.
+test "the word for a list of levels cannot stand for another list" {
+    let s = Store.new(true)
+    let k = Machine { fence: MACHINE_FUEL }
+    k.reset(s)
+    let contexts: Vec<u32> = [0, 1, 1000, 262143, 262144, 4194302]
+    for us in [1u32, 262143, 262144, 1048581, 2147483648, 4294967294] {
+        for c in contexts {
+            for list in [0u32, 77, ID] {
+                list_put(mut k, us, c, list)
+                assert list_get(k, us, c) == list
+                // The lists that differ only in what the place leaves out.
+                for bit in 18u32..32 { assert list_get(k, us ^ (1 << bit), c) == NONE }
+                for other in contexts {
+                    if other == c { continue }
+                    let x = us ^ (in_context(c, 0, LIST_PLACES) ^ in_context(other, 0, LIST_PLACES)).to_u32()
+                    assert in_context(other, x, LIST_PLACES) == in_context(c, us, LIST_PLACES)
+                    assert list_get(k, x, other) == NONE
+                }
+                // Neither a context nor an answer that is too large is kept.
+                list_put(mut k, us, 4194303, 5)
+                list_put(mut k, us ^ 262144, c, ID + 1)
+                assert list_get(k, us, c) == list
+                assert list_get(k, us, 4194303) == NONE && list_get(k, us, NONE) == NONE
+            }
+        }
+    }
+}
+
 // Astra. Low term bits are omitted because the context and slot recover
 // them exactly. Make many collisions there and at the context cutoff.
 test "the compact constant cache cannot confuse omitted term bits" {

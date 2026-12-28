@@ -383,8 +383,9 @@ pub struct Machine {
     context_ids: Table = Table {},
     // The environment of each context, by its parameters and their levels.
     context_envs: Table = Table {},
-    level_memo: Table = Table {},
-    list_memo: Table = Table {},
+    // What levels and lists of them are in a context, each at a slot of its own.
+    level_memo: Vec<Cell> = [],
+    list_memo: Vec<u64> = [],
     nats: Vec<std.bigint.BigInt> = [],
     nat_ids: Map<std.bigint.BigInt, u32> = Map.new(),
     bytes: Vec<Vec<u8>> = [],
@@ -525,6 +526,8 @@ pub fn Machine.reset(mut k: Machine, s: Store) {
         k.recs = [Rec {}]
         k.cells = Vec.filled(65536, 0)
         k.cells[0] = 1
+        k.level_memo = Vec.filled(1024, Cell {})
+        k.list_memo = Vec.filled(LIST_PLACES, 0)
         k.top = k.open_cells
     } else if k.open == 1 {
         // The first session is over. From here on there is a closed part.
@@ -537,6 +540,8 @@ pub fn Machine.reset(mut k: Machine, s: Store) {
         k.cells[0] = 1
         k.closed_slots = Vec.filled(2 * k.open, 0)
         k.closed_env_slots = Vec.filled(2 * k.open, 0)
+        k.level_memo = Vec.filled(LEVEL_PLACES, Cell {})
+        k.list_memo = Vec.filled(LIST_PLACES, 0)
         k.crowded = false
     } else {
         wipe(mut k.closed_slots)
@@ -567,8 +572,8 @@ pub fn Machine.reset(mut k: Machine, s: Store) {
         k.lists = Lists {}
         k.contexts = [(0, 0)]
         k.context_ids.clear()
-        k.level_memo.clear()
-        k.list_memo.clear()
+        for x in mut k.level_memo { x.val = 0 }
+        for i in 0..LIST_PLACES { k.list_memo[i] = 0 }
     }
     if k.ops.is_empty() {
         k.proofs = Vec.filled(s.decls.len(), 0)
@@ -1341,6 +1346,32 @@ pub fn Machine.context(mut k: Machine, params: u32, us: u32) -> u32 fails { Prob
     env
 }
 
+// The memory of levels in context does not grow. What a file asks for once
+// more it mostly asks for soon, and a table that held all of it would take
+// longer to look at than one of these takes to work out again.
+priv const LEVEL_PLACES: u64 = 8192
+priv const LIST_PLACES: u64 = 262144
+
+// Where to look for `x` in context `c`, in a table whose size is a power of two.
+// Contexts are numbered from zero, and so are levels and lists.
+@inline(always)
+priv fn in_context(c: u32, x: u32, size: u64) -> u64 { (c.wrapping_mul(40503) ^ x).to_u64() & size.wrapping_sub(1) }
+
+// The place and the context give the low 18 bits of the list `us`. So its other
+// bits and one plus the context say which it is. Below them is the answer.
+@inline(always)
+priv fn list_stamp(us: u32, c: u32) -> u64 { ((c.to_u64() + 1) << 14) | (us >> 18).to_u64() }
+
+@inline(always)
+priv fn list_get(k: Machine, us: u32, c: u32) -> u32 {
+    let word = k.list_memo[in_context(c, us, LIST_PLACES)]
+    if word >> 28 == list_stamp(us, c) { (word & ID.to_u64()).to_u32() } else { NONE }
+}
+
+priv fn list_put(mut k: Machine, us: u32, c: u32, list: u32) {
+    if c < 4194303 && list <= ID { k.list_memo[in_context(c, us, LIST_PLACES)] = (list_stamp(us, c) << 28) | list.to_u64() }
+}
+
 // The canonical form of a stored level.
 pub fn Machine.level(mut k: Machine, s: Store, l: u32, context: u32) -> u32 fails { Problem } {
     if l == 0 { return 0 }
@@ -1352,9 +1383,9 @@ pub fn Machine.level(mut k: Machine, s: Store, l: u32, context: u32) -> u32 fail
         fail bad("undeclared universe parameter")
     }
     let c: u32 = if s.level_params[l.to_u64()] { context } else { 0 }
-    let key = pair(c, l)
-    let hit = k.level_memo.get(key)
-    if hit != NONE { return hit }
+    let place = in_context(c, l, k.level_memo.len())
+    let hit = k.level_memo[place]
+    if hit.key == pair(c, l) && hit.val != 0 { return hit.val - 1 }
     let r: u32 = match s.levels[l.to_u64()] {
         .Zero => 0,
         .Param(_) => { fail bad("unreachable level") },
@@ -1370,23 +1401,36 @@ pub fn Machine.level(mut k: Machine, s: Store, l: u32, context: u32) -> u32 fail
             k.levels.imax(x, y)?
         },
     }
-    k.level_memo.put(key, r)
+    k.level_memo[place] = Cell { key: pair(c, l), val: r + 1 }
     r
 }
 
 // The levels that a constant is written with, in a context.
 @inline
 priv fn levels_in(mut k: Machine, s: Store, us: u32, c: u32) -> u32 fails { Problem } {
-    let known = k.list_memo.get(pair(c, us))
+    let known = list_get(k, us, c)
     if known != NONE { known } else { new_levels(mut k, s, us, c)? }
 }
 
 @inline(never)
 priv fn new_levels(mut k: Machine, s: Store, us: u32, c: u32) -> u32 fails { Problem } {
     k.tmp.clear()
-    for i in 0..s.lists[us.to_u64()].len() { let u = k.level(s, s.lists[us.to_u64()][i], c)?; k.tmp.push(u) }
-    let list = k.lists.number(k.tmp.view_of())
-    k.list_memo.put(pair(c, us), list)
+    let (params, given) = k.contexts[c.to_u64()]
+    let names = s.lists[params.to_u64()].view_of()
+    let items = s.lists[us.to_u64()].view_of()
+    // Most often a parameter stands where the declaration has it as well.
+    let same = items.len() == names.len()
+    for i in 0..items.len() {
+        if i < names.len() && s.levels[items[i].to_u64()] is .Param(name) && name == names[i] {
+            k.tmp.push(k.lists.at(given)[i])
+        } else {
+            same = false
+            let u = k.level(s, items[i], c)?
+            k.tmp.push(u)
+        }
+    }
+    let list = if same { given } else { k.lists.number(k.tmp.view_of()) }
+    list_put(mut k, us, c, list)
     list
 }
 
