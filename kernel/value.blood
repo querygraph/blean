@@ -1740,48 +1740,55 @@ priv fn eval_far(mut k: Machine, s: Store, t: u32, f: Frame) -> u32 fails { Prob
     x.value
 }
 
-@inline(never)
+@inline(always)
 priv fn eval_spine(mut k: Machine, s: Store, t: u32, f: Frame, kept: u32) -> u32 fails { Problem } {
-    let n = s.rows[t.to_u64()].args.to_u64()
+    eval_args(mut k, s, t, f, s.rows[t.to_u64()], kept)?
+}
+
+@inline(never)
+priv fn eval_args(mut k: Machine, s: Store, t: u32, f: Frame, row: Row, kept: u32) -> u32 fails { Problem } {
+    let rows = s.rows.view_of()
+    let n = row.args.to_u64()
     if n >= CELLS { return eval_long(mut k, s, t, f, kept)? }
     deeper(mut k)?
     // The cells of the application: its head, then its arguments. They are
     // evaluated from the last one to the first.
     let xs: [u32; 16] = [0; 16]
-    let head = t
+    let head = row.first
+    let a = row.payload
     let hash = start_hash(n.wrapping_add(1))
     let all: u32 = 0
     let j = n
-    while j != 0 {
-        // n is exact here. Only append_app increments args, so each
-        // predecessor with one or more arguments is an application.
-        let g = s.rows[head.to_u64()].first
-        let a = s.rows[head.to_u64()].payload
+    // Only an application reaches here. Its length below CELLS is
+    // exact. Its first pair of operands was already in the caller's row.
+    loop {
         // A small application is ready. For a larger one delay_other
         // makes the remaining buildable test before choosing a thunk.
         let x = if a >= BIG {
             let v = near(k, f, ((a >> 25) & 63).to_u64())
             if v == 0 { fail bad("unbound variable") }
             v
-        } else { match s.rows[a.to_u64()].tag {
+        } else { match rows[a.to_u64()].tag {
             .Var => {
-                let i = s.rows[a.to_u64()].first
+                let i = rows[a.to_u64()].first
                 let v = frame_get(k, s, f, i)
                 if v == 0 { fail bad("unbound variable") }
                 v
             },
-            .App if s.rows[a.to_u64()].size() <= PLAIN_SIZE => eval_application(mut k, s, a, f)?,
+            .App if rows[a.to_u64()].size() <= PLAIN_SIZE => eval_application(mut k, s, a, f)?,
             .Const | .Sort => { let v = fixed_value(k, s, a, f); if v != 0 { v } else { eval_fixed(mut k, s, a, f)? } },
             _ => delay_other(mut k, s, a, f)?,
         } }
-        xs[j & 15] = x
+        xs[j] = x
         all = all | x
         hash = fold_cell(hash, x)
+        if j <= 1 { break }
         j = j.wrapping_sub(1)
-        head = g
+        a = rows[head.to_u64()].payload
+        head = rows[head.to_u64()].first
     }
     let r: u32 = 0
-    if s.rows[head.to_u64()].tag == .Const {
+    if rows[head.to_u64()].tag == .Const {
         // The value of a constant is a constant.
         let h = fixed_value(k, s, head, f)
         if h == 0 { h = eval_fixed(mut k, s, head, f)? }

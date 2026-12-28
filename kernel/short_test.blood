@@ -125,3 +125,81 @@ test "constant applications remember their actual arguments and any previous clo
         }
     }
 }
+
+// Astra. The head can be a stored constant, a variable with that value,
+// or an identity which has to reduce before applying the rest. Check the
+// original argument at every position, including both sides of the cut.
+test "right to left evaluation preserves the order of mixed arguments" {
+    let s = Store.new(true)
+    let c = s.append(.Const(1, 0))?
+    let d = s.append(.Const(2, 0))?
+    let sort = s.append(.Sort(0))?
+    let x = s.append(.Var(0))?
+    let y = s.append(.Var(1))?
+    let v = s.append(.Var(79))?
+    let identity = s.append(.Lam(sort, x))?
+    let args: Vec<u32> = [x, s.append(.Var(30))?, s.append(.Var(62))?,
+        s.append(.Var(63))?, s.append(.Var(64))?, d, sort, s.append(.Nat(12))?,
+        s.append(.App(d, y))?, identity, s.append(.Let(sort, y, x))?,
+        s.append(.Pi(sort, y))?, s.append(.App(identity, x))?]
+    let k = Machine { fence: MACHINE_FUEL }
+    prepare_machine(mut k, s)
+    let h = k.intern(.Const(1, 0))?
+    k.stack.push(h)?
+    for i in 1u64..80 { k.stack.push(k.intern(.Nat(i.to_u32()))?)? }
+    let f = enter_with(mut k, s, c, 0, 0, 80)?
+    for turn in 0u64..3 {
+        for len in [1u64, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12, 13, 14, 15, 16, 17, 31, 254, 255, 256, 257] {
+            for shift in 0..args.len() {
+                let t = if turn == 0 { c } else if turn == 1 { v } else { s.append(.App(identity, c))? }
+                let wanted: Vec<u32> = []
+                for i in 0..len {
+                    let a = args[(shift + i) % args.len()]
+                    t = s.append(.App(t, a))?
+                    wanted.push(k.delay(s, a, f)?)
+                }
+                let depth = k.room
+                let u = eval_spine(mut k, s, t, f, KEPT_NOT)?
+                assert k.room == depth && k.stack.len() == 80
+                assert k.head(u) == h && k.arity(u) == len
+                for j in 0..len { assert k.argument(u, j) == wanted[j] }
+                assert eval_long(mut k, s, t, f, KEPT_NOT)? == u
+                assert k.room == depth && k.stack.len() == 80
+            }
+        }
+    }
+}
+
+// When evaluation fails, only the arguments to the right of the first
+// unbound one have been evaluated. Give each sort its own cache slot.
+test "failed spines only evaluated the suffix" {
+    let s = Store.new(true)
+    let c = s.append(.Const(1, 0))?
+    let x = s.append(.Var(0))?
+    let k = Machine { fence: MACHINE_FUEL }
+    prepare_machine(mut k, s)
+    k.stack.hold([0])?
+    let f = enter_with(mut k, s, c, 0, 0, 1)?
+    for n in 1u64..17 {
+        for missing in 0..n {
+            let t = c
+            let tags: Vec<u32> = []
+            for j in 0..n {
+                let a = s.append(.Sort(0))?
+                assert fixed_get(k, a, 0) == 0
+                tags.push(a)
+                t = s.append(.App(t, if j == missing { x } else { a }))?
+            }
+            let depth = k.room
+            let stop = try {
+                let _ = eval_spine(mut k, s, t, f, KEPT_NOT)?
+                false
+            } catch { Problem { .. } => { true } }
+            assert stop
+            for j in 0..n { assert (fixed_get(k, tags[j], 0) != 0) == (j > missing) }
+            assert fixed_get(k, c, 0) == 0
+            k.stack.truncate(1)
+            k.room = depth
+        }
+    }
+}
