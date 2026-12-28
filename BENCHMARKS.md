@@ -51,15 +51,24 @@ Clang 21, thin LTO and the same training file. Full Mathlib took 249.8
 billion instructions for trial16 and 236.6 billion for closer18. Comparing
 common arguments and reusing evaluations brought the count to 228.3 billion.
 Keeping more information about constants and hashing environments as we
-collected them brought it to 224.6 billion. That last count predates the
-change to open each constructor once. These are local counts. The wall
-times above belong to the earlier builds.
+collected them brought it to 224.6 billion, and opening each constructor
+once to 223.1 billion. That is the version the Arena has checked since
+December 27. Its own host counted 224.2 billion with eight workers and
+took 7.09 s, with all 502 scored cases right.
 
-The complete kernel passed all 502 scored cases on macOS with one worker.
-On x86-64 Linux we used the Arena's Nix shell and eight workers. That
-checkout contained 501 scored cases and 12 marked `either`. The 501 were
-correct. The same executable accepted the remaining `init-prelude` export
-separately, checking 2,296 declarations.
+The version after it takes 203.8 billion, 8.6% less:
+
+- Arguments are built at once unless their own head reduces. Terms that
+  read variables from 63 on have a table. The table of evaluated terms
+  has four times the room, and two applications compare their variables
+  first (together 5.6%).
+- The build leaves out frame pointers, function types and lists of levels
+  are found with less work (1.7%).
+- The reader works out both operands of an application together and notes
+  the index of a variable beside its id (1.6%).
+
+Apart from the Arena's own numbers these are local counts. The wall
+times above belong to the earlier builds.
 
 To repeat the two BLean runs, put the export in `build/mathlib.ndjson`.
 The launcher sets `GLIBC_TUNABLES` only for the checker and only when

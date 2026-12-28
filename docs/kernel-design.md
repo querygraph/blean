@@ -179,7 +179,10 @@ the commas select a proposed layout for the two numbers. The 81 pairs of
 widths from one through nine have distinct indices. Other text can give the
 same index, so the parser still checks the punctuation, each digit, leading
 zeros, the expected id, the newline and the bounds on both operands. It
-advances only after those checks. The slower path handles other layouts.
+advances only after those checks. Both numbers are then worked out together
+from the 32 bytes just checked: one shuffle puts each digit in its place,
+with zeros in front of a short number, and two rounds of multiplying and
+adding neighbours do the rest. The slower path handles other layouts.
 
 The original reader missed a key-order check and accepted an ill-typed definition
 because a term with swapped keys got the id of another one (`ASTRA-REVIEW2.md`).
@@ -302,6 +305,10 @@ declarations, buffers and workers' tables also contribute to the peak.
 - Two 32-bit operands and a tag cover every form except `let` and projection.
   For those, the first operand indexes the first two fields in `details`.
   The second holds the last field. The file needs 305,989 such pairs.
+- An application whose last argument is a variable with an index below 63
+  has that index in the same word as the argument's id, if the id is below
+  2²⁵. The evaluator and the check of a wanted type then read the value off
+  the stack without a look at the variable's row. Everyone else gets the id.
 - A 32-bit word holds the mask for loose variables 0 through 30. A set top
   bit indexes `upper`, which holds the 64-bit mask and the exact bound
   together with the universe flag. An application reuses a child's entry
@@ -312,8 +319,10 @@ declarations, buffers and workers' tables also contribute to the peak.
 - The remaining 24 bits hold the application arity, the universe flag,
   the use count and the size used by the evaluator. An arity of 255 asks
   for a full count when the exact arity matters. Sizes from 4,095 on
-  saturate, safely above the evaluator's cutoff of 1,000. Both encodings
-  of repeated use (2 from the builder, 3 within a parser) mean the same.
+  saturate, above the evaluator's cutoff of 4,000. A function or a `let`
+  has size 1, since as an argument it is one closure. One bit says that the
+  head may reduce. Both encodings of repeated use (2 from the builder, 3
+  within a parser) mean the same.
 
 Its 4.8 million names are found through a table of ids that compares with the
 names themselves. A map with the names as keys held each of them twice, which
@@ -344,13 +353,18 @@ drops a first or second use of a term.
 
 **Values.** A closure pairs a stored term with an environment of just the
 variables that term uses. Values and environments are interned. An
-application is one head and one interned list of arguments. Arguments of up to
-1,000 nodes that cannot reduce are built at once, and the others wait
-unevaluated. The limit was 12 at first, and then 100. Building more of them lets
-equal arguments have equal ids, and their values can be checked (below). Each
-step saved 4% of the instructions or cycles on Mathlib. The
-head is the first cell of the interned list, so finding the list finds the
-application.
+application is one head and one interned list of arguments. An argument of up to
+4,000 nodes whose head cannot reduce is built at once, and any other waits
+unevaluated. The limit was 12 at first, then 100 and 1,000. Building more of them
+lets equal arguments have equal ids, and their values can be checked (below). The
+first two steps saved 4% of the instructions or cycles on Mathlib each, and the last
+one 1.8%. The head is the first cell of the interned list, so finding the list finds
+the application.
+
+Every argument sees to itself. A function, a `let` or an application that may reduce
+waits where it stands, and what contains it is built all the same. A projection is
+built with what it is taken from. All of these once held up everything around them.
+Asking only the head saved another 0.8%.
 
 A variable applied to arguments used to wait as well, in case it stands for a
 function. While checking it seldom does, so the worker looks: if its value is
@@ -450,9 +464,11 @@ taken during the guess. A list of universe levels once did, in a version that
 was never published, and a wrong definition passed (`tests/test_nested.py`).
 
 **Universe parameters** are numbered by position, so facts about one
-declaration's parameters hold for the next one's. What `max`, `imax`, `succ` and
-parameters came to is kept by their operands from session to session, and so is
-the environment of each universe context.
+declaration's parameters hold for the next one's. What `max`, `imax` and `succ`
+came to is kept by their operands from session to session, and so is
+the environment of each universe context, which gives a parameter its level. Lists
+of levels are found by a hash over their cells, in a table that holds only their
+numbers.
 
 **Variables.** A variable is named by its exact type id and its position
 among the variables of that type in scope. In `fun (x y : Nat) => x` the
@@ -558,7 +574,10 @@ shortest valid chain needs more arguments than the call supplies, the
 worker uses ordinary reduction.
 
 An entry for a previously evaluated term holds its id, the universe
-context, the variable values it read and the result. For a compact mask
+context, the variable values it read and the result. There are 16,384 of
+them for applications, and for functions and function types that the export
+uses more than once: to look here costs less than to collect the variables
+of a closure. For a compact mask
 that fits in eight consecutive positions, the worker can compare all
 eight values on the stack at once. Only the positions selected by the
 mask have to match. The order of the bits is reversed because de Bruijn
@@ -569,9 +588,12 @@ universe context defeats the lookup.
 
 Repeated applications outside that first table have another one. A
 span of sixteen slots takes two comparisons. A wider span needs a
-walk through the mask, and the worker remembers at most sixteen
-variables. If variable 63 or higher is present, the worker skips the
-entry. A collision can trigger another evaluation. Both tables forget
+walk through the mask, and an entry has room for at most sixteen
+variables. An application with more of them, or with variable 63 or higher,
+goes to a third table of 1,024 entries. It compares up to 32 values and
+finds an entry by a hash over all of them. Few applications are like
+that, but some deep proofs evaluated the same ones thousands of times.
+A collision can trigger another evaluation. All three tables forget
 their contents at the session boundary. The first table also keeps applications that
 the export uses only once: the function around them is often entered again with the
 same values.
@@ -585,7 +607,8 @@ so what it found about a constant stays true until then.
 Each application row holds its argument count. The evaluator walks
 the spine once, handling variables, small applications and constant
 heads directly. Only the variables mentioned in a closure's mask
-have to be supplied. For a checked application, the worker advances
+have to be supplied. Those from 63 on are in a sorted list, and the environment has
+its own in the same order, so one walk along both lists collects them. For a checked application, the worker advances
 one frame as it consumes arguments and compares a shared prefix with
 the previous application eight values at a time.
 
