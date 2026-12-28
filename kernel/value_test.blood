@@ -457,7 +457,7 @@ test "the compact constant cache cannot confuse omitted term bits" {
             for value in [1u32, 262143, 262144, ID - 1] {
                 fixed_put(mut k, t, c, value)
                 assert fixed_get(k, t, c) == value
-                let clash = t ^ 65536
+                let clash = t ^ FIXED.to_u32()
                 assert fixed_slot(t, c) == fixed_slot(clash, c)
                 assert fixed_get(k, clash, c) == 0
                 // A high, unstorable context aliases the same low bits.

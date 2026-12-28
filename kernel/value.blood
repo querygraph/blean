@@ -378,7 +378,7 @@ pub struct Machine {
     lists: Lists = Lists {},
     // The last value of a sort, constant or closed application by term and context,
     // at a slot of its own.
-    constants: [u64; 65536] = no_constants(),
+    constants: [u64; 131072] = no_constants(),
     contexts: Vec<(u32, u32)> = [],
     context_ids: Table = Table {},
     // The environment of each context, by its parameters and their levels.
@@ -472,7 +472,7 @@ pub struct Machine {
     task_at: u64 = 0,
 }
 
-priv fn no_constants() -> [u64; 65536] { [0; 65536] }
+priv fn no_constants() -> [u64; 131072] { [0; 131072] }
 priv fn nothing_remote() -> [Remote; 2048] { [Remote {}; 2048] }
 priv fn nothing_far() -> [Distant; 1024] { [Distant {}; 1024] }
 priv fn no_prefixes() -> [Prefix; 4096] { [Prefix {}; 4096] }
@@ -1561,16 +1561,16 @@ priv fn delay_rest(mut k: Machine, s: Store, t: u32, f: Frame) -> u32 fails { Pr
     }
 }
 
-priv const FIXED: u64 = 65536
+priv const FIXED: u64 = 131072
 
 @inline
 priv fn fixed_slot(t: u32, c: u32) -> u64 { (t.to_u64() ^ (c.to_u64() * 61)) & (FIXED - 1) }
 
-// The slot and context give the low 16 bits of t. Only the high half,
+// The slot and context give the low 17 bits of t. Only the high 15 bits,
 // the context and the value id remain to keep. An id is below ID, and
 // contexts too large for this shortcut never give a hit.
 @inline(always)
-priv fn stamp(t: u32, c: u32) -> u64 { (c.to_u64() << 16) | (t >> 16).to_u64() }
+priv fn stamp(t: u32, c: u32) -> u64 { (c.to_u64() << 15) | (t >> 17).to_u64() }
 
 @inline(always)
 priv fn fixed_get(k: Machine, t: u32, c: u32) -> u32 {
