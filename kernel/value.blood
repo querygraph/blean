@@ -603,7 +603,7 @@ priv fn renew(mut k: Machine, s: Store) {
 // Forget the open values, and all that is known by term, by key or by pair.
 priv fn forget_open(mut k: Machine) {
     // Levels stay, but few of them can make many pairs.
-    if k.levels.known.vals.len() > KEPT { k.levels.known.clear() }
+    if k.levels.known.room() > KEPT { k.levels.known.clear() }
     // A free list can point from a closed type to open values. Break every
     // such link before reusing any id, even after a failed declaration.
     for ty in k.locals {

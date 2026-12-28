@@ -52,9 +52,9 @@ test "a session leaves no large table of pairs of levels" {
     let u = k.levels.parameter(0)?
     let b = k.levels.max(u, 40000)?
     for i in 1u32..40000 { assert k.levels.imax(i, b)? == b }
-    assert !worn(k) && k.levels.known.vals.len() > KEPT
+    assert !worn(k) && k.levels.known.room() > KEPT
     renew(mut k, s)
-    assert k.levels.known.vals.len() < KEPT && k.levels.imax(7, b)? == b && k.levels.parameter(0)? == u
+    assert k.levels.known.room() < KEPT && k.levels.imax(7, b)? == b && k.levels.parameter(0)? == u
 }
 
 test "a closed function keeps the list of its variables" {
