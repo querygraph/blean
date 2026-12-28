@@ -225,6 +225,43 @@ pub fn Row.operand(r: Row) -> u32 {
 @inline
 pub fn Row.parts(r: Row) -> (u32, u32) { (r.first, r.operand()) }
 
+// What the term above needs to know of this one, in one word that threads can
+// hand to each other. From the lowest bit on: `bits`, with its high bit turned
+// round, so that this is set for a short mask; `packed` without the uses and
+// with the size that counts at the head of an application; `args`; and what
+// as_argument puts in front of the id if this is a variable. It is never 0.
+// Where `packed` has the uses, the reader counts others. See Board.
+@inline(always)
+pub fn Row.word(r: Row) -> u64 {
+    let size: u32 = match r.tag {
+        // Nothing reduces at the head of a projection, unless its size is
+        // NOT_PLAIN. That stays what it is in any application.
+        .Const | .App | .Proj => r.size().to_u32(),
+        _ => IF_STUCK + 1,
+    }
+    let front = if r.tag == .Var && r.payload >= BIG { r.payload >> 25 } else { 0u32 }
+    (r.bits ^ BIG).to_u64() | (((r.packed & LEVELS_BIT).to_u32() | size).to_u64() << 32) |
+        (r.args.to_u64() << 48) | (front.to_u64() << 57)
+}
+
+// The upper half of the word of an application, from the upper halves of those
+// of its two parts. Its low half is `packed`, and the byte after that `args`.
+@inline(always)
+@overflow(wrap)
+priv fn joined(f: u32, a: u32) -> u32 {
+    // The size, one more, ends below bit 12 and the arguments, one more, below
+    // bit 24.
+    let sum = (f & 16715775) + (a & 4095) + 65537
+    if (sum & 16781312) == 0 { return (sum - 1 + (f & 36864)) | (a & 32768) }
+    // One of the two is over its limit and stays there.
+    let args = std.num.min((f >> 16) & 255, 254) + 1
+    ((f | a) & 32768) | plain_together(f & NOT_PLAIN, a & NOT_PLAIN).to_u32() | (args << 16)
+}
+
+// The same for a function or a function type.
+@inline(always)
+priv fn bound(a: u32, b: u32) -> u32 { ((a | b) & 32768) | (IF_STUCK + 1) }
+
 // Only the fast paths need to look at a row by tag and operands.
 @inline
 pub fn Store.term(s: Store, t: u32) -> Node { s.unpack(s.rows[t.to_u64()]) }
@@ -278,24 +315,21 @@ priv fn Store.pack(mut s: Store, n: Node) -> (Form, u32, u32) {
 @inline(always)
 pub fn Store.mask_of(s: Store, r: Row) -> u64 {
     if r.bits < BIG { return r.bits.to_u64() }
-    let (m, _) = s.upper[(r.bits - BIG).to_u64()]
-    m
+    s.upper[2 * (r.bits - BIG).to_u64()].load(.Relaxed)
 }
 
 @inline
 pub fn Store.flags_at(s: Store, i: u64) -> u32 {
     let row = s.rows[i]
-    if row.bits >= BIG {
-        let (_, bound) = s.upper[(row.bits - BIG).to_u64()]
-        return bound
-    }
+    if row.bits >= BIG { return s.upper[2 * (row.bits - BIG).to_u64() + 1].load(.Relaxed).to_u32() }
     ((row.packed & LEVELS_BIT).to_u32() << 16) | (32 - row.bits.leading_zeros())
 }
 
 @inline(never)
 priv fn Store.long_mask(mut s: Store, m: u64, flags: u32) -> u32 {
-    let id = s.upper.len().to_u32()
-    s.upper.push((m, flags))
+    let id = (s.upper.len() / 2).to_u32()
+    s.upper.push(std.sync.Atomic.new(m))
+    s.upper.push(std.sync.Atomic.new(flags.to_u64()))
     BIG | id
 }
 
@@ -305,7 +339,9 @@ pub struct Store {
     // ignores them. With an index, structurally equal terms have one id.
     rows: Vec<Row> = [],
     details: Vec<(u32, u32)> = [],
-    upper: Vec<(u64, u32)> = [],
+    // Two words for each long mask, the mask and the flags. Threads fill this
+    // side by side while they read the file. After that nothing changes it.
+    upper: Vec<std.sync.Atomic<u64>> = [],
     // The index of `rows`. Empty when the file was read the fast way.
     slots: Vec<u32> = [],
     levels: Vec<RawLevel> = [.Zero],
@@ -374,10 +410,26 @@ pub fn Store.child(s: Store, parent: u32, text: str) -> u32 {
     if id == 0 { NONE } else { id }
 }
 
+// Add a name that must be new. False if it is there already. The caller knows
+// its hash.
+pub fn Store.new_name(mut s: Store, hash: u64, move c: Component) -> bool {
+    let i = s.place_of(hash, c.parent, c.text, c.number)
+    if s.name_slots[i] != 0 { return false }
+    s.name_slots[i] = s.names.len().to_u32()
+    s.names.push(move c)
+    if s.names.len() * 2 > s.name_slots.len() { grow_names(mut s) }
+    true
+}
+
 // The slot that holds a name, or the empty one where it would go.
 pub fn Store.name_slot(s: Store, parent: u32, text: str, number: Option<u64>) -> u64 {
+    s.place_of(hash_name(parent, text, number), parent, text, number)
+}
+
+@inline
+priv fn Store.place_of(s: Store, hash: u64, parent: u32, text: str, number: Option<u64>) -> u64 {
     let mask = s.name_slots.len() - 1
-    let i = hash_name(parent, text, number) & mask
+    let i = hash & mask
     while s.name_slots[i] != 0 {
         let c = s.names.get_view(s.name_slots[i].to_u64()) ?? { return i }
         if c.parent == parent && c.number == number && c.text == text { return i }

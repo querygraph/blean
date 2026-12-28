@@ -44,6 +44,12 @@ pub fn graph_difference(a: Store, b: Store) -> str {
         let (x, y) = (a.rows[i], b.rows[t.to_u64()])
         if a.mask_of(x) != b.mask_of(y) || a.flags_at(i) != b.flags_at(t.to_u64()) ||
             x.size() != y.size() || x.args != y.args { return "what is known of term $i" }
+        // What stands for the argument may also have its number, if it is a
+        // variable.
+        if x.tag == .App {
+            let v = a.rows[x.operand().to_u64()]
+            if x.payload != (if v.tag == .Var { as_argument(x.operand(), v.first) } else { x.operand() }) { return "argument of term $i" }
+        }
         seen[t.to_u64()] = true
         at.push(t)
     }
@@ -114,12 +120,22 @@ pub fn graph_difference(a: Store, b: Store) -> str {
     ""
 }
 
-// For tests: which reader takes a file, and whether both agree on it.
+// For tests: which reader takes a file, and whether both agree on it. A small
+// file is also read in small blocks, down to a single term each.
 pub fn compare_readers(file: str, workers: u64) -> str
     needs { std.sys.Fs, std.tasks.Tasks } fails { Problem, std.sys.IoError } {
-    let fast = load_fast(file, workers)
     let strict = load_file(file)?
-    match fast {
+    let all = compare_blocks(file, workers, TERMS, strict)
+    for block in [1000u64, 10, 1] {
+        if strict.rows.len() > 1000 * block { continue }
+        let said = compare_blocks(file, workers, block, strict)
+        if said != all { return "$all, but in blocks of $block: $said" }
+    }
+    all
+}
+
+priv fn compare_blocks(file: str, workers: u64, block: u64, strict: Store) -> str needs { std.sys.Fs, std.tasks.Tasks } {
+    match load_blocks(file, workers, block) {
         .Some(s) => {
             let d = graph_difference(s, strict)
             if d.is_empty() { "same" } else { "different: $d" }

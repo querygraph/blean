@@ -2,43 +2,62 @@ namespace blean.kernel
 
 // The forms that read a line at once against those that go step by step.
 
-// Parse the lines of `b` that start before `end`, all of them step by step.
-priv fn read_by_steps(b: [u8], end: u64, mut seen: Vec<u32>) -> Rows {
-    let r = Rows { index: 1 }
-    let uses: Vec<u8> = Vec.filled(end / 16 + 1, 0)
-    let counts = uses.slice_mut(0, uses.len())
-    let next = Next { seen: std.mem.take(mut seen) }
-    let at = std.bytes.find_byte(b, 0, b.len(), 10) + 1
+// What came of the lines of one block: what was read, and its rows.
+priv struct Read { r: Rows, rows: Vec<Row> }
+
+priv fn no_rows(n: u64) -> Vec<Row> { Vec.filled(n, Row { first: 0, payload: 0, bits: 0, packed: 0, tag: .Var }) }
+
+// The lines of `b` from byte 1 to `end`, which must have `count` terms from
+// `first` on, as the reader reads them.
+priv fn read_lines(b: [u8], end: u64, first: u64, count: u64, board: Board) -> Read {
+    let rows = no_rows(count)
+    let r = Rows { first, rest: Vec.filled(count, 0) }
+    let shapes = app_shapes()
+    try { parse_lines(mut r, mut rows.slice_mut(0, count), board, b, 1, end, shapes)? } catch {
+        Irregular {} => { r.regular = false },
+        Problem { .. } => { r.regular = false },
+    }
+    Read { r: move r, rows: move rows }
+}
+
+// The same, all of them step by step.
+priv fn read_by_steps(b: [u8], end: u64, first: u64, count: u64, board: Board) -> Read {
+    let rows = no_rows(count)
+    let r = Rows { first, rest: Vec.filled(count, 0) }
+    let at: u64 = 1
     try {
+        let out = rows.slice_mut(0, count)
         while at < end {
-            let stop = std.bytes.find_byte(b, at, b.len(), 10)
-            if starts(b, at, "{\"app\":{\"arg\":") {
-                let p = at
-                application_line(mut r, mut next, mut counts, b, mut p)?
-                if p != stop { fail Irregular {} }
-            } else if stop > at { parse_line(mut r, mut next, mut counts, b, at, stop)? }
-            else { fail Irregular {} }
-            at = stop + 1
+            at = other_line(mut r, first + r.count, mut out, board, b, at)?
         }
+        if at != end || r.count != count { fail Irregular {} }
     } catch {
         Irregular {} => { r.regular = false },
         Problem { .. } => { r.regular = false },
     }
-    seen = move next.seen
-    r.uses = move uses
-    r
+    Read { r: move r, rows: move rows }
 }
 
-priv fn same_rows(x: Rows, y: Rows) -> bool {
-    if x.regular != y.regular { return false }
-    if !x.regular { return true }
+priv fn same_row(x: Row, y: Row) -> bool {
+    x.tag == y.tag && x.first == y.first && x.payload == y.payload && x.bits == y.bits && x.packed == y.packed && x.args == y.args
+}
+
+priv fn same_reading(p: Read, q: Read) -> bool {
+    if p.r.regular != q.r.regular { return false }
+    if !p.r.regular { return true }
+    if p.rows.len() != q.rows.len() { return false }
+    for i in 0..p.rows.len() { if !same_row(p.rows[i], q.rows[i]) { return false } }
+    same_rest(p.r, q.r)
+}
+
+priv fn same_rest(x: Rows, y: Rows) -> bool {
     if x.others.len() != y.others.len() { return false }
     for i in 0..x.others.len() {
         let (o, q) = (x.others[i], y.others[i])
         if o.from != q.from || o.to != q.to || o.nodes != q.nodes || o.names != q.names || o.levels != q.levels { return false }
     }
-    x.nodes == y.nodes && x.extra == y.extra && x.first_node == y.first_node && x.uses == y.uses && x.outside == y.outside &&
-        x.names == y.names && x.first_name == y.first_name && x.need_names == y.need_names && x.levels == y.levels &&
+    x.count == y.count && x.details == y.details && x.own == y.own && x.open == y.open && x.rest == y.rest && x.late == y.late && x.wide == y.wide &&
+        x.names == y.names && x.hashes == y.hashes && x.first_name == y.first_name && x.need_names == y.need_names && x.levels == y.levels &&
         x.first_level == y.first_level && x.need_levels == y.need_levels && x.lists.cells == y.lists.cells && x.lists.starts == y.lists.starts && x.nats == y.nats &&
         x.strings == y.strings && x.text.view_of() == y.text.view_of()
 }
@@ -57,16 +76,20 @@ priv fn some_lines(id: u64, name: u64) -> str {
     out
 }
 
-// What two readers have seen of the terms before their text.
-priv struct Pair { fast: Vec<u32>, slow: Vec<u32>, regular: u64 = 0 }
+// A board for ids of nine digits, on which nothing is known. Hardly any of its
+// memory is ever touched.
+priv fn wide_board() -> Board {
+    let board = Board.new(1, 1, 1)
+    board.terms = Vec.zeroed_atomic_u64(200000100)
+    board
+}
 
-priv fn new_pair() -> Pair { Pair { fast: Vec.filled(SEEN, NONE), slow: Vec.filled(SEEN, NONE) } }
-
-// Do both ways give the same for the text of `b` before `end`?
-priv fn agree(mut x: Pair, b: [u8], end: u64) -> bool {
-    let r = parse_chunk(b, 1, end, mut x.fast)
-    if r.regular { x.regular += 1 }
-    same_rows(r, read_by_steps(b, end, mut x.slow))
+// Do both ways give the same for the text of `b` before `end`? Counts the
+// texts that are lines of the usual form.
+priv fn agree(mut good: u64, board: Board, b: [u8], end: u64, first: u64) -> bool {
+    let x = read_lines(b, end, first, 7, board)
+    if x.r.regular { good += 1 }
+    same_reading(x, read_by_steps(b, end, first, 7, board))
 }
 
 // `b` with the bytes from `i` to `j` replaced by `n` copies of them.
@@ -80,8 +103,9 @@ priv fn repeated(b: [u8], i: u64, j: u64, n: u64) -> Vec<u8> {
 test "lines read at once give what the steps give, whichever byte is changed" {
     let good: u64 = 0
     let wrong: Vec<str> = []
+    let board = wide_board()
     let texts: [(u64, u64); 7] = [
-        (5, 7), (96, 10), (12345, 99), (9999997, 123456), (99999998, 12345678), (876543210, 87654321), (999999996, 1234567),
+        (5, 7), (96, 10), (12345, 99), (9999997, 123456), (99999998, 12345678), (187654321, 87654321), (199999996, 1234567),
     ]
     for (id, name) in texts {
         let b: Vec<u8> = []
@@ -90,13 +114,13 @@ test "lines read at once give what the steps give, whichever byte is changed" {
         let end = b.len()
         // Enough text behind them for the last line to be read at once too.
         b.push_str(some_lines(id + 7, name))
-        let x = new_pair()
-        assert agree(mut x, b.view_of(), end) && x.regular == 1
+        let regular: u64 = 0
+        assert agree(mut regular, board, b.view_of(), end, id) && regular == 1
         for i in 1..end {
             let old = b[i]
             for v in [old ^ 1, old ^ 2, old + 1, old - 1, old ^ 128, 0, 10, 32, 34, 44, 48, 49, 57, 58, 123, 125] {
                 b[i] = v
-                if !agree(mut x, b.view_of(), end) { wrong.push("$v as byte $i of $id") }
+                if !agree(mut regular, board, b.view_of(), end, id) { wrong.push("$v as byte $i of $id") }
             }
             b[i] = old
             // Without this byte, or the number that starts here, and with either
@@ -104,27 +128,25 @@ test "lines read at once give what the steps give, whichever byte is changed" {
             let j = i + 1
             while b[i] >= 48 && b[i] <= 57 && b[j] >= 48 && b[j] <= 57 { j += 1 }
             for to in [i + 1, j] {
-                if !agree(mut x, repeated(b.view_of(), i, to, 0).view_of(), end - (to - i)) { wrong.push("without $i to $to of $id") }
-                if !agree(mut x, repeated(b.view_of(), i, to, 2).view_of(), end + to - i) { wrong.push("twice $i to $to of $id") }
+                if !agree(mut regular, board, repeated(b.view_of(), i, to, 0).view_of(), end - (to - i), id) { wrong.push("without $i to $to of $id") }
+                if !agree(mut regular, board, repeated(b.view_of(), i, to, 2).view_of(), end + to - i, id) { wrong.push("twice $i to $to of $id") }
             }
         }
-        assert agree(mut x, b.view_of(), end) && x.fast == x.slow
-        good += x.regular
+        assert agree(mut regular, board, b.view_of(), end, id)
+        good += regular
     }
     // Most changes are errors. Other references and names are not.
     assert wrong == [] && good > 500
 }
 
 test "the next id is kept as text" {
-    let counts: [u8; 1] = [0]
     for from in [0u64, 85, 960, 9940, 99930, 999920, 9999910, 99999900, 123456780, 999999890, 2147483300] {
-        let r = Rows { first_node: from }
-        let next = Next {}
+        let next = next_from(from)
         for id in from + 1..from + 260 {
-            add(mut r, mut next, mut counts, .Sort(0))
+            if !next.step() { next.hundredth(id) }
             let t: Vec<u8> = []
             t.push_str("},\"ie\":${id}}\n")
-            assert next.id == id && next.size == t.len()
+            assert next.size == t.len()
             let tail = std.simd.u8x32.to_array(next.tail)
             let care = std.simd.u8x32.to_array(next.care)
             let head = std.simd.u8x32.to_array(next.head)
@@ -137,173 +159,197 @@ test "the next id is kept as text" {
     }
 }
 
-// A loader that has names and terms, but no declaration.
-priv fn new_loader() -> Loader {
-    let l = Loader { store: Store.new(false), started: true, apart: true }
-    l.names.plain = 40
-    l.exprs.plain = 3000
-    l.store.decl_of = Vec.filled(40, 0)
-    l
+// A board of blocks of 100 terms, on which the first 100 are known, all of them
+// a sort without levels.
+priv fn board_of(terms: u64) -> Board {
+    let board = Board.new(terms, 8, 100)
+    let sort = Row { tag: .Sort, first: 0, payload: 0, bits: 0, packed: 1 }
+    for i in 0u64..100 { board.tell(i, sort.word()) }
+    board
 }
 
-// What the line `b` declares, or that it is an error.
-priv fn declared(b: [u8], direct: bool) -> str {
-    let l = new_loader()
-    let us: Vec<u32> = [7, 7, 7]
-    try {
-        if direct { declare_line(mut l, b, mut us)? } else { record(mut l, b)? }
-    } catch { Problem { .. } => { return "error" } }
-    let out = "${l.store.tasks.len()} ${l.closed} ${l.store.decl_of}"
-    for d in l.store.decls {
-        let kind = match d.kind { .Theorem => "theorem", .Def => "definition", _ => "other" }
-        let safety = match d.safety { .Safe => "safe", .Partial => "partial", .Unsafe => "unsafe" }
-        out.push(" $kind $safety ${d.name} ${l.store.lists[d.params.to_u64()]} ${d.ty} ${d.body} ${d.height} ${d.extra}")
-    }
-    out
-}
-
-test "a declaration read directly is the one the strict reader finds" {
-    let lines = [
-        "{\"thm\":{\"all\":[12],\"levelParams\":[],\"name\":12,\"type\":345,\"value\":2999}}",
-        "{\"thm\":{\"all\":[12,13],\"levelParams\":[3,29],\"name\":13,\"type\":0,\"value\":10}}",
-        "{\"def\":{\"all\":[9],\"hints\":{\"regular\":12},\"levelParams\":[4],\"name\":9,\"safety\":\"safe\",\"type\":71,\"value\":1000}}",
-        "{\"def\":{\"all\":[],\"hints\":\"abbrev\",\"levelParams\":[4,5,6],\"name\":39,\"safety\":\"safe\",\"type\":7,\"value\":8}}",
-        "{\"def\":{\"all\":[9],\"hints\":\"opaque\",\"levelParams\":[],\"name\":0,\"safety\":\"partial\",\"type\":7,\"value\":8}}",
-        "{\"def\":{\"all\":[9],\"hints\":{\"regular\":4294967289},\"levelParams\":[],\"name\":1,\"safety\":\"unsafe\",\"type\":7,\"value\":8}}",
-    ]
-    let good: u64 = 0
-    let wrong: Vec<str> = []
-    for line in lines {
-        let b: Vec<u8> = []
-        b.push_str(line)
-        assert declared(b.view_of(), true) != "error"
-        for i in 0..b.len() {
-            let old = b[i]
-            for v in [old, old ^ 1, old ^ 2, old + 1, old - 1, old ^ 128, 0, 10, 32, 34, 44, 48, 49, 57, 58, 91, 93, 123, 125] {
-                b[i] = v
-                let (x, y) = (declared(b.view_of(), true), declared(b.view_of(), false))
-                if x != "error" { good += 1 }
-                if x != y { wrong.push("$v as byte $i of $line: $x, $y") }
-            }
-            b[i] = old
-            let j = i + 1
-            while old >= 48 && old <= 57 && b[j] >= 48 && b[j] <= 57 { j += 1 }
-            for to in [i + 1, j] {
-                for n in 0..3 {
-                    let c = repeated(b.view_of(), i, to, n)
-                    let (x, y) = (declared(c.view_of(), true), declared(c.view_of(), false))
-                    if x != y { wrong.push("$n times $i to $to of $line: $x, $y") }
-                }
-            }
-        }
-    }
-    assert wrong == [] && good > 500
-}
-
-test "references are counted up to two, inside a chunk and out of it" {
+priv fn app_text(lines: [(u64, u64, u64)]) -> Vec<u8> {
     let b: Vec<u8> = []
     b.push_str("\n")
-    // Three lines use term 50 of an earlier chunk, two use 51 and one 52.
-    for (i, x, y) in [(100u64, 50u64, 51u64), (101, 50, 100), (102, 101, 50), (103, 102, 101), (104, 51, 52), (105, 101, 101)] {
-        b.push_str("{\"app\":{\"arg\":$x,\"fn\":$y},\"ie\":$i}\n")
-    }
+    for (i, x, y) in lines { b.push_str("{\"app\":{\"arg\":$x,\"fn\":$y},\"ie\":$i}\n") }
+    b
+}
+
+// The references to term `t` that the board has counted: 0, 1 or 2.
+priv fn counted(board: Board, t: u32) -> u64 {
+    let x = board.term(t)
+    if (x & TWICE) != 0 { 2 } else if (x & ONCE) != 0 { 1 } else { 0 }
+}
+
+test "references are counted up to two, inside a block and out of it" {
+    let board = board_of(300)
+    // Three lines use term 50 of an earlier block, two use 51 and one 52.
+    let b = app_text([(100u64, 50u64, 51u64), (101, 50, 100), (102, 101, 50), (103, 102, 101), (104, 51, 52), (105, 101, 101)])
     let end = b.len()
     b.push_str(some_lines(106, 1))
-    let seen: Vec<u32> = Vec.filled(SEEN, NONE)
-    let r = parse_chunk(b.view_of(), 1, end, mut seen)
-    assert r.regular && r.nodes.len() == 6
-    assert r.uses.view_of()[0..6].to_vec() == [1, 3, 1, 0, 0, 0]
-    assert r.outside == [51, 50, 50, 52, 51]
-    // The next chunk of this reader does not name those again.
-    let r = parse_chunk(b.view_of(), 1, end, mut seen)
-    assert r.outside == [52]
+    let x = read_lines(b.view_of(), end, 100, 6, board)
+    assert x.r.regular && x.r.count == 6 && x.r.open == 0
+    let uses: Vec<u8> = []
+    for r in x.rows { uses.push(r.uses()) }
+    assert uses == [1, 2, 1, 0, 0, 0]
+    assert (counted(board, 50), counted(board, 51), counted(board, 52), counted(board, 53)) == (2, 2, 1, 0)
+    // One more from another block makes two.
+    let b = app_text([(200u64, 52u64, 100u64)])
+    let y = read_lines(b.view_of(), b.len(), 200, 1, board)
+    assert y.r.regular && counted(board, 52) == 2 && counted(board, 100) == 1
+    // Each term has the references from its own block and from others.
+    let fix = Fix { own: [], lists: [], nats: [], strings: [], details: 0 }
+    fix_rows(mut x.rows.slice_mut(0, 6), board, 100, fix)
+    assert x.rows[0].uses() == 2 && x.rows[1].uses() == 2 && x.rows[2].uses() == 1 && x.rows[3].uses() == 0
+}
+
+test "a row whose parts are in a later part of the file or unknown waits for them" {
+    let board = board_of(300)
+    // Terms 120 and 121 belong to this block and come later, so no line can
+    // use them. Term 250 is of a later block.
+    for bad in [120u64, 250, 299, 300, 5000] {
+        let b = app_text([(100u64, bad, 1u64)])
+        let x = read_lines(b.view_of(), b.len(), 100, 1, board)
+        assert !x.r.regular
+    }
+    // Here the block before is not read yet.
+    let b = app_text([(200u64, 150u64, 1u64), (201, 200, 200), (202, 1, 2)])
+    let x = read_lines(b.view_of(), b.len(), 200, 3, board)
+    assert x.r.regular && x.r.open == 2 && x.r.rest == [0, 1, 0] && board.term(200) == 0 && board.term(202) != 0
+    x.r.index = 2
+    let other = Row { tag: .Var, first: 3, payload: as_argument(150, 3), bits: 8, packed: 1 }
+    board.tell(150, other.word())
+    board.done[1].count_down()
+    settle(mut x.r, mut x.rows.slice_mut(0, 3), board, b.view_of())?
+    assert x.rows[0].bits == 8 && x.rows[1].bits == 8 && x.rows[0].uses() == 2
+    assert board.term(200) == x.rows[0].word() && board.term(201) == x.rows[1].word() && counted(board, 150) == 1
+}
+
+// Is what `b` has from byte 1 to `end` one line of term `id`? If so, it is an
+// application of `f` to `a`. Nothing is known of the two.
+priv fn one_application(board: Board, b: [u8], end: u64, id: u64, f: u64, a: u64) -> bool {
+    let x = read_lines(b, end, id, 1, board)
+    if !x.r.regular { return false }
+    assert x.r.count == 1 && x.r.open == 1 && x.r.rest == [0]
+    assert same_row(x.rows[0], Row { tag: .App, first: f.to_u32(), payload: a.to_u32(), bits: 0, packed: 0 })
+    true
 }
 
 test "each application layout checks its whole line before adding a term" {
-    let counts: [u8; 1] = [0]
-    let shapes = app_shapes()
+    let board = wide_board()
     let id: u64 = 199999999
     let a: u64 = 123456789
-    for i in 0..9 {
+    for _ in 0..9 {
         let f: u64 = 170590804
-        for j in 0..9 {
-            let text = "{\"app\":{\"arg\":$a,\"fn\":$f},\"ie\":$id}\n"
-            let line: Vec<u8> = []
-            for _ in 0..2 * i + j { line.push(32) }
-            let start = line.len()
-            line.push_str(text)
+        for _ in 0..9 {
+            let line: Vec<u8> = [10]
+            line.push_str("{\"app\":{\"arg\":$a,\"fn\":$f},\"ie\":$id}\n")
             let end = line.len()
-            for _ in 0..SPAN { line.push(32) }
-            let r = Rows { first_node: id, uses: [0] }
-            let next = Next { seen: Vec.filled(SEEN, NONE) }
-            let seed = Rows { first_node: id - 1 }
-            add(mut seed, mut next, mut counts, .Sort(0))
+            // Enough text behind it for the line to be read at once.
+            for _ in 0..FAR { line.push(32) }
             // A bad byte cannot select another layout to escape the check.
-            let at = start
-            for k in start..end {
+            for k in 1..end {
                 let old = line[k]
                 for bad in [255u8, 32, 44, 10] {
                     if bad == old { continue }
                     line[k] = bad
-                    assert !application_at(mut r, mut next, mut counts, line.view_of(), mut at, shapes.view_of())
+                    assert !one_application(board, line.view_of(), end, id, f, a)
                 }
                 line[k] = old
             }
-            assert at == start && next.id == id && r.nodes.is_empty() && r.outside.is_empty()
-            assert application_at(mut r, mut next, mut counts, line.view_of(), mut at, shapes.view_of())
-            assert at == end && next.id == id + 1 && r.nodes == [(f.to_u32(), a.to_u32())] && r.extra.is_empty()
+            assert one_application(board, line.view_of(), end, id, f, a)
             f = f / 10
         }
         a = a / 10
     }
 }
 
-test "application layout limits defer to the ordinary reader" {
-    let counts: [u8; 1] = [0]
-    let shapes = app_shapes()
-    let next = Next { seen: Vec.filled(SEEN, NONE) }
-    let id: u64 = 300000000
-    let seed = Rows { first_node: id - 1 }
-    add(mut seed, mut next, mut counts, .Sort(0))
-    let r = Rows { first_node: id, uses: [0] }
-    for arg in ["", "01", "000000001", "200000001", "300000000", "1000000000"] {
-        let b: Vec<u8> = []
+test "a number that is no earlier term or not written as usual is an error" {
+    let board = wide_board()
+    let id: u64 = 180000000
+    for arg in ["", "01", "000000001", "180000000", "180000001", "200000001", "1000000000", "99999999999"] {
+        let b: Vec<u8> = [10]
         b.push_str("{\"app\":{\"arg\":$arg,\"fn\":1},\"ie\":$id}\n")
-        for _ in 0..SPAN { b.push(32) }
-        let at: u64 = 0
-        assert !application_at(mut r, mut next, mut counts, b.view_of(), mut at, shapes.view_of())
-        assert at == 0 && next.id == id && r.nodes.is_empty()
+        let end = b.len()
+        for _ in 0..FAR { b.push(32) }
+        assert !one_application(board, b.view_of(), end, id, 1, 0)
     }
 }
 
-test "outside references survive hits and collisions in one slot" {
-    let counts: [u8; 1] = [0]
-    let next = Next { seen: Vec.filled(SEEN, NONE) }
-    let r = Rows { first_node: BIG.to_u64() - 1 }
-    let a = BIG - 2
-    let b = a - SEEN.to_u32()
-    for t in [a, a, a, b, b, b, a, b] { count(mut r, mut next, mut counts, t) }
-    assert r.outside == [a, a, b, b, a, b]
+// Is this row, up to the counts of uses and the place of a long mask, that of
+// term `id` in the store?
+priv fn same_as_strict(x: Row, board: Board, s: Store, id: u32) -> bool {
+    let z = s.rows[id.to_u64()]
+    let uses: u16 = ONE_USE | MORE_USES
+    let w = x.word()
+    x.tag == z.tag && x.first == z.first && x.payload == z.payload && x.args == z.args && (x.packed | uses) == (z.packed | uses)
+        && board.mask(w) == s.mask_of(z) && board.flags(w) == s.flags_at(id.to_u64())
+}
+
+test "two known parts give the row that the strict reader makes" {
+    let board = board_of(400)
+    // The size of a head with and without IF_STUCK, arguments, a mask and
+    // levels, around all limits. Then variables, and masks that are long.
+    let known: Vec<Row> = []
+    for size in [1u16, 2, 2047, 2048, 4093, 4094, 4097, 6144, 8190, 8191] {
+        for args in [0u8, 1, 253, 254, 255] {
+            let k = known.len().to_u32()
+            known.push(Row { tag: .App, first: 0, payload: 0, bits: (k * 40503) % BIG, packed: size | (if k % 3 == 0 { LEVELS_BIT } else { 0u16 }), args })
+        }
+    }
+    for v in [0u32, 1, 30, 62, 63] { known.push(Row { tag: .Var, first: v, payload: as_argument(known.len().to_u32(), v), bits: if v < 31 { 1u32 << v } else { BIG }, packed: 1 }) }
+    board.upper[0].store(1u64 << 40, .Relaxed)
+    board.upper[1].store(41, .Relaxed)
+    // Long masks: some part of others, some with more variables than have a
+    // bit, with levels and without.
+    let far: u64 = 9223372036854775808
+    let one: u64 = 1
+    for (mask, range) in [(one << 40, 41u32), ((one << 40) | 32, 41), ((one << 40) | 33, 41), ((one << 50) | (one << 40) | 32, 51), (far, 64), (far, 70), (far | 1, 90), (one << 31, 32)] {
+        for levels in [0u32, HAS_LEVELS] {
+            let k = known.len()
+            board.upper[2 * k].store(mask, .Relaxed)
+            board.upper[2 * k + 1].store((range | levels).to_u64(), .Relaxed)
+            known.push(Row { tag: .App, first: 0, payload: 0, bits: BIG | k.to_u32(), packed: 7 | (if levels != 0 { LEVELS_BIT } else { 0u16 }), args: 3 })
+        }
+    }
+    for i in 0..known.len() { board.tell(i, known[i].word()) }
+    let s = Store.new(false)
+    s.slots = []
+    s.rows = known.clone()
+    s.upper = []
+    for i in 0..2 * known.len() { s.upper.push(std.sync.Atomic.new(board.upper[i].load(.Relaxed))) }
+    for f in 0..known.len() {
+        for a in 0..known.len() {
+            let b: Vec<u8> = [10]
+            b.push_str("{\"app\":{\"arg\":$a,\"fn\":$f},\"ie\":300}\n")
+            b.push_str("{\"ie\":301,\"lam\":{\"binderInfo\":\"default\",\"body\":$a,\"name\":1,\"type\":$f}}\n")
+            b.push_str("{\"forallE\":{\"binderInfo\":\"implicit\",\"body\":$a,\"name\":1,\"type\":$f},\"ie\":302}\n")
+            let end = b.len()
+            for _ in 0..FAR { b.push(32) }
+            let x = read_lines(b.view_of(), end, 300, 3, board)
+            assert x.r.regular && x.r.count == 3 && x.r.open == 0
+            let (u, v) = (f.to_u32(), a.to_u32())
+            for (i, node) in [(0u64, Node.App(u, v)), (1, Node.Lam(u, v)), (2, Node.Pi(u, v))] {
+                let id = try { s.append(node)? } catch { Problem { .. } => { assert false; return } }
+                assert same_as_strict(x.rows[i], board, s, id)
+                assert board.term(300 + i.to_u32()) == x.rows[i].word()
+                board.tell(300 + i, 0)
+            }
+        }
+    }
 }
 
 test "both operands agree with the printed numbers at every pair of widths" {
-    let counts: [u8; 1] = [0]
-    let shapes = app_shapes()
+    let board = wide_board()
     let numbers = [0u32, 1, 9, 10, 23, 99, 100, 321, 999, 1234, 56789, 987654,
                    1000000, 3456701, 10000000, 56789321, 99999999, 100000000, 123456789, 199999999]
     for a in numbers {
         for f in numbers {
-            let next = Next { seen: Vec.filled(SEEN, NONE) }
-            let r = Rows { first_node: 200000000 }
-            let seed = Rows { first_node: 199999999 }
-            add(mut seed, mut next, mut counts, .Sort(0))
-            let b: Vec<u8> = []
+            let b: Vec<u8> = [10]
             b.push_str("{\"app\":{\"arg\":$a,\"fn\":$f},\"ie\":200000000}\n")
-            let n = b.len()
-            b.push_str("abcdefghijklmnopqrstuvwxyzABCDEFGHIJKLMNOPQRSTUVWXYZ")
-            let at = 0u64
-            assert application_at(mut r, mut next, mut counts, b.view_of(), mut at, shapes.view_of())
-            assert at == n && r.nodes.len() == 1 && r.nodes[0] == (f, a)
+            let end = b.len()
+            for i in 0..FAR { b.push((65 + i % 26).to_u8()) }
+            assert one_application(board, b.view_of(), end, 200000000, f.to_u64(), a.to_u64())
         }
     }
 }

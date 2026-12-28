@@ -1,29 +1,48 @@
 namespace blean.kernel
 
 // Reads what lean4export writes, and only that: its exact spacing and key
-// order, ids counting up from the first, no term, name or level twice.
-// Chunks are parsed side by side and joined in file order, so ids need no
-// translation. A file that differs in any way is left to `load`. The file is
-// read in pieces and never held whole.
+// order, ids counting up from the first, no term, name or level twice. A file
+// that differs in any way is left to `load`.
+//
+// The last term tells how many there are, so the table of terms can be made
+// at once. It is filled in blocks, each by one thread, which reads the part of
+// the file with those terms. Names, levels and declarations go to a thread that
+// takes them block by block, in the order of the file.
+priv const TERMS: u64 = 32768
+// Terms that may be added at the end later without moving the table.
+priv const SPARE: u64 = 1024
+// The distance of the places where the file is looked at first.
 priv const CHUNK: u64 = 2097152
 
+// What was read of a block, except for the rows, which are in the table.
 pub struct Rows {
     index: u64 = 0,
     regular: bool = true,
-    // Applications travel as an operand pair. Their ids never reach
-    // BIG. An escape refers to another kind, carried alongside.
-    nodes: Vec<(u32, u32)> = [],
-    extra: Vec<Node> = [],
-    first_node: u64 = 0,
-    // References to each node from this chunk, stopping at two, and the
-    // references to nodes of earlier chunks.
-    uses: Vec<u8> = [],
-    outside: Vec<u32> = [],
+    // The id of its first term, and how many it has so far.
+    first: u64 = 0,
+    count: u64 = 0,
+    // The first `open` of `rest` are rows that are not complete. There is room
+    // for all. The first `tried` of them have a part that was not known when it
+    // was asked for.
+    rest: Vec<u32> = [],
+    open: u64 = 0,
+    tried: u64 = 0,
+    // Levels likewise: where such a line goes on after its id, where it ends,
+    // and the id.
+    late: Vec<(u64, u64, u64)> = [],
+    // How many long masks its terms have so far.
+    wide: u64 = 0,
+    // Rows that name a list, a number, a string or two operands as this block
+    // numbers them.
+    own: Vec<u32> = [],
+    details: Vec<(u32, u32)> = [],
+    // Each name with its hash, for the thread that indexes them.
     names: Vec<Component> = [],
+    hashes: Vec<u64> = [],
     first_name: u64 = 0,
     levels: u64 = 0,
     first_level: u64 = 0,
-    // Names and levels that must exist before this chunk.
+    // Names and levels that must exist before this block.
     need_names: u64 = 0,
     need_levels: u64 = 0,
     // The lists of levels in its constants. A line's own is made in `items`.
@@ -37,28 +56,115 @@ pub struct Rows {
     text: std.bytes.Bytes = std.bytes.Bytes.new(),
 }
 
+// What the threads that read the file tell each other about its terms and
+// levels, by id. Each entry is written by the thread that has the line, says
+// all by itself and stays as it is. So it does not matter when another thread
+// sees it. Until then it is 0, and what depends on it waits for the end of
+// that other block.
+pub struct Board {
+    // Terms in a block.
+    block: u64,
+    // See Row.word. Two bits of it count the references from other blocks, as
+    // `packed` counts those from the same one.
+    terms: Vec<std.sync.Atomic<u64>>,
+    // 1 is a level without parameters and 2 one with some.
+    levels: Vec<std.sync.Atomic<u32>>,
+    // See Store.upper. Every term has room for a mask, and those of a block
+    // take the first ones there. No memory stands behind the others.
+    upper: Vec<std.sync.Atomic<u64>>,
+    // Each opens when its block is complete.
+    done: Vec<std.sync.Latch>,
+    // 1 once the file has turned out not to be regular.
+    stop: std.sync.Atomic<u32>,
+}
+
+pub fn Board.new(terms: u64, levels: u64, block: u64) -> Board {
+    let b = Board {
+        block, terms: Vec.zeroed_atomic_u64(terms), levels: Vec.zeroed_atomic_u32(levels + 1),
+        upper: Vec.zeroed_atomic_u64(2 * (terms + SPARE)), done: [], stop: std.sync.Atomic.new(0u32),
+    }
+    for _ in 0..(terms + block - 1) / block { b.done.push(std.sync.Latch.new(1)) }
+    b.levels[0].store(1, .Relaxed)
+    b
+}
+
+// Give the words of the terms in block `k` their memory. Later blocks look at
+// them, maybe before anything is there, and see `zeros` for why each page must
+// be written to first. So this comes before that block may start.
+priv fn Board.prepare(b: Board, k: u64) {
+    let i = k * b.block
+    let end = std.num.min(i + b.block, b.terms.len())
+    while i < end { b.terms[i].store(0, .Relaxed); i += PAGE / 8 }
+}
+
+priv const ONCE: u64 = 35184372088832
+priv const TWICE: u64 = 70368744177664
+
+// What is known of term `t`, or 0.
+@inline(always)
+pub fn Board.term(b: Board, t: u32) -> u64 {
+    if t.to_u64() < b.terms.len() { b.terms[t.to_u64()].load(.Acquire) } else { 0 }
+}
+
+@inline(always)
+pub fn Board.tell(b: Board, id: u64, word: u64) {
+    if id < b.terms.len() { b.terms[id].store(word, .Release) }
+}
+
+priv fn Board.level(b: Board, l: u32) -> u32 {
+    if l.to_u64() < b.levels.len() { b.levels[l.to_u64()].load(.Acquire) } else { 0 }
+}
+
+// The variables that a term uses, from its word, and its flags.
+pub fn Board.mask(b: Board, x: u64) -> u64 {
+    let bits = x.to_u32()
+    if bits >= BIG { (bits - BIG).to_u64() } else { b.upper[2 * bits.to_u64()].load(.Relaxed) }
+}
+
+pub fn Board.flags(b: Board, x: u64) -> u32 {
+    let bits = x.to_u32()
+    if bits < BIG { return b.upper[2 * bits.to_u64() + 1].load(.Relaxed).to_u32() }
+    ((x >> 16).to_u32() & HAS_LEVELS) | (32 - (bits - BIG).leading_zeros())
+}
+
+// Count a reference to `t`, of which `x` is the word, with two bits: none, one
+// and more. The first term of the block is `first`.
+@inline(always)
+@overflow(wrap)
+priv fn refer(first: u64, mut out: [Row], words: [std.sync.Atomic<u64>], t: u64, x: u64) {
+    let i = t - first
+    if i < out.len() {
+        // The next count, unless it was three, which goes on to none.
+        let p = out[i].packed
+        out[i].packed = p | ((p + ONE_USE) & (ONE_USE | MORE_USES))
+    } else if (x & TWICE) == 0 {
+        // Another block. Only the first two references to each term get here.
+        if (words[t].fetch_or(ONCE, .Relaxed) & ONCE) != 0 { let _ = words[t].fetch_or(TWICE, .Relaxed) }
+    }
+}
+
 // The id of the next term as text. Ids count up, so it is known beforehand,
 // and what a line says there is compared and not read.
-priv struct Next {
+@derive(Copy)
+pub struct Next {
     // How the line of an application, a function type, a constant or a
     // variable ends: `},"ie":`, the id, a brace and a newline. `care` has all
     // bits set where that counts, and `head` in the part from the quote to the
-    // id. Before the first id of a chunk they fit no text.
+    // id. Until `set` they fit no text.
     tail: simd<u8, 32> = std.simd.u8x32.splat(1),
     care: simd<u8, 32> = std.simd.u8x32.splat(0),
     head: simd<u8, 32> = std.simd.u8x32.splat(255),
     size: u64 = 0,
-    // The id itself, or 0 before the first.
-    id: u64 = 0,
-    // What to add for the id after it, up to `turn`. There the last digit goes
+    // What to add for the id after it. After `ones` of them the last digit goes
     // from nine to zero, and `tens` times that changes only the digit before.
+    // Then comes one with two zeros at its end, and `hundreds` times that
+    // changes only the third digit.
     one: simd<u8, 32> = std.simd.u8x32.splat(0),
     ten: simd<u8, 32> = std.simd.u8x32.splat(0),
     hundred: simd<u8, 32> = std.simd.u8x32.splat(0),
-    hundreds: u64 = 0,
-    turn: u64 = 1,
+    ones: u64 = 0,
     tens: u64 = 0,
-    seen: Vec<u32> = [],
+    hundreds: u64 = 0,
 }
 
 // Write it afresh for `id`.
@@ -90,34 +196,24 @@ priv fn Next.set(mut x: Next, id: u64) {
     x.hundred = std.simd.u8x32.from_array(hundred)
     x.hundreds = if m > 2 { 9 - (id / 100) % 10 } else { 0 }
     x.size = 9 + m
-    x.id = id
-    x.turn = id + 10 - id % 10
+    x.ones = 10 - id % 10
     x.tens = if m > 1 { 9 - (id / 10) % 10 } else { 0 }
 }
 
-// Go on to `id`, the first of the chunk or one with a zero at its end.
+// The same for `id`, which has two zeros at its end.
 @inline(never)
-priv fn Next.turn_digit(mut x: Next, id: u64) {
-    if x.tens == 0 {
-        if x.hundreds == 0 { x.set(id); return }
-        x.hundreds -= 1
-        x.tens = 9
-        x.id = id
-        x.turn += 10
-        x.tail = std.simd.u8x32.wrapping_add(x.tail, x.hundred)
-        return
-    }
-    x.tens -= 1
-    x.id = id
-    x.turn += 10
-    x.tail = std.simd.u8x32.wrapping_add(x.tail, x.ten)
+pub fn Next.hundredth(mut x: Next, id: u64) {
+    if x.hundreds == 0 { x.set(id); return }
+    x.hundreds -= 1
+    x.tens = 9
+    x.ones = 10
+    x.tail = std.simd.u8x32.wrapping_add(x.tail, x.hundred)
 }
 
-// Is the ending at `p`? This looks at 32 bytes from there.
+// How the text at `p` differs from the ending, or all zeros. This looks at 32
+// bytes.
 @inline(always)
-priv fn Next.ends(x: Next, b: [u8], p: u64) -> bool {
-    ((std.simd.u8x32.load_slice(b, p) & x.care) == x.tail).all()
-}
+priv fn Next.other_than(x: Next, b: [u8], p: u64) -> simd<u8, 32> { (std.simd.u8x32.load_slice(b, p) & x.care) ^ x.tail }
 
 // Is `{"ie":` and the id behind `p`, where the line before ends? The brace is
 // for the caller to look at, since `tail` has another there.
@@ -126,52 +222,198 @@ priv fn Next.starts(x: Next, b: [u8], p: u64) -> bool {
     (((std.simd.u8x32.load_slice(b, p) ^ x.tail) & x.head) == std.simd.u8x32.splat(0)).all()
 }
 
-// Count a reference to `t` with two bits: none, one and more. For the terms of
-// this chunk `uses` has room.
-@inline(always)
-@overflow(wrap)
-priv fn count(mut r: Rows, mut next: Next, mut counts: [u8], t: u32) {
-    let i = t.to_u64().wrapping_sub(r.first_node)
-    if i < counts.len() { counts[i] = (2 * counts[i] + 1) & 3; return }
-    // Each slot remembers one earlier id and sets its high bit after
-    // the second use. A collision can only send extra references to
-    // the builder, which also stops counting at two. An operand must
-    // precede its parent, so its id plus the bit can never equal NONE.
-    let j = t.to_u64() & (SEEN - 1)
-    let last = next.seen[j]
-    if last == (t | BIG) { return }
-    next.seen[j] = if last == t { t | BIG } else { t }
-    r.outside.push(t)
+priv fn next_from(id: u64) -> Next {
+    let x = Next {}
+    x.set(id)
+    x
 }
 
-priv const SEEN: u64 = 8192
-
-// Add a term, and go on to the next id.
+// Go on to the next id. False if that has two zeros at its end and `hundredth`
+// has to do it.
 @inline(always)
 @overflow(wrap)
-priv fn add(mut r: Rows, mut next: Next, mut counts: [u8], node: Node) {
-    match node {
-        .App(a, b) | .Lam(a, b) | .Pi(a, b) => { count(mut r, mut next, mut counts, a); count(mut r, mut next, mut counts, b) },
-        .Let(a, b, c) | .Have(a, b, c) => { count(mut r, mut next, mut counts, a); count(mut r, mut next, mut counts, b); count(mut r, mut next, mut counts, c) },
-        .Proj(_, _, e) => { count(mut r, mut next, mut counts, e) },
+pub fn Next.step(mut x: Next) -> bool {
+    x.ones -= 1
+    if x.ones != 0 { x.tail = std.simd.u8x32.wrapping_add(x.tail, x.one); return true }
+    if x.tens == 0 { return false }
+    x.tens -= 1
+    x.ones = 10
+    x.tail = std.simd.u8x32.wrapping_add(x.tail, x.ten)
+    true
+}
+
+// Add a row that has only its operands so far. None may be open and not tried.
+@inline(never)
+priv fn add_row(mut r: Rows, mut out: [Row], board: Board, row: Row) {
+    let i = r.count
+    out[i] = row
+    if !complete(mut r, mut out, board, i) { r.rest[r.open] = i.to_u32(); r.open += 1; r.tried = r.open }
+    r.count = i + 1
+}
+
+// Complete the rows that the loop over the lines has put aside, in their order,
+// as far as their parts are known now. All are applications, functions or
+// function types.
+@inline(never)
+priv fn catch_up(mut r: Rows, mut out: [Row], board: Board) {
+    let kept = r.tried
+    for k in r.tried..r.open {
+        let i = r.rest[k]
+        if !complete_pair(mut r, mut out, board, i.to_u64()) { r.rest[kept] = i; kept += 1 }
+    }
+    r.open = kept
+    r.tried = kept
+}
+
+// Complete row `i`, an application, a function or a function type. False if a
+// part is not known yet.
+@inline(always)
+priv fn complete_pair(mut r: Rows, mut out: [Row], board: Board, i: u64) -> bool {
+    let row = out[i]
+    let words = board.terms.view_of()
+    let (a, b) = (row.first.to_u64(), row.payload.to_u64())
+    let (x, y) = (words[a].load(.Acquire), words[b].load(.Acquire))
+    if x == 0 || y == 0 { return false }
+    let own = words[r.first..r.first + out.len()]
+    if combine(mut out, words, own, r.first, i, row.tag, a, b, x, y) { return true }
+    // One mask is long. An application can share it if it has the same mask and
+    // the same flags.
+    let (m, n) = (board.mask(x), board.mask(y))
+    let (p, q) = (board.flags(x), board.flags(y))
+    let low: u32 = 0
+    if row.tag == .App {
+        let flags = flags_of(.App(row.first, row.payload), p, q, 0)
+        low = if x.to_u32() < BIG && (m | n) == m && flags == p { x.to_u32() }
+            else if y.to_u32() < BIG && (m | n) == n && flags == q { y.to_u32() }
+            else { long(mut r, board, m | n, flags) ^ BIG }
+    } else { low = long(mut r, board, m | under(n, q), flags_of(.Lam(row.first, row.payload), p, q, 0)) ^ BIG }
+    put_row(mut out, words, own, r.first, i, row.tag, a, b, x, y, low)
+    true
+}
+
+// Add a term of any kind.
+priv fn add(mut r: Rows, id: u64, mut out: [Row], board: Board, node: Node) fails { Irregular } {
+    if r.count >= out.len() { fail Irregular {} }
+    let i = r.count.to_u32()
+    let (tag, first, payload): (Form, u32, u32) = match node {
+        .App(a, b) => (.App, a, b),
+        .Lam(a, b) => (.Lam, a, b),
+        .Pi(a, b) => (.Pi, a, b),
+        .Var(v) => (.Var, v, as_argument(id.to_u32(), v)),
+        .Sort(l) => (.Sort, l, 0),
+        .Const(n, us) => { if us != 0 { r.own.push(i) }; (.Const, n, us) },
+        .Let(a, b, c) | .Have(a, b, c) | .Proj(a, b, c) => {
+            r.own.push(i)
+            r.details.push((a, b))
+            let tag = match node { .Let(_, _, _) => Form.Let, .Have(_, _, _) => Form.Have, _ => Form.Proj }
+            (tag, r.details.len().to_u32() - 1, c)
+        },
+        .Nat(n) => { if n >= BIG { r.own.push(i) }; (.Nat, n, 0) },
+        .Str(n) => { r.own.push(i); (.Str, n, 0) },
+        _ => { fail Irregular {} },
+    }
+    add_row(mut r, mut out, board, Row { tag, first, payload, bits: 0, packed: 0 })
+}
+
+// Complete row `i` from what is known of its parts and tell the others about
+// it. False if a part is not known yet.
+priv fn complete(mut r: Rows, mut out: [Row], board: Board, i: u64) -> bool {
+    let row = out[i]
+    let (a, b) = (row.first, row.payload)
+    let flags: u32 = 0
+    let mask: u64 = 0
+    let one: u64 = 1
+    let size: u16 = 1
+    match row.tag {
+        .App | .Lam | .Pi => { return complete_pair(mut r, mut out, board, i) },
+        .Let | .Have => {
+            let (t, v) = r.details[a.to_u64()]
+            let (x, y, z) = (board.term(t), board.term(v), board.term(b))
+            if x == 0 || y == 0 || z == 0 { return false }
+            refer(r.first, mut out, board.terms.view_of(), t.to_u64(), x)
+            refer(r.first, mut out, board.terms.view_of(), v.to_u64(), y)
+            refer(r.first, mut out, board.terms.view_of(), b.to_u64(), z)
+            flags = flags_of(.Let(t, v, b), board.flags(x), board.flags(y), board.flags(z))
+            mask = board.mask(x) | board.mask(y) | under(board.mask(z), board.flags(z))
+        },
+        .Proj => {
+            let x = board.term(b)
+            if x == 0 { return false }
+            refer(r.first, mut out, board.terms.view_of(), b.to_u64(), x)
+            flags = board.flags(x)
+            mask = board.mask(x)
+            // Built together with what it is taken from.
+            size = plain_together(1, ((x >> 32) & 8191).to_u32())
+        },
+        .Var => {
+            flags = a + 1
+            mask = one << std.num.min(a, 63).to_u64()
+        },
+        .Sort => {
+            let known = board.level(a)
+            if known == 0 { return false }
+            if known == 2 { flags = HAS_LEVELS }
+        },
+        .Const => {
+            for l in r.lists.at(b) {
+                let known = board.level(l)
+                if known == 0 { return false }
+                if known == 2 { flags = HAS_LEVELS }
+            }
+        },
         _ => {},
     }
-    let raw = match node {
-        .App(a, b) => (a, b),
-        .Lam(a, b) => (a | BIG, b),
-        .Pi(a, b) => (a, b | BIG),
-        _ => {
-            let j = r.extra.len().to_u32()
-            r.extra.push(node)
-            (BIG, BIG | j)
-        },
-    }
-    r.nodes.push(raw)
-    let id = next.id + 1
-    if id == next.turn { next.turn_digit(r.first_node + r.nodes.len()); return }
-    next.id = id
-    next.tail = std.simd.u8x32.wrapping_add(next.tail, next.one)
+    row.bits = long(mut r, board, mask, flags)
+    row.packed = ((flags >> 16).to_u16() & LEVELS_BIT) | size
+    out[i] = row
+    board.tell(r.first + i, row.word())
+    true
 }
+
+// The bits of a row for a mask. A long one goes to the table.
+priv fn long(mut r: Rows, board: Board, mask: u64, flags: u32) -> u32 {
+    if mask < BIG.to_u64() { return mask.to_u32() }
+    let id = r.first + r.wide
+    r.wide += 1
+    board.upper[2 * id].store(mask, .Relaxed)
+    board.upper[2 * id + 1].store(flags.to_u64(), .Relaxed)
+    BIG | id.to_u32()
+}
+
+// Complete what had to wait for other blocks. Those before this one are all
+// being read or done, and the first of them waits for no other.
+priv fn settle(mut r: Rows, mut out: [Row], board: Board, b: [u8]) fails { Irregular } {
+    if !r.late.is_empty() { wait_before(r, board) }
+    for (from, to, n) in std.mem.take(mut r.late) {
+        let known = level_line(board, b[0..to], from, n)?
+        if known == 0 { fail Irregular {} }
+        board.levels[n].store(known, .Release)
+    }
+    for k in 0..r.open {
+        let i = r.rest[k]
+        let row = out[i.to_u64()]
+        if complete(mut r, mut out, board, i.to_u64()) { continue }
+        match row.tag {
+            .App | .Lam | .Pi => { wait_for(r, board, row.first); wait_for(r, board, row.payload) },
+            .Let | .Have => {
+                let (t, v) = r.details[row.first.to_u64()]
+                wait_for(r, board, t)
+                wait_for(r, board, v)
+                wait_for(r, board, row.payload)
+            },
+            .Proj => { wait_for(r, board, row.payload) },
+            _ => { wait_before(r, board) },
+        }
+        if !complete(mut r, mut out, board, i.to_u64()) { fail Irregular {} }
+    }
+}
+
+priv fn wait_for(r: Rows, board: Board, t: u32) {
+    let k = t.to_u64() / board.block
+    if k < r.index { board.done[k].wait() }
+}
+
+priv fn wait_before(r: Rows, board: Board) { for k in 0..r.index { board.done[k].wait() } }
 
 @derive(Copy)
 pub struct Other { from: u64, to: u64, nodes: u64, names: u64, levels: u64 }
@@ -253,13 +495,10 @@ priv fn level_ref(mut r: Rows, b: [u8], mut p: u64) -> u32 fails { Irregular } {
     n.to_u32()
 }
 
-// The next term's id, which must follow the last one's.
+// The next term's id, which must be `id`.
 @inline
-priv fn term_id(mut r: Rows, b: [u8], mut p: u64) -> u64 fails { Irregular } {
-    let n = digits(b, mut p)?
-    if n >= 2147483648 { fail Irregular {} }
-    if r.nodes.is_empty() { r.first_node = n } else if n != r.first_node + r.nodes.len() { fail Irregular {} }
-    n
+priv fn term_id(id: u64, b: [u8], mut p: u64) fails { Irregular } {
+    if digits(b, mut p)? != id { fail Irregular {} }
 }
 
 @inline
@@ -351,14 +590,14 @@ priv fn app_shape(i: u64, j: u64) -> AppShape {
     }
     AppShape {
         low: std.simd.u8x32.from_array(low), span: std.simd.u8x32.from_array(span),
-        order: std.simd.u8x32.from_array(order), f_end: 20 + i + j,
+        order: std.simd.u8x32.from_array(order), f_end: 12 + i + j,
         a_base: if i == 9 { 100000000 } else { 0 },
         f_base: if j == 9 { 100000000 } else { 0 },
     }
 }
 
-priv fn app_shapes() -> Vec<AppShape> {
-    let shapes = Vec.filled(256, app_shape(1, 1))
+priv fn app_shapes() -> [AppShape; 256] {
+    let shapes: [AppShape; 256] = [app_shape(1, 1); 256]
     for i in 1u64..10 {
         for j in 1u64..10 {
             let commas = (1u32 << (6 + i).to_u32()) | (1u32 << (13 + i + j).to_u32())
@@ -387,28 +626,6 @@ priv fn operands(text: simd<u8, 32>, order: simd<u8, 32>) -> (u64, u64) {
     (out[0].to_u64(), out[1].to_u64())
 }
 
-priv const SPAN: u64 = 72
-
-@inline(always)
-@overflow(wrap)
-priv fn application_at(mut r: Rows, mut next: Next, mut counts: [u8], b: [u8], mut at: u64, shapes: [AppShape]) -> bool {
-    let l = b[at..at + SPAN]
-    if !eight(l, 0, "{\"app\":{") { return false }
-    let text = std.simd.u8x32.load_slice(l, 8)
-    let commas = (text == std.simd.u8x32.splat(44)).bitmask()
-    let shape = shapes[app_index(commas)]
-    let delta = std.simd.u8x32.wrapping_sub(text, shape.low)
-    // Both numbers are inside text. The suffix fits in SPAN.
-    let fe = ((shape.f_end - 8) & 31) + 8
-    if !(delta <= shape.span).all() || !next.ends(l, fe) { return false }
-    let (lo, hi) = operands(text, shape.order)
-    let (a, f) = (shape.a_base + lo, shape.f_base + hi)
-    if std.num.max(a, f) >= next.id { return false }
-    at += fe + next.size
-    add(mut r, mut next, mut counts, .App(f.to_u32(), a.to_u32()))
-    true
-}
-
 // Read up to eight digits at `p` and go behind them. What the caller then
 // expects there shows that the number had no more. Without a digit, or with a
 // zero in front of others, the result is ABSENT, which is no id.
@@ -432,70 +649,55 @@ priv const ABSENT: u64 = 9223372036854775807
 // all of its text, or for the second the text before its id and 32 more.
 priv const FAR: u64 = 136
 
-// Read the line of a function or a function type at `at` at once, or return
-// false as above.
+// Complete row `i` with the parts `a` and `b`, of which `x` and `y` are the
+// words, and tell the others. False if one is not known or takes more than this.
 @inline(always)
 @overflow(wrap)
-priv fn binder_at(mut r: Rows, mut next: Next, mut counts: [u8], b: [u8], mut at: u64) -> bool {
-    let l = b[at - 1..at + FAR]
-    let p: u64 = 27
-    let lam = l[1] == 123 && next.starts(l, 0)
-    if lam {
-        p = next.size - 2
-        if !eight(l, p, ",\"lam\":{") || !eight(l, p + 8, "\"binderI") || !eight(l, p + 14, "rInfo\":\"") { return false }
-        p += 22
-    } else if !eight(l, 1, "{\"forall") || !eight(l, 9, "E\":{\"bin") || !eight(l, 17, "derInfo\"") || !eight(l, 19, "rInfo\":\"") {
-        return false
-    }
-    if eight(l, p, "default\"") { p += 8 }
-    else if eight(l, p, "implicit") && l[p + 8] == 34 { p += 9 }
-    else if eight(l, p, "instImpl") && eight(l, p + 5, "mplicit\"") { p += 13 }
-    else { return false }
-    if !eight(l, p, ",\"body\":") { return false }
-    p += 8
-    let c = short(l, mut p)
-    if !eight(l, p, ",\"name\":") { return false }
-    p += 8
-    let v = short(l, mut p)
-    if !eight(l, p, ",\"type\":") { return false }
-    p += 8
-    let a = short(l, mut p)
-    if std.num.max(a, c) >= next.id || v == ABSENT { return false }
-    if lam {
-        if l[p] != 125 || l[p + 1] != 125 || l[p + 2] != 10 { return false }
-        p += 3
-    } else {
-        if !next.ends(l, p) { return false }
-        p += next.size
-    }
-    if r.names.is_empty() { r.need_names = std.num.max(r.need_names, v + 1) }
-    else if v >= r.first_name + r.names.len() { return false }
-    at += p - 1
-    add(mut r, mut next, mut counts, if lam { Node.Lam(a.to_u32(), c.to_u32()) } else { Node.Pi(a.to_u32(), c.to_u32()) })
+priv fn combine(mut out: [Row], words: [std.sync.Atomic<u64>], own: [std.sync.Atomic<u64>], first: u64, i: u64, tag: Form, a: u64, b: u64, x: u64, y: u64) -> bool {
+    if (x.to_u32() & y.to_u32()) < BIG { return false }
+    let low = x.to_u32() | (if tag == .App { y.to_u32() } else { (y.to_u32() ^ BIG) >> 1 })
+    put_row(mut out, words, own, first, i, tag, a, b, x, y, low)
     true
 }
 
+// The same with the lower half of its word at hand.
+@inline(always)
+@overflow(wrap)
+priv fn put_row(mut out: [Row], words: [std.sync.Atomic<u64>], own: [std.sync.Atomic<u64>], first: u64, i: u64, tag: Form, a: u64, b: u64, x: u64, y: u64, low: u32) {
+    let app = tag == .App
+    let h = if app { joined((x >> 32).to_u32(), (y >> 32).to_u32()) } else { bound((x >> 32).to_u32(), (y >> 32).to_u32()) }
+    refer(first, mut out, words, a, x)
+    refer(first, mut out, words, b, y)
+    out[i] = if app {
+        Row {
+            tag, first: a.to_u32(), payload: b.to_u32() | ((y >> 32).to_u32() & 4261412864),
+            bits: low ^ BIG, packed: h.to_u16(), args: (h >> 16).to_u8(),
+        }
+    } else { Row { tag, first: a.to_u32(), payload: b.to_u32(), bits: low ^ BIG, packed: h.to_u16() & 32769 } }
+    own[i].store((h.to_u64() << 32) | low.to_u64(), .Release)
+}
+
 @inline(never)
-priv fn application_line(mut r: Rows, mut next: Next, mut counts: [u8], b: [u8], mut p: u64) fails { Irregular } {
+priv fn application_line(mut r: Rows, id: u64, mut out: [Row], board: Board, b: [u8], mut p: u64) fails { Irregular } {
     p += 14
     let a = digits(b, mut p)?
     word(b, mut p, ",\"fn\":")?
     let f = digits(b, mut p)?
     word(b, mut p, "},\"ie\":")?
-    let id = term_id(mut r, b, mut p)?
+    term_id(id, b, mut p)?
     word(b, mut p, "}")?
-    add(mut r, mut next, mut counts, .App(below(f, id)?, below(a, id)?))
+    add(mut r, id, mut out, board, .App(below(f, id)?, below(a, id)?))?
 }
 
 // A line of any other form.
 @inline
-priv fn parse_line(mut r: Rows, mut next: Next, mut counts: [u8], b: [u8], from: u64, to: u64) fails { Irregular, Problem } {
+priv fn parse_line(mut r: Rows, id: u64, mut out: [Row], board: Board, b: [u8], from: u64, to: u64) fails { Irregular, Problem } {
     let p = from
     if from == 0 && !passed_on(b, 0) { fail Irregular {} }
     if starts(b, p, "{\"ie\":") {
         p += 6
-        let id = term_id(mut r, b, mut p)?
-        rest_of_term(mut r, mut next, mut counts, b, mut p, id, to)?
+        term_id(id, b, mut p)?
+        rest_of_term(mut r, id, mut out, board, b, mut p, to)?
     } else if starts(b, p, "{\"forallE\":{\"binderInfo\":\"") {
         p += 26
         binder_info(b, mut p)?
@@ -506,32 +708,17 @@ priv fn parse_line(mut r: Rows, mut next: Next, mut counts: [u8], b: [u8], from:
         word(b, mut p, ",\"type\":")?
         let a = digits(b, mut p)?
         word(b, mut p, "},\"ie\":")?
-        let id = term_id(mut r, b, mut p)?
+        term_id(id, b, mut p)?
         word(b, mut p, "}")?
-        add(mut r, mut next, mut counts, .Pi(below(a, id)?, below(c, id)?))
-    } else if starts(b, p, "{\"const\":{\"name\":") {
-        p += 17
-        let n = name_ref(mut r, b, mut p)?
-        word(b, mut p, ",\"us\":[")?
-        r.items.clear()
-        while p < b.len() && b[p] != 93 {
-            if !r.items.is_empty() { word(b, mut p, ",")? }
-            let u = level_ref(mut r, b, mut p)?
-            r.items.push(u)
-        }
-        word(b, mut p, "]},\"ie\":")?
-        let _ = term_id(mut r, b, mut p)?
-        word(b, mut p, "}")?
-        let list = r.lists.number(r.items.view_of())
-        add(mut r, mut next, mut counts, .Const(n, list))
+        add(mut r, id, mut out, board, .Pi(below(a, id)?, below(c, id)?))?
     } else if starts(b, p, "{\"bvar\":") {
         p += 8
         let i = digits(b, mut p)?
         word(b, mut p, ",\"ie\":")?
-        let _ = term_id(mut r, b, mut p)?
+        term_id(id, b, mut p)?
         word(b, mut p, "}")?
         if i >= BVAR_LIMIT { fail Irregular {} }
-        add(mut r, mut next, mut counts, .Var(i.to_u32()))
+        add(mut r, id, mut out, board, .Var(i.to_u32()))?
     } else if starts(b, p, "{\"in\":") {
         p += 6
         let n = digits(b, mut p)?
@@ -543,6 +730,7 @@ priv fn parse_line(mut r: Rows, mut next: Next, mut counts: [u8], b: [u8], from:
             word(b, mut p, ",\"str\":")?
             let t = text(b, mut p)?
             word(b, mut p, "}}")?
+            r.hashes.push(hash_name(parent, t, .None))
             r.names.push(Component { parent, text: move t, number: .None })
         } else {
             word(b, mut p, ",\"num\":{\"i\":")?
@@ -550,6 +738,7 @@ priv fn parse_line(mut r: Rows, mut next: Next, mut counts: [u8], b: [u8], from:
             word(b, mut p, ",\"pre\":")?
             let parent = below(digits(b, mut p)?, n)?
             word(b, mut p, "}}")?
+            r.hashes.push(hash_name(parent, "", .Some(i)))
             r.names.push(Component { parent, text: "", number: .Some(i) })
         }
     } else {
@@ -558,21 +747,48 @@ priv fn parse_line(mut r: Rows, mut next: Next, mut counts: [u8], b: [u8], from:
         if !passed_on(b, p) { fail Irregular {} }
         let start = r.text.len()
         r.text.push_bytes(b[from..to])
-        r.others.push(Other { from: start, to: r.text.len(), nodes: r.nodes.len(), names: r.names.len(), levels: r.levels })
+        r.others.push(Other { from: start, to: r.text.len(), nodes: r.count, names: r.names.len(), levels: r.levels })
         if starts(b, p, "{\"il\":") {
             p += 6
             let n = digits(b, mut p)?
             if n == 0 { fail Irregular {} }
             if r.levels == 0 { r.first_level = n } else if n != r.first_level + r.levels { fail Irregular {} }
             r.levels += 1
+            if n >= board.levels.len() { fail Irregular {} }
+            let known = level_line(board, b[0..to], p, n)?
+            if known != 0 { board.levels[n].store(known, .Release) } else { r.late.push((p, to, n)) }
         }
         return
     }
     if p != to { fail Irregular {} }
 }
 
+// What the board says of level `n`, whose line goes on at `from`. 0 if its parts
+// are not known yet.
+priv fn level_line(board: Board, b: [u8], from: u64, n: u64) -> u32 fails { Irregular } {
+    let p = from
+    let known: u32 = 2
+    if starts(b, p, ",\"param\":") {
+        p += 9
+        let _ = digits(b, mut p)?
+    } else if starts(b, p, ",\"succ\":") {
+        p += 8
+        known = board.level(below(digits(b, mut p)?, n)?)
+    } else {
+        if starts(b, p, ",\"max\":[") { p += 8 } else { word(b, mut p, ",\"imax\":[")? }
+        let x = board.level(below(digits(b, mut p)?, n)?)
+        word(b, mut p, ",")?
+        let y = board.level(below(digits(b, mut p)?, n)?)
+        word(b, mut p, "]")?
+        known = if x == 0 || y == 0 { 0 } else { std.num.max(x, y) }
+    }
+    word(b, mut p, "}")?
+    if p != b.len() { fail Irregular {} }
+    known
+}
+
 // A term line that starts with its id.
-priv fn rest_of_term(mut r: Rows, mut next: Next, mut counts: [u8], b: [u8], mut p: u64, id: u64, to: u64) fails { Irregular, Problem } {
+priv fn rest_of_term(mut r: Rows, id: u64, mut out: [Row], board: Board, b: [u8], mut p: u64, to: u64) fails { Irregular, Problem } {
     if starts(b, p, ",\"lam\":{\"binderInfo\":\"") {
         p += 22
         binder_info(b, mut p)?
@@ -583,7 +799,7 @@ priv fn rest_of_term(mut r: Rows, mut next: Next, mut counts: [u8], b: [u8], mut
         word(b, mut p, ",\"type\":")?
         let a = digits(b, mut p)?
         word(b, mut p, "}}")?
-        add(mut r, mut next, mut counts, .Lam(below(a, id)?, below(c, id)?))
+        add(mut r, id, mut out, board, .Lam(below(a, id)?, below(c, id)?))?
     } else if starts(b, p, ",\"proj\":{\"idx\":") {
         p += 15
         let i = digits(b, mut p)?
@@ -593,7 +809,7 @@ priv fn rest_of_term(mut r: Rows, mut next: Next, mut counts: [u8], b: [u8], mut
         let n = name_ref(mut r, b, mut p)?
         word(b, mut p, "}}")?
         if i > 1000000 { fail Irregular {} }
-        add(mut r, mut next, mut counts, .Proj(n, i.to_u32(), below(e, id)?))
+        add(mut r, id, mut out, board, .Proj(n, i.to_u32(), below(e, id)?))?
     } else if starts(b, p, ",\"letE\":{\"body\":") {
         p += 16
         let c = digits(b, mut p)?
@@ -607,12 +823,12 @@ priv fn rest_of_term(mut r: Rows, mut next: Next, mut counts: [u8], b: [u8], mut
         word(b, mut p, ",\"value\":")?
         let v = digits(b, mut p)?
         word(b, mut p, "}}")?
-        add(mut r, mut next, mut counts, local_binding(have, below(a, id)?, below(v, id)?, below(c, id)?))
+        add(mut r, id, mut out, board, local_binding(have, below(a, id)?, below(v, id)?, below(c, id)?))?
     } else if starts(b, p, ",\"sort\":") {
         p += 8
         let l = level_ref(mut r, b, mut p)?
         word(b, mut p, "}")?
-        add(mut r, mut next, mut counts, .Sort(l))
+        add(mut r, id, mut out, board, .Sort(l))?
     } else if starts(b, p, ",\"natVal\":\"") {
         p += 11
         let start = p
@@ -620,155 +836,384 @@ priv fn rest_of_term(mut r: Rows, mut next: Next, mut counts: [u8], b: [u8], mut
         if p == start || (b[start] == 48 && p > start + 1) { fail Irregular {} }
         if p - start < 10 {
             let q = start
-            add(mut r, mut next, mut counts, .Nat(digits(b, mut q)?.to_u32()))
+            add(mut r, id, mut out, board, .Nat(digits(b, mut q)?.to_u32()))?
         } else {
             let t = try { b[start..p].to_str()? } catch { std.Malformed { .. } => { fail Irregular {} } }
             r.nats.push(try { std.bigint.BigInt.parse(t)? } catch { std.Malformed { .. } => { fail Irregular {} } })
-            add(mut r, mut next, mut counts, .Nat(BIG + r.nats.len().to_u32() - 1))
+            add(mut r, id, mut out, board, .Nat(BIG + r.nats.len().to_u32() - 1))?
         }
         word(b, mut p, "\"}")?
     } else if starts(b, p, ",\"strVal\":") {
         p += 10
         r.strings.push(text(b, mut p)?)
         word(b, mut p, "}")?
-        add(mut r, mut next, mut counts, .Str(r.strings.len().to_u32() - 1))
+        add(mut r, id, mut out, board, .Str(r.strings.len().to_u32() - 1))?
     } else { fail Irregular {} }
     if p != to { fail Irregular {} }
 }
 
-// Read chunk `index` with the byte before it, and on to the end of the last
-// line that starts in it. Returns where the chunk itself ends in `into`.
-priv fn read_chunk(fd: std.os.Fd, size: u64, index: u64, mut into: std.bytes.Bytes) -> u64
-    needs { std.sys.Fs } fails { std.sys.IoError } {
+// Read the text from `from` to `to` and some behind it.
+priv fn read_text(fd: std.os.Fd, size: u64, from: u64, to: u64, mut into: std.bytes.Bytes) needs { std.sys.Fs } fails { std.sys.IoError } {
     into.clear()
-    let from = if index == 0 { 0u64 } else { index * CHUNK - 1 }
-    let to = std.num.min((index + 1) * CHUNK, size)
-    let more: u64 = 65536
-    let _ = std.sys.Fs.read_at(fd, from, to - from + 4096, mut into)?
-    let end = std.num.min(to - from, into.len())
-    while end > 0 && from + into.len() < size && std.bytes.find_byte(into.view_of(), end - 1, into.len(), 10) == into.len() {
-        if std.sys.Fs.read_at(fd, from + into.len(), more, mut into)? == 0 { break }
-        more *= 2
+    let stop = std.num.min(to + 4096, size)
+    while from + into.len() < stop {
+        if std.sys.Fs.read_at(fd, from + into.len(), stop - from - into.len(), mut into)? == 0 { break }
     }
-    end
 }
 
-// Parse the lines that start inside chunk `index`. It is at the start of `b`
-// after the last byte of the chunk before, and ends at `end`.
-priv fn parse_chunk(b: [u8], index: u64, end: u64, mut seen: Vec<u32>) -> Rows {
-    let shapes = app_shapes()
-    parse_using(b, index, end, mut seen, shapes.view_of())
-}
-
-priv fn parse_using(b: [u8], index: u64, end: u64, mut seen: Vec<u32>, shapes: [AppShape]) -> Rows {
-    // The line of a term has more than sixteen bytes.
-    let r = Rows { index }
-    let uses: Vec<u8> = Vec.filled(end / 16 + 1, 0)
-    let counts = uses.slice_mut(0, uses.len())
-    let at: u64 = 0
-    if index > 0 { at = std.bytes.find_byte(b, 0, b.len(), 10) + 1 }
-    r.nodes.reserve(end / 40)
-    r.names.reserve(end / 1024)
-    r.others.reserve(end / 4096)
-    r.outside.reserve(end / 256)
-    let next = Next { seen: std.mem.take(mut seen) }
-    // From here on there is not enough text to read a line at once.
-    let near = std.num.min(end, b.len() - std.num.min(b.len(), FAR))
-    try {
-        while at < end {
-            // Four lines in five are applications. Their form says where they
-            // end, so the end is not looked for first.
-            if at > 0 {
-                while at < near && (application_at(mut r, mut next, mut counts, b, mut at, shapes) || binder_at(mut r, mut next, mut counts, b, mut at)) {}
+// Parse the lines of a block, which `b` has from `start` to `end`. The table has
+// room for as many terms as there must be.
+//
+// Four lines in five are applications, and most others functions or function
+// types. The form of these says where they end, so the end is not looked for
+// first. What changes from line to line is in variables here.
+@overflow(wrap)
+priv fn parse_lines(mut r: Rows, mut out: [Row], board: Board, b: [u8], start: u64, end: u64, shapes: [AppShape; 256]) fails { Irregular, Problem } {
+    let first = r.first
+    // All terms up to the last of this block.
+    let words = board.terms.view_of()[0..first + out.len()]
+    let next = next_from(first)
+    let i: u64 = 0
+    let p = start
+    // One look at a line takes FAR bytes at most.
+    let c = b[0..std.num.min(end + FAR - 1, b.len())]
+    // Below which the names must be, or ABSENT before the first of this block.
+    let names = ABSENT
+    while p < end {
+        let hundred = false
+        // Nothing else changes these meanwhile, so they too can be in registers.
+        let rows = out
+        let n = rows.len()
+        let own = words[first..first + n]
+        while p + FAR <= c.len() {
+            if i >= n { break }
+            let l = c[p..p + FAR]
+            if eight(l, 0, "{\"app\":{") {
+                let text = std.simd.u8x32.load_slice(l, 8)
+                let commas = (text == std.simd.u8x32.splat(44)).bitmask()
+                let shape = shapes[app_index(commas)]
+                // Both numbers are inside text.
+                let fe = (shape.f_end & 31) + 8
+                let delta = std.simd.u8x32.wrapping_sub(text, shape.low)
+                let more = std.simd.u8x32.max(delta, shape.span) ^ shape.span
+                if !((more | next.other_than(l, fe)) == std.simd.u8x32.splat(0)).all() { break }
+                let (lo, hi) = operands(text, shape.order)
+                let (a, f) = (shape.a_base + lo, shape.f_base + hi)
+                if std.num.max(a, f) >= words.len() { break }
+                let (x, y) = (words[f].load(.Acquire), words[a].load(.Acquire))
+                if !combine(mut rows, words, own, first, i, .App, f, a, x, y) {
+                    // Only an earlier term may be unknown.
+                    if std.num.max(a, f) >= first + i { break }
+                    rows[i] = Row { tag: .App, first: f.to_u32(), payload: a.to_u32(), bits: 0, packed: 0 }
+                    r.rest[r.open] = i.to_u32()
+                    r.open += 1
+                }
+                p += fe + next.size
+            } else {
+                if p == 0 { break }
+                let l = c[p - 1..p + FAR]
+                let q: u64 = 27
+                let lam = l[1] == 123 && next.starts(l, 0)
+                if lam {
+                    q = next.size - 2
+                    if !eight(l, q, ",\"lam\":{") || !eight(l, q + 8, "\"binderI") || !eight(l, q + 14, "rInfo\":\"") { break }
+                    q += 22
+                } else if !eight(l, 1, "{\"forall") || !eight(l, 9, "E\":{\"bin") || !eight(l, 17, "derInfo\"") || !eight(l, 19, "rInfo\":\"") {
+                    break
+                }
+                if eight(l, q, "default\"") { q += 8 }
+                else if eight(l, q, "implicit") && l[q + 8] == 34 { q += 9 }
+                else if eight(l, q, "instImpl") && eight(l, q + 5, "mplicit\"") { q += 13 }
+                else { break }
+                if !eight(l, q, ",\"body\":") { break }
+                q += 8
+                let e = short(l, mut q)
+                if !eight(l, q, ",\"name\":") { break }
+                q += 8
+                let v = short(l, mut q)
+                if !eight(l, q, ",\"type\":") { break }
+                q += 8
+                let a = short(l, mut q)
+                if std.num.max(a, e) >= words.len() || v >= names { break }
+                if lam {
+                    if l[q] != 125 || l[q + 1] != 125 || l[q + 2] != 10 { break }
+                    q += 3
+                } else {
+                    if !(next.other_than(l, q) == std.simd.u8x32.splat(0)).all() { break }
+                    q += next.size
+                }
+                let tag = if lam { Form.Lam } else { Form.Pi }
+                let (x, y) = (words[a].load(.Acquire), words[e].load(.Acquire))
+                if !combine(mut rows, words, own, first, i, tag, a, e, x, y) {
+                    if std.num.max(a, e) >= first + i { break }
+                    rows[i] = Row { tag, first: a.to_u32(), payload: e.to_u32(), bits: 0, packed: 0 }
+                    r.rest[r.open] = i.to_u32()
+                    r.open += 1
+                }
+                if names == ABSENT { r.need_names = std.num.max(r.need_names, v + 1) }
+                p += q - 1
             }
-            if at >= end { break }
-            if at > 0 && starts(b, at, "{\"app\":{\"arg\":") {
-                let p = at
-                application_line(mut r, mut next, mut counts, b, mut p)?
-                if p < b.len() && b[p] != 10 { fail Irregular {} }
-                at = p + 1
-                continue
-            }
-            let stop = std.bytes.find_byte(b, at, b.len(), 10)
-            if stop == at { fail Irregular {} }
-            parse_line(mut r, mut next, mut counts, b, at, stop)?
-            at = stop + 1
+            i += 1
+            if !next.step() { hundred = true; break }
         }
+        if r.open != r.tried { catch_up(mut r, mut out, board) }
+        if !hundred {
+            // What does not have the usual form.
+            r.count = i
+            if p < end {
+                p = other_line(mut r, first + i, mut out, board, b, p)?
+                if !r.names.is_empty() { names = r.first_name + r.names.len() }
+            }
+            if r.count == i { continue }
+            i = r.count
+            if next.step() { continue }
+        }
+        // The call gets a copy, so that `next` itself can stay in registers.
+        let y = next
+        y.hundredth(first + i)
+        next = y
+    }
+    r.count = i
+    // The file may end without a newline.
+    if i != out.len() || (p != end && (p != end + 1 || end != b.len())) { fail Irregular {} }
+}
+
+// Read one line of any form at `at`, and say where the next one starts.
+@inline(never)
+priv fn other_line(mut r: Rows, id: u64, mut out: [Row], board: Board, b: [u8], at: u64) -> u64 fails { Irregular, Problem } {
+    let p = at
+    if at > 0 {
+        if starts(b, p, "{\"app\":{\"arg\":") {
+            application_line(mut r, id, mut out, board, b, mut p)?
+            return ended(b, p)?
+        } else if starts(b, p, "{\"const\":{\"name\":") {
+            constant_line(mut r, id, mut out, board, b, mut p)?
+            return ended(b, p)?
+        }
+    }
+    let stop = std.bytes.find_byte(b, at, b.len(), 10)
+    if stop == at { fail Irregular {} }
+    parse_line(mut r, id, mut out, board, b, at, stop)?
+    stop + 1
+}
+
+// The line must end at `p`. This is where the next one starts.
+@inline
+priv fn ended(b: [u8], p: u64) -> u64 fails { Irregular } {
+    if p < b.len() && b[p] != 10 { fail Irregular {} }
+    p + 1
+}
+
+@inline
+priv fn constant_line(mut r: Rows, id: u64, mut out: [Row], board: Board, b: [u8], mut p: u64) fails { Irregular } {
+    p += 17
+    let n = name_ref(mut r, b, mut p)?
+    word(b, mut p, ",\"us\":[")?
+    r.items.clear()
+    while p < b.len() && b[p] != 93 {
+        if !r.items.is_empty() { word(b, mut p, ",")? }
+        let u = level_ref(mut r, b, mut p)?
+        r.items.push(u)
+    }
+    word(b, mut p, "]},\"ie\":")?
+    term_id(id, b, mut p)?
+    word(b, mut p, "}")?
+    let list = r.lists.number(r.items.view_of())
+    add(mut r, id, mut out, board, .Const(n, list))?
+}
+
+// The text of a block is in memory at once. A file with more than this in one
+// is left to the other reader.
+priv const LONGEST: u64 = 268435456
+
+// What a thread needs while it reads a block, and hands on to the next.
+priv struct Desk { text: std.bytes.Bytes, shapes: [AppShape; 256], rest: Vec<u32> }
+
+// Where the lines of the blocks start, and where the file ends.
+priv struct Plan { starts: Vec<u64>, workers: u64 }
+
+// Fill block `index` of the table. It starts when the one `workers` before it is
+// done, so no more than `workers` are being read at a time, and there is a desk
+// for each. They wait for earlier ones only, so all get done.
+priv fn read_block(fd: std.os.Fd, plan: Plan, index: u64, mut out: [Row], board: Board, desks: std.sync.Channel<Desk>) -> Rows
+    needs { std.sys.Fs, std.tasks.Tasks } {
+    let r = Rows { index, first: index * board.block }
+    defer { board.done[index].count_down() }
+    // That block waits for this one, so no thread looks at its words yet.
+    board.prepare(index + plan.workers)
+    if index >= plan.workers { board.done[index - plan.workers].wait() }
+    let desk = try { desks.recv()? } catch { std.sync.ChannelClosed {} => { r.regular = false; return r } }
+    r.rest = std.mem.take(mut desk.rest)
+    let (from, to) = (plan.starts[index], plan.starts[index + 1])
+    // The byte before is there to be looked at too.
+    let before: u64 = if index == 0 { 0 } else { 1 }
+    try {
+        if to <= from || to - from > LONGEST || from < before || board.stop.load(.Relaxed) != 0 { fail Irregular {} }
+        read_text(fd, plan.starts[plan.starts.len() - 1], from - before, to, mut desk.text)?
+        if desk.text.len() < to - from + before { fail Irregular {} }
+        let b = desk.text.view_of()
+        if before == 1 && b[0] != 10 { fail Irregular {} }
+        parse_lines(mut r, mut out, board, b, before, to - from + before, desk.shapes)?
+        settle(mut r, mut out, board, b)?
     } catch {
         Irregular {} => { r.regular = false },
         Problem { .. } => { r.regular = false },
+        std.sys.IoError { .. } => { r.regular = false },
     }
-    seen = move next.seen
-    r.uses = move uses
+    desk.rest = std.mem.take(mut r.rest)
+    let _ = desks.send(move desk)
     r
 }
 
-// A chunk's terms on their way to the thread that builds the rows, with
-// what they mean by their list, number and string ids.
-pub struct Batch {
-    nodes: Vec<(u32, u32)>,
-    extra: Vec<Node>,
-    uses: Vec<u8>,
-    outside: Vec<u32>,
-    lists: Vec<u32>,
-    nats: Vec<u32>,
-    strings: Vec<u32>,
-    // Levels and lists the file had not mentioned before.
-    level_params: Vec<bool>,
-    new_lists: Vec<Vec<u32>>,
+// The id in the line from `p` to `q` if it is that of a term, or ABSENT.
+priv fn id_of(b: [u8], p: u64, q: u64) -> u64 {
+    let at = p + 6
+    if !starts(b, p, "{\"ie\":") {
+        if q < p + 8 || b[q - 1] != 125 { return ABSENT }
+        at = q - 1
+        while at > p && b[at - 1] >= 48 && b[at - 1] <= 57 { at -= 1 }
+        if at < p + 5 || !starts(b, at - 5, "\"ie\":") { return ABSENT }
+    }
+    try { digits(b, mut at)? } catch { Irregular {} => ABSENT }
 }
+
+// How many terms the file has, as far as its end tells. Nothing relies on it:
+// if it is wrong, some block is irregular.
+priv fn term_count(fd: std.os.Fd, size: u64) -> u64 needs { std.sys.Fs } {
+    let b = std.bytes.Bytes.new()
+    let n = std.num.min(size, 262144)
+    loop {
+        try { read_text(fd, size, size - n, size, mut b)? } catch { std.sys.IoError { .. } => { return 0 } }
+        if std.bytes.rfind(b.view_of(), "\"ie\":") is .Some(i) {
+            let p = i + 5
+            return try { digits(b.view_of(), mut p)? + 1 } catch { Irregular {} => 0 }
+        }
+        if n == size { return 0 }
+        n = std.num.min(4 * n, size)
+    }
+}
+
+// A line of a term: where it starts, and the id.
+@derive(Copy)
+priv struct Mark { at: u64, id: u64 }
+
+// Where the line of term `id` starts, between two others, or ABSENT. The first
+// may also be the start of the file and the second its end.
+priv fn find_line(fd: std.os.Fd, size: u64, id: u64, between: (Mark, Mark), mut text: std.bytes.Bytes) -> u64 needs { std.sys.Fs } {
+    let (low, high) = between
+    let look: u64 = 16384
+    for _ in 0u64..100 {
+        if high.at <= low.at || high.id <= id { return ABSENT }
+        // Lines are much alike in length, so this is about where it should be.
+        let part = (id - low.id).to_f64() / (high.id - low.id).to_f64()
+        let guess = low.at + ((high.at - low.at).to_f64() * part).to_u64()
+        let from = std.num.max(low.at, guess - std.num.min(guess, look / 4))
+        let to = std.num.min(from + look, high.at)
+        try { read_text(fd, size, from, to, mut text)? } catch { std.sys.IoError { .. } => { return ABSENT } }
+        let b = text.view_of()
+        let p: u64 = if from == low.at { 0 } else { std.bytes.find_byte(b, 0, b.len(), 10) + 1 }
+        let found = false
+        while p < b.len() && from + p < high.at {
+            let q = std.bytes.find_byte(b, p, b.len(), 10)
+            // Only the last line of the file may end without a newline.
+            if q == b.len() && from + q != size { break }
+            let n = id_of(b, p, q)
+            if n == id { return from + p }
+            if n != ABSENT {
+                found = found || from + p != low.at
+                if n > id { high = Mark { at: from + p, id: n }; break }
+                low = Mark { at: from + p, id: n }
+            }
+            p = q + 1
+        }
+        if !found {
+            if from == low.at && to == high.at { return ABSENT }
+            look *= 4
+        }
+    }
+    ABSENT
+}
+
+// Where each block starts and the last one ends. None if a line is not found.
+priv fn plan_blocks(fd: std.os.Fd, size: u64, terms: u64, block: u64, workers: u64) -> Option<Plan> needs { std.sys.Fs, std.tasks.Tasks } {
+    let blocks = (terms + block - 1) / block
+    let starts: Vec<u64> = Vec.filled(blocks, 0)
+    let jobs = std.num.clamp(workers, 1, blocks)
+    if blocks > 1 {
+        // First look at the file at even distances, then for each block
+        // between the two places around it.
+        let marks: Vec<Mark> = Vec.filled(std.num.clamp(size / CHUNK, 1, 1048576), Mark { at: 0, id: 0 })
+        let far = size / marks.len()
+        let some = marks.len()
+        std.tasks.par_for_chunks_mut(mut marks.slice_mut(0, some), (some + jobs - 1) / jobs, { k, mut part =>
+            let text = std.bytes.Bytes.new()
+            for i in 0..part.len() { part[i] = mark_after(fd, size, (k * ((some + jobs - 1) / jobs) + i) * far, mut text) }
+        })
+        let known: Vec<Mark> = [Mark { at: 0, id: 0 }]
+        for m in marks { if m.at > known[known.len() - 1].at && m.id > known[known.len() - 1].id && m.id < terms { known.push(m) } }
+        known.push(Mark { at: size, id: terms })
+        std.tasks.par_for_chunks_mut(mut starts.slice_mut(0, blocks), (blocks + jobs - 1) / jobs, { k, mut part =>
+            let text = std.bytes.Bytes.new()
+            let j: u64 = 0
+            for i in 0..part.len() {
+                let id = (k * ((blocks + jobs - 1) / jobs) + i) * block
+                while known[j + 1].id <= id { j += 1 }
+                part[i] = if id == 0 { 0 } else { find_line(fd, size, id, (known[j], known[j + 1]), mut text) }
+            }
+        })
+        for x in starts { if x == ABSENT { return .None } }
+    }
+    starts.push(size)
+    .Some(Plan { starts: move starts, workers: jobs })
+}
+
+// The first line of a term that starts after `at`.
+priv fn mark_after(fd: std.os.Fd, size: u64, at: u64, mut text: std.bytes.Bytes) -> Mark needs { std.sys.Fs } {
+    try { read_text(fd, size, at, at + 4096, mut text)? } catch { std.sys.IoError { .. } => { return Mark { at: 0, id: 0 } } }
+    let b = text.view_of()
+    let p = std.bytes.find_byte(b, 0, b.len(), 10) + 1
+    while p < b.len() {
+        let q = std.bytes.find_byte(b, p, b.len(), 10)
+        if q == b.len() { break }
+        let n = id_of(b, p, q)
+        if n != ABSENT { return Mark { at: at + p, id: n } }
+        p = q + 1
+    }
+    Mark { at: 0, id: 0 }
+}
+
+// The names of one block with their hashes.
+priv struct Fresh { names: Vec<Component>, hashes: Vec<u64> }
 
 // The names of the file in order, and their index. None if one repeats.
 priv struct Named { names: Vec<Component>, slots: Vec<u32> }
 
-priv fn index_names(more: std.sync.Channel<Vec<Component>>, chunks: u64) -> Option<Named> needs { std.tasks.Tasks } {
+priv fn index_names(more: std.sync.Channel<Fresh>, size: u64) -> Option<Named> needs { std.tasks.Tasks } {
     let s = Store.new(false)
-    // Large files have about 1,500 names in each chunk. More make it grow.
+    // Large files have about 750 names in each MiB. More make it grow.
     let slots = s.name_slots.len()
-    while slots < chunks * 4096 { slots *= 2 }
+    while slots < size / 512 { slots *= 2 }
     s.name_slots = zeros(slots)
     s.names.reserve(slots / 2)
-    s.decl_of.reserve(slots / 2)
     let good = true
+    let near: u32 = 0
     loop {
         let q = try { more.recv()? } catch { std.sync.ChannelClosed {} => { break } }
         if !good { continue }
-        try {
-            for c in move q {
-                let n = s.names.len().to_u32()
-                if s.name(move c)? != n { good = false; break }
-            }
-        } catch { Problem { .. } => { good = false } }
+        let Fresh { names, hashes } = move q
+        let i: u64 = 0
+        for c in move names {
+            // The place of a name is anywhere in a large table, so finding it
+            // takes far longer than the rest. Look at that of a later one too,
+            // since the processor can fetch several at a time.
+            if i + 12 < hashes.len() { near = near | s.name_slots[hashes[i + 12] & (s.name_slots.len() - 1)] }
+            if !s.new_name(hashes[i], move c) { good = false; break }
+            i += 1
+        }
     }
     let Store { names, name_slots, .. } = move s
-    if good { .Some(Named { names: move names, slots: move name_slots }) } else { .None }
-}
-
-// Build the rows in file order. None if something does not fit.
-priv fn build_rows(batches: std.sync.Channel<Batch>, chunks: u64) -> Option<(Vec<Row>, Vec<(u32, u32)>, Vec<(u64, u32)>)> needs { std.tasks.Tasks } {
-    let s = Store.new(false)
-    s.slots = []
-    s.lists.clear()
-    s.level_params.clear()
-    if chunks > 1 {
-        s.upper.reserve(chunks * (CHUNK / 512))
-        s.details.reserve(chunks * (CHUNK / 8192))
-    }
-    let good = true
-    loop {
-        let q = try { batches.recv()? } catch { std.sync.ChannelClosed {} => { break } }
-        if !good { continue }
-        // Later chunks are much like the first. Unused room is never touched.
-        if s.rows.is_empty() { s.rows.reserve((q.nodes.len() + 64) * chunks * 5 / 4) }
-        for x in q.level_params { s.level_params.push(x) }
-        for us in q.new_lists { s.lists.push(us.clone()) }
-        for t in q.outside { used(mut s, t) }
-        try {
-            s.append_batch(q)?
-        } catch { Problem { .. } => { good = false } }
-    }
-    let Store { rows, details, upper, .. } = move s
-    if good { .Some((move rows, move details, move upper)) } else { .None }
+    // No id has all bits set.
+    if good && near != NONE { .Some(Named { names: move names, slots: move name_slots }) } else { .None }
 }
 
 // Names up to a closing bracket.
@@ -824,24 +1269,27 @@ priv fn declare_line(mut l: Loader, b: [u8], mut us: Vec<u32>) fails { Problem }
     l.store.tasks.push(.Declare(id))
 }
 
-// How much of the store the row builder has been told about.
-priv struct Sent { rows: u64 = 0, names: u64 = 1, levels: u64 = 0, lists: u64 = 0 }
+// How far the file has been joined, and what the rows of each block still need.
+priv struct Sent { rows: u64 = 0, names: u64 = 1 }
 
-// Add everything but a chunk's rows and names, which go to their threads. False if
-// the file is not regular after all.
-priv fn join_rows(mut l: Loader, mut sent: Sent, batches: std.sync.Channel<Batch>, more: std.sync.Channel<Vec<Component>>,
-    move r: Rows) -> bool
+// The ids in the file's store of the lists, numbers and strings of a block, and
+// where its pairs of operands begin.
+pub struct Fix { own: Vec<u32>, lists: Vec<u32>, nats: Vec<u32>, strings: Vec<u32>, details: u32 }
+
+priv struct Joined { loader: Loader, fixes: Vec<Fix>, details: Vec<(u32, u32)> }
+
+// Add everything but a block's rows and names. False if the file is not regular
+// after all.
+priv fn join_block(mut l: Loader, mut sent: Sent, mut fixes: Vec<Fix>, mut details: Vec<(u32, u32)>, more: std.sync.Channel<Fresh>, move r: Rows) -> bool
     needs { std.tasks.Tasks } fails { Problem } {
     let names = sent.names
     let levels = l.store.levels.len()
     let nodes = sent.rows
-    if !r.regular || r.need_names > names || r.need_levels > levels { return false }
+    if !r.regular || r.first != nodes || r.need_names > names || r.need_levels > levels { return false }
     if !r.names.is_empty() && r.first_name != names { return false }
     if r.levels > 0 && r.first_level != levels { return false }
-    if !r.nodes.is_empty() && r.first_node != nodes { return false }
     for _ in 0..r.names.len() { l.store.decl_of.push(0) }
     sent.names += r.names.len()
-    // Levels first, since terms look at them. Then terms, then the rest.
     let level: u64 = levels
     for o in r.others {
         if !starts(r.text.view_of(), o.from, "{\"il\":") { continue }
@@ -868,19 +1316,12 @@ priv fn join_rows(mut l: Loader, mut sent: Sent, batches: std.sync.Channel<Batch
     for n in r.nats { nats.push(l.store.number(n.clone())) }
     let strings: Vec<u32> = []
     for t in r.strings { strings.push(l.store.text(t.clone())) }
-    let level_params = l.store.level_params.view_of()[sent.levels..l.store.level_params.len()].to_vec()
-    let new_lists: Vec<Vec<u32>> = []
-    for i in sent.lists..l.store.lists.len() { new_lists.push(l.store.lists[i].clone()) }
-    let Rows { nodes: terms, extra, uses, outside, others, text: b, names: fresh, .. } = move r
-    if !fresh.is_empty() { let _ = more.send(move fresh) }
-    sent.rows += terms.len()
-    sent.levels = l.store.level_params.len()
-    sent.lists = l.store.lists.len()
-    let q = Batch {
-        nodes: move terms, extra: move extra, uses: move uses, outside: move outside, lists: move lists, nats: move nats,
-        strings: move strings, level_params: move level_params, new_lists: move new_lists,
-    }
-    let _ = batches.send(move q)
+    let Rows { count, own, details: pairs, others, text: b, names: fresh, hashes, .. } = move r
+    if !fresh.is_empty() { let _ = more.send(Fresh { names: move fresh, hashes: move hashes }) }
+    if details.len() + pairs.len() > 4294967295 { fail limit("expression") }
+    fixes.push(Fix { own: move own, lists: move lists, nats: move nats, strings: move strings, details: details.len().to_u32() })
+    for x in pairs { details.push(x) }
+    sent.rows += count
     let us: Vec<u32> = []
     for o in others {
         if starts(b.view_of(), o.from, "{\"il\":") { continue }
@@ -892,31 +1333,10 @@ priv fn join_rows(mut l: Loader, mut sent: Sent, batches: std.sync.Channel<Batch
     true
 }
 
-// The file's store without an index, or none if `load` has to read it.
-pub fn load_fast(file: str, workers: u64) -> Option<Store> needs { std.sys.Fs, std.tasks.Tasks } {
-    // What goes wrong here is for the strict reader to say.
-    let fd = try { std.sys.Fs.open(file, .Read)? } catch { std.sys.IoError { .. } => { return .None } }
-    let size = try { std.sys.Fs.size(fd)? } catch { std.sys.IoError { .. } => 0 }
-    let r = if size == 0 { Option<Store>.None } else { load_open(fd, size, workers) }
-    try { std.sys.Fs.close(move fd)? } catch { std.sys.IoError { .. } => () }
-    r
-}
-
-priv fn load_open(fd: std.os.Fd, size: u64, workers: u64) -> Option<Store> needs { std.sys.Fs, std.tasks.Tasks } {
+// Take the blocks in the order of the file. None if it is not regular.
+priv fn join_blocks(done: std.sync.Channel<Rows>, more: std.sync.Channel<Fresh>, board: Board, size: u64) -> Option<Joined> needs { std.tasks.Tasks } {
     let l = Loader { store: Store.new(false), apart: true }
     l.store.slots = []
-    let chunks = (size + CHUNK - 1) / CHUNK
-    let next = std.sync.Atomic.new(0u64)
-    let done = std.sync.Channel.new<Rows>(workers * 2)
-    let batches = std.sync.Channel.new<Batch>(workers * 2)
-    let more = std.sync.Channel.new<Vec<Component>>(workers * 2)
-    // One turn per chunk that may be parsed and not yet joined. Chunks are
-    // claimed in order, so the one that is waited for always has its turn,
-    // and at most this many results are held, however slow it is.
-    let ahead = workers * 4
-    let turns = std.sync.Channel.new<bool>(ahead)
-    for _ in 0..ahead { let _ = turns.send(true) }
-    let sent = Sent {}
     // Avoid copying the entire prefix as these grow. These are hints
     // for the usual density per MiB, including room to grow in admit.
     if size >= 4194304 {
@@ -926,138 +1346,127 @@ priv fn load_open(fd: std.os.Fd, size: u64, workers: u64) -> Option<Store> needs
         l.store.tasks.reserve(pages * 192)
         l.closed.reserve(pages * 384)
     }
+    let sent = Sent {}
+    let fixes: Vec<Fix> = []
+    let details: Vec<(u32, u32)> = []
+    if size >= 4194304 { details.reserve(size / 4096) }
+    let waiting: Map<u64, Rows> = Map.new()
     let good = true
-    let jobs = std.num.clamp(workers, 1, std.num.max(chunks, 1))
+    for want in 0..board.done.len() {
+        while !waiting.contains(want) {
+            let r = try { done.recv()? } catch { std.sync.ChannelClosed {} => { good = false; break } }
+            let at = r.index
+            waiting.insert(at, move r)
+        }
+        if !good { break }
+        let .Some(r) = waiting.remove(want) else { good = false; break }
+        let ok = try { join_block(mut l, mut sent, mut fixes, mut details, more, move r)? } catch { Problem { .. } => false }
+        if !ok { good = false; break }
+    }
+    more.close()
+    if !good { board.stop.store(1, .Relaxed); done.close(); return .None }
+    // The rows were made with what the lines say of a level by themselves.
+    for i in 0..l.store.level_params.len() {
+        if board.level(i.to_u32()) != (if l.store.level_params[i] { 2 } else { 1 }) { return .None }
+    }
+    if !l.started { return .None }
+    .Some(Joined { loader: move l, fixes: move fixes, details: move details })
+}
+
+// Give the rows of a block the ids that hold for the whole file, and add the
+// references from other blocks.
+priv fn fix_rows(mut out: [Row], board: Board, first: u64, fix: Fix) {
+    for i in fix.own {
+        let row = out[i.to_u64()]
+        match row.tag {
+            .Const => { row.payload = fix.lists[row.payload.to_u64()] },
+            .Let | .Have | .Proj => { row.first += fix.details },
+            .Nat => { row.first = fix.nats[(row.first - BIG).to_u64()] },
+            .Str => { row.first = fix.strings[row.first.to_u64()] },
+            _ => {},
+        }
+        out[i.to_u64()] = row
+    }
+    let words = board.terms.view_of()[first..first + out.len()]
+    let n = out.len()
+    let i: u64 = 0
+    // Most have none, so look at eight at a time.
+    while i + 8 <= n {
+        let w = words[i..i + 8]
+        let any = w[0].load(.Relaxed) | w[1].load(.Relaxed) | w[2].load(.Relaxed) | w[3].load(.Relaxed) |
+            w[4].load(.Relaxed) | w[5].load(.Relaxed) | w[6].load(.Relaxed) | w[7].load(.Relaxed)
+        if (any & ONCE) != 0 { for j in i..i + 8 { add_uses(mut out, j, words[j].load(.Relaxed)) } }
+        i += 8
+    }
+    while i < n { add_uses(mut out, i, words[i].load(.Relaxed)); i += 1 }
+}
+
+@inline
+priv fn add_uses(mut out: [Row], i: u64, word: u64) {
+    let more = (word >> 32).to_u16() & (ONE_USE | MORE_USES)
+    if more == 0 { return }
+    let p = out[i].packed
+    // One of each is more than one.
+    out[i].packed = p | more | ((p & more & ONE_USE) << 1)
+}
+
+// The file's store without an index, or none if `load` has to read it.
+pub fn load_fast(file: str, workers: u64) -> Option<Store> needs { std.sys.Fs, std.tasks.Tasks } { load_blocks(file, workers, TERMS) }
+
+// The same with `block` terms in a block. Tests use small ones.
+pub fn load_blocks(file: str, workers: u64, block: u64) -> Option<Store> needs { std.sys.Fs, std.tasks.Tasks } {
+    // What goes wrong here is for the strict reader to say.
+    let fd = try { std.sys.Fs.open(file, .Read)? } catch { std.sys.IoError { .. } => { return .None } }
+    let size = try { std.sys.Fs.size(fd)? } catch { std.sys.IoError { .. } => 0 }
+    let r = if size == 0 { Option<Store>.None } else { load_open(fd, size, workers, block) }
+    try { std.sys.Fs.close(move fd)? } catch { std.sys.IoError { .. } => () }
+    r
+}
+
+priv fn load_open(fd: std.os.Fd, size: u64, workers: u64, block: u64) -> Option<Store> needs { std.sys.Fs, std.tasks.Tasks } {
+    let terms = term_count(fd, size)
+    // The line of a term has more than sixteen bytes. So no file can ask for
+    // more memory than a few times its own size.
+    if terms == 0 || terms > size / 16 || terms > 2147483648 - SPARE { return .None }
+    let plan = plan_blocks(fd, size, terms, block, workers) ?? { return .None }
+    // So has that of a level, but in a large file few lines are of that kind.
+    let board = Board.new(terms, std.num.min(size / 16, size / 2048 + 4194304), block)
+    let rows: Vec<Row> = Vec.filled(terms + SPARE, Row { first: 0, payload: 0, bits: 0, packed: 0, tag: .Var })
+    for k in 0..plan.workers { board.prepare(k) }
+    let done = std.sync.Channel.new<Rows>(plan.workers * 2)
+    let more = std.sync.Channel.new<Fresh>(plan.workers * 2)
+    let desks = std.sync.Channel.new<Desk>(plan.workers)
+    for _ in 0..plan.workers { let _ = desks.send(Desk { text: std.bytes.Bytes.new(), shapes: app_shapes(), rest: Vec.filled(std.num.min(block, terms), 0) }) }
+    let joined: Option<Joined> = .None
+    let named: Option<Named> = .None
     scope {
-        let parsers: Vec<std.tasks.Task<(), std.tasks.NoError>> = Vec.new_linear()
-        for _ in 0..jobs {
-            parsers.push_linear(fork {
-                let shapes = app_shapes()
-                let buffer = std.bytes.Bytes.with_capacity(CHUNK + 65536)
-                let seen: Vec<u32> = Vec.filled(SEEN, NONE)
-                loop {
-                    let _ = try { turns.recv()? } catch { std.sync.ChannelClosed {} => { break } }
-                    let i = next.fetch_add(1, .Relaxed)
-                    if i >= chunks { break }
-                    let r = try {
-                        let end = read_chunk(fd, size, i, mut buffer)?
-                        parse_using(buffer.view_of(), i, end, mut seen, shapes.view_of())
-                    } catch { std.sys.IoError { .. } => Rows { index: i, regular: false } }
-                    let _ = done.send(move r)
-                }
-            })
-        }
-        let builder = fork { build_rows(batches, chunks) }
-        let namer = fork { index_names(more, chunks) }
-        let waiting: Map<u64, Rows> = Map.new()
-        for want in 0..chunks {
-            while !waiting.contains(want) {
-                let r = try { done.recv()? } catch { std.sync.ChannelClosed {} => { good = false; break } }
-                let at = r.index
-                waiting.insert(at, move r)
-            }
-            if !good { break }
-            let .Some(r) = waiting.remove(want) else { good = false; break }
-            let ok = try { join_rows(mut l, mut sent, batches, more, move r)? } catch { Problem { .. } => false }
-            if !ok { good = false; next.store(chunks, .Relaxed); done.close(); break }
-            let _ = turns.send(true)
-        }
-        turns.close()
-        batches.close()
-        more.close()
-        match builder.join_ok() {
-            .Some((rows, details, upper)) => {
-                l.store.rows = move rows
-                l.store.details = move details
-                l.store.upper = move upper
-            },
-            .None => { good = false },
-        }
-        match namer.join_ok() {
-            .Some(x) => {
-                let Named { names, slots } = move x
-                l.store.names = move names
-                l.store.name_slots = move slots
-            },
-            .None => { good = false },
-        }
-        parsers.drain_with { move t => t.join_ok() }
+        let joiner = fork { join_blocks(done, more, board, size) }
+        let namer = fork { index_names(more, size) }
+        std.tasks.par_for_chunks_mut(mut rows.slice_mut(0, terms), block, { index, mut out =>
+            let _ = done.send(read_block(fd, plan, index, mut out, board, desks))
+        })
+        done.close()
+        joined = joiner.join_ok()
+        named = namer.join_ok()
     }
     done.release()
-    batches.release()
     more.release()
-    turns.release()
-    if !good || !l.started { return .None }
+    desks.release()
+    let Joined { loader: l, fixes, details } = joined ?? { return .None }
+    let Named { names, slots } = named ?? { return .None }
+    std.tasks.par_for_chunks_mut(mut rows.slice_mut(0, terms), block, { index, mut out =>
+        fix_rows(mut out, board, index * block, fixes[index])
+    })
+    rows.truncate(terms)
+    let Board { upper, .. } = move board
+    upper.truncate(2 * terms)
+    l.store.rows = move rows
+    l.store.upper = move upper
+    l.store.details = move details
+    l.store.names = move names
+    l.store.name_slots = move slots
     let Loader { store, closed: types, .. } = move l
     for t in types { if store.rows[t.to_u64()].bits != 0 { return .None } }
     try { finish(mut store)? } catch { Problem { .. } => { return .None } }
     .Some(store)
-}
-
-@inline(never)
-priv fn Store.append_batch(mut s: Store, q: Batch) fails { Problem } {
-    if s.rows.len() + q.nodes.len() > 2147483648 { fail limit("expression") }
-    let nodes = q.nodes.view_of()
-    let uses = q.uses.view_of()[0..nodes.len()]
-    s.rows.reserve(nodes.len())
-    let i: u64 = 0
-    while i < nodes.len() {
-        while i < nodes.len() {
-            let (a, b) = nodes[i]
-            if (a | b) >= BIG { break }
-            s.append_app(a, b, uses[i])
-            i += 1
-        }
-        if i == nodes.len() { break }
-        let (a, b) = nodes[i]
-        if a < BIG || b < BIG {
-            let left = a & (BIG - 1)
-            let right = b & (BIG - 1)
-            let tag: Form = if b < BIG { .Lam } else { .Pi }
-            let d = s.rows[left.to_u64()]
-            let e = s.rows[right.to_u64()]
-            if (d.bits | e.bits) < BIG {
-                let packed = ((d.packed | e.packed) & LEVELS_BIT) | (uses[i].to_u16() << 13) | 1
-                let bits = d.bits | (e.bits >> 1)
-                s.rows.push(Row { tag, first: left, payload: right, packed, bits })
-            } else {
-                let n: Node = if b < BIG { .Lam(left, right) } else { .Pi(left, right) }
-                let _ = s.append_counted(n, uses[i])?
-            }
-            i += 1
-            continue
-        }
-        let other = q.extra[(b - BIG).to_u64()]
-        let m: Node = match other {
-            .Const(name, us) => .Const(name, q.lists[us.to_u64()]),
-            .Nat(n) if n >= BIG => .Nat(q.nats[(n - BIG).to_u64()]),
-            .Str(n) => .Str(q.strings[n.to_u64()]),
-            other => other,
-        }
-        let _ = s.append_counted(m, uses[i])?
-        i += 1
-    }
-}
-
-test "a batch keeps applications and both binders apart from escaped terms" {
-    let r = Rows { index: 1 }
-    let uses: Vec<u8> = Vec.filled(12, 0)
-    let counts = uses.slice_mut(0, uses.len())
-    let next = Next { seen: Vec.filled(SEEN, NONE) }
-    next.set(0)
-    let terms: [Node; 10] = [
-        .Var(0), .Sort(0), .App(0, 1), .Lam(0, 2), .Pi(1, 0),
-        .Have(1, 3, 4), .Let(1, 2, 5), .Proj(0, 0, 6), .Lam(4, 0), .Pi(0, 7),
-    ]
-    for n in terms { add(mut r, mut next, mut counts, n) }
-    assert r.nodes.len() == 10 && r.extra.len() == 5
-    let q = Batch {
-        nodes: move r.nodes, extra: move r.extra, uses: move uses, outside: [],
-        lists: [], nats: [], strings: [], level_params: [], new_lists: [],
-    }
-    let s = Store.new(false)
-    s.append_batch(q)?
-    for i in 0..s.rows.len() { assert s.unpack(s.rows[i]) == terms[i] }
-    assert s.rows[0].uses() == 2
-    assert s.rows[7].uses() == 1
 }
