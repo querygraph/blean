@@ -147,3 +147,20 @@ test "the bits of eight variables are turned around" {
         assert turned(b).to_u64() == r && turned(b | 0xff00).to_u64() == r
     }
 }
+
+test "packed application arguments round trip at both boundaries" {
+    for i in [0u32, 1, 2, 15, 31, 32, 60, 61, 62, 63, 64, 1024, 65537] {
+        for id in [0u32, 1, 31, SHORT_ARG - 1, SHORT_ARG, SHORT_ARG + 1, BIG - 1] {
+            for tag in [Form.Var, Form.Lam, Form.Const, Form.App] {
+                let pay = if tag == .Var { as_argument(id, i) } else { id }
+                let row = Row { tag: .App, first: 1, payload: pay, bits: 0, packed: 0 }
+                let (a, b) = row.parts()
+                assert a == 1 && b == id
+                assert (pay >= BIG) == (tag == .Var && i < 63 && id < SHORT_ARG)
+                if pay >= BIG { assert ((pay >> 25) & 63) == i }
+                let other = Row { tag: .Const, first: i, payload: BIG | id, bits: 0, packed: 0 }
+                assert other.operand() == (BIG | id)
+            }
+        }
+    }
+}

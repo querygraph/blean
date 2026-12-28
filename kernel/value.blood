@@ -1756,10 +1756,15 @@ priv fn eval_spine(mut k: Machine, s: Store, t: u32, f: Frame, kept: u32) -> u32
     while j != 0 {
         // n is exact here. Only append_app increments args, so each
         // predecessor with one or more arguments is an application.
-        let (g, a) = s.rows[head.to_u64()].parts()
+        let g = s.rows[head.to_u64()].first
+        let a = s.rows[head.to_u64()].payload
         // A small application is ready. For a larger one delay_other
         // makes the remaining buildable test before choosing a thunk.
-        let x = match s.rows[a.to_u64()].tag {
+        let x = if a >= BIG {
+            let v = near(k, f, ((a >> 25) & 63).to_u64())
+            if v == 0 { fail bad("unbound variable") }
+            v
+        } else { match s.rows[a.to_u64()].tag {
             .Var => {
                 let i = s.rows[a.to_u64()].first
                 let v = frame_get(k, s, f, i)
@@ -1769,7 +1774,7 @@ priv fn eval_spine(mut k: Machine, s: Store, t: u32, f: Frame, kept: u32) -> u32
             .App if s.rows[a.to_u64()].size() <= PLAIN_SIZE => eval_application(mut k, s, a, f)?,
             .Const | .Sort => { let v = fixed_value(k, s, a, f); if v != 0 { v } else { eval_fixed(mut k, s, a, f)? } },
             _ => delay_other(mut k, s, a, f)?,
-        }
+        } }
         xs[j & 15] = x
         all = all | x
         hash = fold_cell(hash, x)
@@ -1865,7 +1870,7 @@ pub fn Machine.apply(mut k: Machine, s: Store, head: u32, base: u64, n: u64) -> 
         let body = t
         let taken: u64 = 0
         while done + taken < n && s.rows[body.to_u64()].tag == .Lam {
-            body = s.rows[body.to_u64()].second
+            body = s.rows[body.to_u64()].operand()
             taken += 1
          }
         let mark = k.stack.height

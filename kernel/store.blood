@@ -165,7 +165,8 @@ priv fn plain_together(a: u32, b: u32) -> u16 {
     (size | (a & IF_STUCK)).to_u16()
 }
 
-// The first two words of a row hold the operands in Node order. For
+// The first two words of a row hold the operands in Node order. An
+// application can pack a small variable index with the second operand. For
 // Let, Have and Proj there are three. The first word then indexes the first
 // two operands in details and the second word holds the last operand.
 @derive(Copy, Eq)
@@ -174,7 +175,7 @@ pub enum Form { Var, App, Lam, Pi, Const, Sort, Let, Have, Proj, Nat, Str, Bytes
 @derive(Copy)
 pub struct Row {
     first: u32,
-    second: u32,
+    payload: u32,
     // Up to 31 variables by number. With the high bit set, an index
     // into the table of full masks and bounds.
     bits: u32,
@@ -204,8 +205,25 @@ pub fn Row.repeated(r: Row) -> bool { (r.packed & MORE_USES) != 0 }
 @inline
 pub fn Row.uses(r: Row) -> u8 { std.num.min(((r.packed >> 13) & 3).to_u8(), 2) }
 
+// Application ids are below BIG. Set its bit only if the original
+// operand still fits with the variable number. The number is a hint for
+// eval_spine. All other consumers see the complete original id.
+priv const SHORT_ARG: u32 = 33554432
+
+@inline(always)
+priv fn as_argument(t: u32, index: u32) -> u32 {
+    if index < 63 && t < SHORT_ARG {
+        BIG | (index << 25) | t
+    } else { t }
+}
+
+@inline(always)
+pub fn Row.operand(r: Row) -> u32 {
+    if r.tag == .App && r.payload >= BIG { r.payload & (SHORT_ARG - 1) } else { r.payload }
+}
+
 @inline
-pub fn Row.parts(r: Row) -> (u32, u32) { (r.first, r.second) }
+pub fn Row.parts(r: Row) -> (u32, u32) { (r.first, r.operand()) }
 
 // Only the fast paths need to look at a row by tag and operands.
 @inline
@@ -588,9 +606,13 @@ pub fn Store.append_counted(mut s: Store, n: Node, uses: u8) -> u32 fails { Prob
     }
     let id = s.rows.len().to_u32()
     let bits = if mask < BIG.to_u64() { mask.to_u32() } else { s.long_mask(mask, flags) }
-    let (tag, first, second) = s.pack(n)
+    let (tag, first, payload) = s.pack(n)
+    // Variables do not otherwise use the second word. Cache the original
+    // row id and, when it fits, its small variable index as well. A caller
+    // that appends many applications just copies that word.
+    if tag == .Var { payload = as_argument(id, first) }
     let packed = ((flags >> 16).to_u16() & LEVELS_BIT) | (uses.to_u16() << 13) | plain
-    s.rows.push(Row { tag, first, second, bits, packed, args: 0 })
+    s.rows.push(Row { tag, first, payload, bits, packed, args: 0 })
     id
 }
 
@@ -609,7 +631,7 @@ pub fn Store.append_app(mut s: Store, a: u32, b: u32, uses: u8) {
     let meta = ((f.packed | x.packed) & LEVELS_BIT) | (uses.to_u16() << 13)
     if bits >= BIG { bits = s.high_application(a, b) }
     s.rows.push(Row {
-        tag: .App, first: a, second: b, bits,
+        tag: .App, first: a, payload: if x.tag == .Var { x.payload } else { b }, bits,
         packed: meta | plain_together(head, x.size().to_u32()),
         args: if f.args == 255 { f.args } else { f.args + 1 },
     })

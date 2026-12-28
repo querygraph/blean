@@ -1019,7 +1019,7 @@ priv fn Store.append_batch(mut s: Store, q: Batch) fails { Problem } {
             if (d.bits | e.bits) < BIG {
                 let packed = ((d.packed | e.packed) & LEVELS_BIT) | (uses[i].to_u16() << 13) | 1
                 let bits = d.bits | (e.bits >> 1)
-                s.rows.push(Row { tag, first: left, second: right, packed, bits })
+                s.rows.push(Row { tag, first: left, payload: right, packed, bits })
             } else {
                 let n: Node = if b < BIG { .Lam(left, right) } else { .Pi(left, right) }
                 let _ = s.append_counted(n, uses[i])?

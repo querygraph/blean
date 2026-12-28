@@ -199,14 +199,14 @@ priv fn Copies.look(mut c: Copies, s: Store, t: u32, p: Row, x: u32) -> bool {
     let q = s.rows[x.to_u64()]
     let binder = p.tag is .Lam | .Pi
     if !same_form(p, q) || !(binder || p.tag == .App) { return false }
-    if binder && !(may_match(s, p.first, q.first) && may_match(s, p.second, q.second)) { return false }
+    if binder && !(may_match(s, p.first, q.first) && may_match(s, p.operand(), q.operand())) { return false }
     let (m, n) = (s.mask_of(p), s.mask_of(q))
     if (m | n) >= TOP || m.popcount() != n.popcount() { return false }
     let (a, b) = (m.trailing_zeros(), n.trailing_zeros())
     let (i, j) = if a < b { (b - a, 0u64) } else { (0u64, a - b) }
     let w = Sides { u: m, v: n, i, j, even: (m << i) == (n << j) }
     let yes = if binder {
-        c.alike(s, w, p.first, q.first, 0) && c.alike(s, w, p.second, q.second, 1)
+        c.alike(s, w, p.first, q.first, 0) && c.alike(s, w, p.operand(), q.operand(), 1)
     } else { c.spines_alike(s, w, t, x, 0) }
     if yes { c.found[t.to_u64() & (FOUND - 1)] = (t, c.first(x)) }
     yes
@@ -236,9 +236,14 @@ priv fn Copies.spines_alike(mut c: Copies, s: Store, w: Sides, t: u32, x: u32, d
     let m: u64 = 0
     let (f, g) = (t, x)
     for _ in 0..n {
-        let (y, z) = (s.rows[f.to_u64()].second, s.rows[g.to_u64()].second)
-        f = s.rows[f.to_u64()].first
-        g = s.rows[g.to_u64()].first
+        let (left, right) = (s.rows[f.to_u64()], s.rows[g.to_u64()])
+        f = left.first
+        g = right.first
+        if (left.payload & right.payload) >= BIG {
+            if !same_place(w, (left.payload >> 25) & 63, (right.payload >> 25) & 63, deep) { return false }
+            continue
+        }
+        let (y, z) = (left.operand(), right.operand())
         let (p, q) = (s.rows[y.to_u64()], s.rows[z.to_u64()])
         if p.tag == .Var {
             if q.tag != .Var || !same_place(w, p.first, q.first, deep) { return false }
@@ -281,7 +286,7 @@ priv fn Copies.alike(mut c: Copies, s: Store, w: Sides, t: u32, x: u32, deep: u3
             },
             .Proj => {
                 if a == b { return c.apart_alike(s, w, a, b, d) }
-                let (y, z) = (p.second, q.second)
+                let (y, z) = (p.operand(), q.operand())
                 if s.details[p.first.to_u64()] != s.details[q.first.to_u64()] || !may_match(s, y, z) { return false }
                 a = y
                 b = z
@@ -290,7 +295,7 @@ priv fn Copies.alike(mut c: Copies, s: Store, w: Sides, t: u32, x: u32, deep: u3
                 if a == b { return c.apart_alike(s, w, a, b, d) }
                 let (y, z) = s.details[p.first.to_u64()]
                 let (k, l) = s.details[q.first.to_u64()]
-                let (r, o) = (p.second, q.second)
+                let (r, o) = (p.operand(), q.operand())
                 if !may_match(s, r, o) || !may_match(s, y, k) || !may_match(s, z, l) { return false }
                 if !c.alike(s, w, y, k, d) || !c.alike(s, w, z, l, d) { return false }
                 a = r

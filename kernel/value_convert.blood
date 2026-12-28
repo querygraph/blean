@@ -254,7 +254,7 @@ priv fn compares_first(s: Store, d: u32) -> bool {
 priv fn under_binders(s: Store, t: u32) -> (u32, u64) {
     let e = t
     let n: u64 = 0
-    while s.rows[e.to_u64()].tag == .Lam { e = s.rows[e.to_u64()].second; n += 1 }
+    while s.rows[e.to_u64()].tag == .Lam { e = s.rows[e.to_u64()].operand(); n += 1 }
     (e, n)
 }
 

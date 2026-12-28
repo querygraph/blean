@@ -400,9 +400,9 @@ priv fn shared_binders(s: Store, t: u32, u: u32) -> u64 {
     let (e, r) = (t, u)
     let n: u64 = 0
     while s.rows[e.to_u64()].tag == .Lam {
-        let b = s.rows[e.to_u64()].second
+        let b = s.rows[e.to_u64()].operand()
         if s.rows[r.to_u64()].tag != .Pi { break }
-        let d = s.rows[r.to_u64()].second
+        let d = s.rows[r.to_u64()].operand()
         n += 1
         e = b
         r = d
@@ -457,6 +457,9 @@ priv fn ready(k: Machine, w: u32, n: u64) -> bool {
     k.at(w) is .PiOf(_, _) && k.recs[w.to_u64()].memo.delta != 0 && k.recs[w.to_u64()].memo.cheap.to_u64() == n
 }
 
+@inline(always)
+priv fn stands_for(k: Machine, x: u32, v: u32) -> bool { x != 0 && (x == v || (k.at(x) is .Thunk(_, _) && k.recs[x.to_u64()].memo.core == v)) }
+
 // Is `v` the value of `t` in this frame? This only looks, and a no means
 // nothing. A variable or a constant is answered where it is asked.
 @inline
@@ -465,7 +468,7 @@ priv fn stands(mut k: Machine, s: Store, t: u32, f: Frame, v: u32) -> bool {
         .Var => {
             let i = s.rows[t.to_u64()].first
             let x = frame_get(k, s, f, i)
-            x != 0 && (x == v || (k.at(x) is .Thunk(_, _) && k.recs[x.to_u64()].memo.core == v))
+            stands_for(k, x, v)
         },
         .Const | .Sort => {
             let c: u32 = if s.rows[t.to_u64()].has_levels() { f.context } else { 0 }
@@ -499,9 +502,13 @@ priv fn stands_built(mut k: Machine, s: Store, t: u32, f: Frame, v: u32) -> bool
                 let i = start_of(e).wrapping_add(n)
                 let c = t
                 for j in 0..n {
-                    let (g, a) = s.rows[c.to_u64()].parts()
-                    if !stands(mut k, s, a, f, k.cells[i.wrapping_sub(j)]) { return false }
-                    c = g
+                    let a = s.rows[c.to_u64()].payload
+                    let value = k.cells[i.wrapping_sub(j)]
+                    if a >= BIG {
+                        let x = near(k, f, ((a >> 25) & 63).to_u64())
+                        if !stands_for(k, x, value) { return false }
+                    } else if !stands(mut k, s, a, f, value) { return false }
+                    c = s.rows[c.to_u64()].first
                 }
                 !(s.rows[c.to_u64()].tag == .Lam) && stands(mut k, s, c, f, h)
             },
@@ -542,7 +549,7 @@ priv fn closes_to(k: Machine, s: Store, t: u32, f: Frame, e: u32) -> bool {
 
 @inline
 priv fn argument_of(s: Store, t: u32) -> u32 {
-    if s.rows[t.to_u64()].tag == .App { s.rows[t.to_u64()].second } else { NONE }
+    if s.rows[t.to_u64()].tag == .App { s.rows[t.to_u64()].operand() } else { NONE }
 }
 
 // Checking the saved prefix only needs to compare the environments.
@@ -664,7 +671,7 @@ priv fn verify_application(mut k: Machine, s: Store, h: u32, args: u32, n: u64) 
         let b = p
         let tag: Form = if of { .Lam } else { .Pi }
         while i < known && s.rows[b.to_u64()].tag == tag {
-            b = s.rows[b.to_u64()].second
+            b = s.rows[b.to_u64()].operand()
             i = i.wrapping_add(1)
         }
         // The frame of the next domain ends at `at`. Its argument stands just above.
