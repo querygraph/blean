@@ -726,7 +726,7 @@ priv fn index_names(more: std.sync.Channel<Vec<Component>>, chunks: u64) -> Opti
     // Large files have about 1,500 names in each chunk. More make it grow.
     let slots = s.name_slots.len()
     while slots < chunks * 4096 { slots *= 2 }
-    s.name_slots = Vec.filled(slots, 0)
+    s.name_slots = zeros(slots)
     s.names.reserve(slots / 2)
     s.decl_of.reserve(slots / 2)
     let good = true

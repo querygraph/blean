@@ -2,6 +2,41 @@ namespace blean.kernel
 
 // A cleared table costs what was used, not what was reserved. One
 // declaration that needs a large table does not slow down the rest.
+// A large new table of zeros is only promised. If a page of it is read before
+// it is written, it first shows a page that all share, and the first write has
+// to put another one in its place. Every processor that runs a thread of this
+// process must then forget the old one, which takes far longer than the write.
+// A table of hashes is always read first. So give it its memory when it is new,
+// by one write to each page.
+priv const PAGE: u64 = 4096
+
+priv fn zeros(n: u64) -> Vec<u32> {
+    let v: Vec<u32> = Vec.filled(n, 0)
+    // Writing only zeros could be left out as having no effect.
+    let i: u64 = 0
+    while i < n { v[i] = 1; i += PAGE / 4 }
+    i = 0
+    while i < n { v[i] = 0; i += PAGE / 4 }
+    v
+}
+
+priv fn long_zeros(n: u64) -> Vec<u64> {
+    let v: Vec<u64> = Vec.filled(n, 0)
+    let i: u64 = 0
+    while i < n { v[i] = 1; i += PAGE / 8 }
+    i = 0
+    while i < n { v[i] = 0; i += PAGE / 8 }
+    v
+}
+
+// In an empty cell the key does not matter.
+priv fn empty_cells(n: u64) -> Vec<Cell> {
+    let v: Vec<Cell> = Vec.filled(n, Cell {})
+    let i: u64 = 0
+    while i < n { v[i].key = 1; i += PAGE / 16 }
+    v
+}
+
 pub struct Table {
     cells: Vec<Cell> = Vec.filled(1024, Cell {}),
     used: Vec<u32> = [],
@@ -57,7 +92,7 @@ pub fn Table.put(mut t: Table, key: u64, value: u32) {
 @cold
 priv fn grow_table(mut t: Table) {
     let size = t.cells.len() * 4
-    let cells: Vec<Cell> = Vec.filled(size, Cell {})
+    let cells = empty_cells(size)
     let n: u64 = 0
     // Going through the old places in order writes the new ones in order too, in
     // four parts, since a place is the lower bits of a hash. In the order the

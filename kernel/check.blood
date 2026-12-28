@@ -508,7 +508,7 @@ priv fn take_run(w: Work, mut part: u64, mut helping: bool) -> (u64, u64) {
 // its whole interval, leaving its parent just after the last child.
 priv fn by_names(s: Store, parts: u64) -> (Vec<u32>, Vec<u64>) {
     let total = s.tasks.len()
-    let pos: Vec<u32> = Vec.filled(s.names.len(), 0)
+    let pos = zeros(s.names.len())
     for t in s.tasks { pos[task_name(s, t).to_u64()] += 1 }
     let i = pos.len()
     while i > 1 {

@@ -538,10 +538,10 @@ pub fn Machine.reset(mut k: Machine, s: Store) {
         for _ in 0..k.open { k.recs.push(Rec {}) }
         k.cells = Vec.filled(2 * k.open_cells, 0)
         k.cells[0] = 1
-        k.closed_slots = Vec.filled(2 * k.open, 0)
-        k.closed_env_slots = Vec.filled(2 * k.open, 0)
-        k.level_memo = Vec.filled(LEVEL_PLACES, Cell {})
-        k.list_memo = Vec.filled(LIST_PLACES, 0)
+        k.closed_slots = zeros(2 * k.open)
+        k.closed_env_slots = zeros(2 * k.open)
+        k.level_memo = empty_cells(LEVEL_PLACES)
+        k.list_memo = long_zeros(LIST_PLACES)
         k.crowded = false
     } else {
         wipe(mut k.closed_slots)
@@ -576,8 +576,8 @@ pub fn Machine.reset(mut k: Machine, s: Store) {
         for i in 0..LIST_PLACES { k.list_memo[i] = 0 }
     }
     if k.ops.is_empty() {
-        k.proofs = Vec.filled(s.decls.len(), 0)
-        k.projectors = Vec.filled(s.decls.len(), 0)
+        k.proofs = long_zeros(s.decls.len())
+        k.projectors = long_zeros(s.decls.len())
         k.copies.start()
         for o in OPERATIONS { k.ops.push(s.child(s.known.nat, o)) }
     }
@@ -620,7 +620,7 @@ priv fn forget_open(mut k: Machine) {
     if k.slots.len() > KEPT { k.slots = Vec.filled(16384, 0) } else { wipe(mut k.slots) }
     k.hashed_envs = 0
     k.top = k.open_cells
-    if k.env_slots.len() > KEPT { k.env_slots = Vec.filled(65536, 0) } else { wipe(mut k.env_slots) }
+    if k.env_slots.len() > KEPT { k.env_slots = zeros(65536) } else { wipe(mut k.env_slots) }
     for i in 0..RECENT { k.evaluated[i] = Recent {} }
     for i in 0..APPLIED { k.applied[i] = (0, 0) }
     for i in 0..FIELDS { k.fields[i] = Field {} }
@@ -638,7 +638,7 @@ priv fn forget_open(mut k: Machine) {
     // Slot zero in keys is just the sentinel. key_node appends a key
     // before setting a slot. If none was appended this table stayed clear.
     if k.key_slots.len() > KEPT {
-        k.key_slots = Vec.filled(65536, 0)
+        k.key_slots = zeros(65536)
     } else if k.keys.len() > 1 {
         wipe(mut k.key_slots)
     }
@@ -817,7 +817,7 @@ priv fn open_application(mut k: Machine, h: u32, args: u32, given: u32, bit: u32
 @cold
 priv fn grow_values(mut k: Machine) {
     let size = k.slots.len() * 2
-    let slots: Vec<u32> = Vec.filled(size, 0)
+    let slots = zeros(size)
     for old in k.slots {
         if old == 0 { continue }
         let id = old & ID
@@ -1061,7 +1061,7 @@ priv fn more_cells(mut k: Machine, end: u64) {
 // comes after a header, of which the first cell is its length.
 @cold
 priv fn slots_for(cells: Vec<u32>, top: u64, first: u64, header: u64, size: u64) -> Vec<u32> {
-    let slots: Vec<u32> = Vec.filled(size, 0)
+    let slots = zeros(size)
     let id = first
     while id < top {
         let start = id + header

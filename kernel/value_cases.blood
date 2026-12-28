@@ -24,7 +24,7 @@ pub struct Branch { ctor: u32, case: u32, fields: u32 }
 
 priv fn cases_of(mut k: Machine, s: Store, d: u32) -> u32 {
     if d == NONE || s.decls[d.to_u64()].kind != .Def { return NOT_CASES }
-    if k.shapes.is_empty() { k.shapes = Vec.filled(s.decls.len(), 0) }
+    if k.shapes.is_empty() { k.shapes = zeros(s.decls.len()) }
     let known = k.shapes[d.to_u64()]
     if known != 0 { return known }
     let first = k.branches.len()

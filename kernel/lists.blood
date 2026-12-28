@@ -46,7 +46,7 @@ priv fn equal_lists(a: [u32], b: [u32]) -> bool {
 
 @cold
 priv fn more_lists(mut l: Lists) {
-    let slots: Vec<u32> = Vec.filled(std.num.max(l.slots.len() * 2, 1024), 0)
+    let slots = zeros(std.num.max(l.slots.len() * 2, 1024))
     let mask = slots.len() - 1
     for id in 1..l.len() {
         let i = (hash_cells(l.at(id.to_u32())) >> 7) & mask

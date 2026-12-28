@@ -38,7 +38,7 @@ priv fn key_node(mut k: Machine, n: Node) -> u32 fails { Problem } {
 @cold
 priv fn grow_keys(mut k: Machine) {
     let size = k.key_slots.len() * 2
-    let slots: Vec<u32> = Vec.filled(size, 0)
+    let slots = zeros(size)
     for id in 1..k.keys.len() {
         let h = hash_node(k.keys[id])
         let i = (h >> 7) & (size - 1)
