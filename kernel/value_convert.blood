@@ -26,6 +26,18 @@ priv fn alike_known(k: Machine, a: u32, b: u32) -> bool {
 
 @inline(never)
 priv fn equal_new(mut k: Machine, s: Store, a: u32, b: u32) -> bool fails { Problem } {
+    let (p, q) = (k.recs[a.to_u64()], k.recs[b.to_u64()])
+    let proofs = shared_head(k, a, p, b, q)
+    if proofs != 0 {
+        deeper(mut k)?
+        let base = k.stack.height
+        let before = k.odd
+        let r = same_arguments(mut k, s, a, b, p, q, proofs)? || compare_rest(mut k, s, a, b)?
+        k.stack.truncate(base)
+        higher_up(mut k)
+        note_answer(mut k, a, b, r, before)
+        return r
+    }
     let (x, y) = (a, b)
     if k.at(a) is .Thunk(_, _) || k.at(b) is .Thunk(_, _) {
         x = k.force(s, a)?
@@ -47,11 +59,68 @@ priv fn equal_new(mut k: Machine, s: Store, a: u32, b: u32) -> bool fails { Prob
     let r = compare_values(mut k, s, x, y)?
     k.stack.truncate(base)
     higher_up(mut k)
-    if r { note_same(mut k, x, y, k.odd != before) } else {
-        k.odd = before
-        if !k.skipped { note_unequal(mut k, x, y) }
-    }
+    note_answer(mut k, x, y, r, before)
     r
+}
+
+@inline
+priv fn note_answer(mut k: Machine, a: u32, b: u32, r: bool, before: u64) {
+    if r { note_same(mut k, a, b, k.odd != before) } else {
+        k.odd = before
+        if !k.skipped { note_unequal(mut k, a, b) }
+    }
+}
+
+// Most comparisons are of two applications of one constant to as many arguments, with
+// nothing noted about them yet, and most of those find equal arguments. This says
+// which arguments of the constant are proofs, see `proof_arguments`, or 0 if any
+// of that is not so. It asks at once for all that `equal_new` and `guess` go
+// through one by one.
+@inline(always)
+priv fn shared_head(k: Machine, a: u32, p: Rec, b: u32, q: Rec) -> u64 {
+    let .App(h, _) = p.val else { return 0 }
+    let .App(g, _) = q.val else { return 0 }
+    if h != g || p.given != q.given || p.link != a || q.link != b { return 0 }
+    if (p.memo.flags & q.memo.flags & (PAIRED | UNLIKE | SPLIT)) != 0 { return 0 }
+    if k.keys.len() > 1 || !k.cut.used.is_empty() || steps(k) >= SMALL { return 0 }
+    let c = k.recs[h.to_u64()]
+    if !(c.val is .Const(_, _)) || (c.memo.cheap & KNOWN) == 0 { return 0 }
+    k.proofs[c.memo.core.to_u64()]
+}
+
+// `guess` for such a pair, up to the end of what `compare_values` does with a good one.
+@inline(always)
+priv fn same_arguments(mut k: Machine, s: Store, a: u32, b: u32, p: Rec, q: Rec, proofs: u64) -> bool fails { Problem } {
+    let .App(_, d) = p.val else { return false }
+    let .App(_, e) = q.val else { return false }
+    let (fence, room, eager) = (k.fence, k.room, k.eager)
+    let (base, terms) = (k.stack.height, k.terms.len())
+    let before = k.odd
+    let mine = steps(k) + (if k.hasty { GUESS } else { std.num.max(steps(k) / 8, GUESS) })
+    let bounded = mine < fence
+    if bounded { stop_at(mut k, mine) }
+    let r = try { equal_cells(mut k, s, a, b, d, e, p.given.to_u64(), proofs)? } catch {
+        Problem { why } => {
+            if !bounded || k.left >= 0 { if bounded { stop_at(mut k, fence) }; fail Problem { why } }
+            k.odd = before
+            k.room = room
+            k.eager = eager
+            k.stack.truncate(base)
+            k.terms.truncate(terms)
+            k.cut.put(either(a, b), 1)
+            stop_at(mut k, fence)
+            return false
+        },
+    }
+    if !r {
+        k.odd = before
+        if !k.skipped { note_apart(mut k, a, b) }
+    }
+    if bounded { stop_at(mut k, fence) }
+    if !r { return false }
+    if k.odd != before && !in_order(mut k, s, a, b)? { k.odd = before; return false }
+    if ((p.memo.pool | q.memo.pool) & 1) == 0 || k.eager { compute_first(mut k, s, a)? }
+    true
 }
 
 priv fn quick_values(mut k: Machine, s: Store, a: u32, b: u32) -> Answer fails { Problem } {
@@ -137,6 +206,11 @@ priv fn compare_values(mut k: Machine, s: Store, a: u32, b: u32) -> bool fails {
     } else {
         match quick_kinds(mut k, s, a, b)? { .Yes => { return true }, .No => { return false }, _ => {} }
     }
+    compare_rest(mut k, s, a, b)?
+}
+
+// The same once the arguments of two applications did not settle it.
+priv fn compare_rest(mut k: Machine, s: Store, a: u32, b: u32) -> bool fails { Problem } {
     if is_value_const(k, b, s.known.yes) && (!k.open_value(a) || k.eager) {
         if k.whnf(s, a)? == b { return true }
     }
@@ -523,7 +597,7 @@ priv fn probe(mut k: Machine, s: Store, a: u32, b: u32) -> bool fails { Problem 
     if steps(k) > SMALL && k.key(s, a)? == k.key(s, b)? { return true }
     if known_pair(k, k.apart, a, b, SPLIT) { return false }
     let before = k.odd
-    if spine_values(mut k, s, h, a, b, n)? { return true }
+    if spine_values(mut k, s, a, b, n)? { return true }
     k.odd = before
     if !k.skipped { note_apart(mut k, a, b) }
     false
@@ -535,12 +609,20 @@ priv fn probe(mut k: Machine, s: Store, a: u32, b: u32) -> bool fails { Problem 
 // those. Since 4.38 that finds the same. Before, `Acc.rec` could look into a
 // proof, and two types that both equal a third need not be equal for Lean. So
 // they are compared for older exports, after all else, for it takes long.
-priv fn spine_values(mut k: Machine, s: Store, h: u32, a: u32, b: u32, n: u64) -> bool fails { Problem } {
+priv fn spine_values(mut k: Machine, s: Store, a: u32, b: u32, n: u64) -> bool fails { Problem } {
     let .App(_, d) = k.at(a) else { fail bad("application expected") }
     let .App(_, e) = k.at(b) else { fail bad("application expected") }
+    // Without a difference there is no need to know which are proofs.
+    equal_cells(mut k, s, a, b, d, e, n, 0)?
+}
+
+// The same with the lists `d` and `e` of the arguments, and which of them are
+// proofs as `skip`, or 0 if that is not known yet.
+@inline
+priv fn equal_cells(mut k: Machine, s: Store, a: u32, b: u32, d: u32, e: u32, n: u64, known: u64) -> bool fails { Problem } {
     let (x, y) = (start_of(d).wrapping_add(1), start_of(e).wrapping_add(1))
     let one: u64 = 1
-    let skip: u64 = 0
+    let skip = known
     let late: u64 = 0
     let i = n
     while i != 0 {
@@ -554,7 +636,7 @@ priv fn spine_values(mut k: Machine, s: Store, h: u32, a: u32, b: u32, n: u64) -
             rest = rest ^ (one << (j & 63))
             j = j.wrapping_add(from)
             let (u, v) = (k.cells[x.wrapping_add(j)], k.cells[y.wrapping_add(j)])
-            if skip == 0 { skip = proofs_of(mut k, s, h)? }
+            if skip == 0 { skip = proofs_of(mut k, s, k.head(a))? }
             if j >= 60 || ((skip >> j) & 1) == 0 {
                 if !k.equal(s, u, v)? { return false }
             } else if k.root(u) != k.root(v) {
