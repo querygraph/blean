@@ -49,7 +49,7 @@ test "what a term gave is found again exactly if every variable it reads is the 
             k.stack.hold(cells)?
             let f = Frame { at: n - 1, context: 3, term: NONE, env: 0, origin: n - 1 }
             let near_enough = together(s.rows[t.to_u64()].bits)
-            keep_value(mut k, s, t, f, if near_enough { KEPT_NEAR } else { KEPT_REMOTE }, 77)
+            keep_value(mut k, s, t, f, if near_enough { s.rows[t.to_u64()].bits } else { KEPT_REMOTE }, 77)
             let known = near_enough || (m >> m.trailing_zeros()) < 65536 || m.popcount() <= 16
             // With more than sixteen variables it belongs to `far`.
             let nothing: u32 = if known { 0 } else { ASK_FAR }
@@ -160,6 +160,81 @@ test "packed application arguments round trip at both boundaries" {
                 if pay >= BIG { assert ((pay >> 25) & 63) == i }
                 let other = Row { tag: .Const, first: i, payload: BIG | id, bits: 0, packed: 0 }
                 assert other.operand() == (BIG | id)
+            }
+        }
+    }
+}
+
+// Astra. An application without loose variables may still need its
+// universe context. Test both return paths, including the first long one.
+test "a fixed application is remembered in exactly its universe context" {
+    let s = Store.new(true)
+    let u = s.name(Component { parent: 0, text: "u", number: .None })?
+    let params = s.list([u])
+    let variable = s.append(.Sort(s.level(.Param(u))))?
+    let prop = s.append(.Sort(0))?
+    let c = s.append(.Const(1, 0))?
+    let k = Machine { fence: MACHINE_FUEL }
+    k.reset(s)
+    k.reset(s)
+    let low = k.context(params, k.lists.number([0]))?
+    let high = k.context(params, k.lists.number([1]))?
+    for n in [1u64, 2, 7, 14, 15, 16, 17, 32] {
+        for arg in [variable, prop] {
+            let t = c
+            for _ in 0..n { t = s.append(.App(t, arg))? }
+            let a = enter_with(mut k, s, t, low, 0, 0)?
+            let b = enter_with(mut k, s, t, high, 0, 0)?
+            assert a.context != b.context && a.context != 0 && b.context != 0
+            let x = k.eval(s, t, a)?
+            let parametric = arg == variable
+            let first: u32 = if parametric { a.context } else { 0 }
+            let other: u32 = if parametric { 0 } else { a.context }
+            assert fixed_get(k, t, first) == x && fixed_get(k, t, other) == 0
+            assert fixed_get(k, t, b.context) == 0
+            let y = k.eval(s, t, b)?
+            assert fixed_get(k, t, if parametric { b.context } else { 0 }) == y
+            assert (x != y) == parametric && k.eval(s, t, a)? == x
+            for i in 0..n {
+                assert k.at(k.argument(x, i)) == .Sort(0)
+                assert k.at(k.argument(y, i)) == .Sort(if parametric { 1 } else { 0 })
+            }
+        }
+    }
+}
+
+// The numbers 1, 2 and 3 used to name different ways of keeping a
+// value. Each is also a real mask, as is a single bit at position 30.
+test "an application and a binder remember the same live variables" {
+    let s = Store.new(true)
+    let c = s.append(.Const(1, 0))?
+    let ty = s.append(.Sort(0))?
+    let k = Machine { fence: MACHINE_FUEL }
+    k.reset(s)
+    k.reset(s)
+    let x = k.intern(.Nat(10))?
+    let y = k.intern(.Nat(11))?
+    for bits in [1u32, 2, 3, 5, 129, 255, 0x4000_0000, 0x7f80_0000] {
+        let t = c
+        let body = c
+        for i in 0u32..31 {
+            if (bits & (1u32 << i)) == 0 { continue }
+            t = s.append(.App(t, s.append(.Var(i))?))?
+            body = s.append(.App(body, s.append(.Var(i + 1))?))?
+        }
+        for term in [t, s.append(.Lam(ty, body))?, s.append(.Pi(ty, body))?] {
+            used(mut s, term)
+            used(mut s, term)
+            assert s.rows[term.to_u64()].bits == bits
+            k.stack.hold(Vec.filled(31, x))?
+            let f = enter_with(mut k, s, term, 0, 0, 31)?
+            let v = k.eval(s, term, f)?
+            assert recall(k, term, f, bits) == v
+            for i in 0u64..31 {
+                k.stack.put(30 - i, y)
+                let live = (bits & (1u32 << i.to_u32())) != 0
+                assert recall(k, term, f, bits) == (if live { 0 } else { v })
+                k.stack.put(30 - i, x)
             }
         }
     }

@@ -1686,7 +1686,7 @@ priv fn eval_other(mut k: Machine, s: Store, t: u32, f: Frame) -> u32 fails { Pr
             if again { let v = recall(k, t, f, bits); if v != 0 { return v } }
             let env = k.close(s, t, f)?
             let r = k.bind(s, if s.rows[t.to_u64()].tag == .Lam { .Lam(t, env) } else { .Pi(t, env) })?
-            if again { keep_value(mut k, s, t, f, KEPT_NEAR, r) }
+            if again { keep_value(mut k, s, t, f, bits, r) }
             r
         },
         .Nat => k.intern(.Nat(s.rows[t.to_u64()].first))?,
@@ -1719,10 +1719,12 @@ priv fn eval_other(mut k: Machine, s: Store, t: u32, f: Frame) -> u32 fails { Pr
 }
 
 // What an application is kept by, for `eval_spine`.
+// In the common case keep the mask itself. A nonempty mask for
+// together() lies between 1 and BIG - 1. Reserve the other values.
 priv const KEPT_NOT: u32 = 0
-priv const KEPT_FIXED: u32 = 1
-priv const KEPT_NEAR: u32 = 2
-priv const KEPT_REMOTE: u32 = 3
+priv const KEPT_FIXED: u32 = 2147483648
+priv const KEPT_PARAM: u32 = 2147483649
+priv const KEPT_REMOTE: u32 = 2147483650
 
 // The value of an application. What is known comes back from here, so that
 // only an application that has to be evaluated costs a call.
@@ -1734,13 +1736,13 @@ priv fn eval_application(mut k: Machine, s: Store, t: u32, f: Frame) -> u32 fail
         let c: u32 = if parametric { f.context } else { 0 }
         let v = fixed_get(k, t, c)
         if v != 0 { return v }
-        return eval_spine(mut k, s, t, f, KEPT_FIXED)?
+        return eval_spine(mut k, s, t, f, if parametric { KEPT_PARAM } else { KEPT_FIXED })?
     }
     let bits = s.rows[t.to_u64()].bits
     if together(bits) {
         let v = recall(k, t, f, bits)
         if v != 0 { return v }
-        return eval_spine(mut k, s, t, f, KEPT_NEAR)?
+        return eval_spine(mut k, s, t, f, bits)?
     }
     if s.rows[t.to_u64()].repeated() {
         let v = recall_remote(k, s, t, f)
@@ -1889,18 +1891,16 @@ priv fn fixed_value(k: Machine, s: Store, t: u32, f: Frame) -> u32 {
 
 @inline(always)
 priv fn keep_value(mut k: Machine, s: Store, t: u32, f: Frame, kept: u32, r: u32) {
-    match kept {
-        KEPT_FIXED => {
-            let c: u32 = if s.rows[t.to_u64()].has_levels() { f.context } else { 0 }
-            fixed_put(mut k, t, c, r)
-        },
-        KEPT_NEAR => {
-            let bits = s.rows[t.to_u64()].bits
-            let place = spot(k, t, lowest(f, bits)) & (RECENT - 1)
-            k.evaluated[place] = recent(k, t, f, bits, r)
-        },
-        KEPT_REMOTE => { keep_remote(mut k, s, t, f, r) },
-        _ => {},
+    if kept == KEPT_NOT { return }
+    if kept < BIG {
+        let bits = kept
+        let place = spot(k, t, lowest(f, bits)) & (RECENT - 1)
+        k.evaluated[place] = recent(k, t, f, bits, r)
+    } else if kept == KEPT_REMOTE {
+        keep_remote(mut k, s, t, f, r)
+    } else {
+        let c: u32 = if kept == KEPT_PARAM { f.context } else { 0 }
+        fixed_put(mut k, t, c, r)
     }
 }
 
