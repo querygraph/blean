@@ -278,3 +278,24 @@ test "outside references survive hits and collisions in one slot" {
     for t in [a, a, a, b, b, b, a, b] { count(mut r, mut next, t) }
     assert r.outside == [a, a, b, b, a, b]
 }
+
+test "both operands agree with the printed numbers at every pair of widths" {
+    let shapes = app_shapes()
+    let numbers = [0u32, 1, 9, 10, 23, 99, 100, 321, 999, 1234, 56789, 987654,
+                   1000000, 3456701, 10000000, 56789321, 99999999, 100000000, 123456789, 199999999]
+    for a in numbers {
+        for f in numbers {
+            let next = Next { seen: Vec.filled(SEEN, NONE) }
+            let r = Rows { first_node: 200000000 }
+            let seed = Rows { first_node: 199999999 }
+            add(mut seed, mut next, .Sort(0))
+            let b: Vec<u8> = []
+            b.push_str("{\"app\":{\"arg\":$a,\"fn\":$f},\"ie\":200000000}\n")
+            let n = b.len()
+            b.push_str("abcdefghijklmnopqrstuvwxyzABCDEFGHIJKLMNOPQRSTUVWXYZ")
+            let at = 0u64
+            assert application_at(mut r, mut next, b.view_of(), mut at, shapes.view_of())
+            assert at == n && r.nodes.len() == 1 && r.nodes[0] == (f, a)
+        }
+    }
+}
