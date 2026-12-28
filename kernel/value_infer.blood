@@ -472,8 +472,8 @@ priv fn stands(mut k: Machine, s: Store, t: u32, f: Frame, v: u32) -> bool {
         },
         .Const | .Sort => {
             let c: u32 = if s.rows[t.to_u64()].has_levels() { f.context } else { 0 }
-            let (have, x) = k.constants[fixed_slot(t, c)]
-            if have == pair(t, c) { x == v } else { stands_new(mut k, s, t, f, v) }
+            let x = fixed_get(k, t, c)
+            if x != 0 { x == v } else { stands_new(mut k, s, t, f, v) }
         },
         _ => stands_built(mut k, s, t, f, v),
     }
@@ -709,8 +709,8 @@ priv fn fits_at_once(k: Machine, s: Store, a: u32, dom: u32, at: u64, context: u
         .Var => d.first < 63 && k.place(at.wrapping_sub(d.first.to_u64())) == m.ty,
         .Const | .Sort => {
             let c: u32 = if d.has_levels() { context } else { 0 }
-            let (have, x) = k.constants[fixed_slot(dom, c)]
-            have == pair(dom, c) && x == m.ty
+            let x = fixed_get(k, dom, c)
+            x != 0 && x == m.ty
         },
         _ => false,
     }

@@ -380,7 +380,7 @@ pub struct Machine {
     list_slots: Vec<u32> = [],
     // The last value of a sort, constant or closed application by term and context,
     // at a slot of its own.
-    constants: [(u64, u32); 65536] = no_constants(),
+    constants: [u64; 65536] = no_constants(),
     contexts: Vec<(u32, u32)> = [],
     context_ids: Table = Table {},
     // The environment of each context, by its parameters and their levels.
@@ -474,7 +474,7 @@ pub struct Machine {
     task_at: u64 = 0,
 }
 
-priv fn no_constants() -> [(u64, u32); 65536] { [(0, 0); 65536] }
+priv fn no_constants() -> [u64; 65536] { [0; 65536] }
 priv fn nothing_remote() -> [Remote; 2048] { [Remote {}; 2048] }
 priv fn nothing_far() -> [Distant; 1024] { [Distant {}; 1024] }
 priv fn no_prefixes() -> [Prefix; 4096] { [Prefix {}; 4096] }
@@ -548,7 +548,7 @@ pub fn Machine.reset(mut k: Machine, s: Store) {
         k.closed_envs = 1
         k.crowded = false
     }
-    for i in 0..FIXED { k.constants[i] = (0, 0) }
+    for i in 0..FIXED { k.constants[i] = 0 }
     if k.kept_wide > KEPT_WORDS {
         k.wide.clear()
         k.wide_cells = [0]
@@ -1606,6 +1606,24 @@ priv const FIXED: u64 = 65536
 @inline
 priv fn fixed_slot(t: u32, c: u32) -> u64 { (t.to_u64() ^ (c.to_u64() * 61)) & (FIXED - 1) }
 
+// The slot and context give the low 16 bits of t. Only the high half,
+// the context and the value id remain to keep. An id is below ID, and
+// contexts too large for this shortcut never give a hit.
+@inline(always)
+priv fn stamp(t: u32, c: u32) -> u64 { (c.to_u64() << 16) | (t >> 16).to_u64() }
+
+@inline(always)
+priv fn fixed_get(k: Machine, t: u32, c: u32) -> u32 {
+    let word = k.constants[fixed_slot(t, c)]
+    if word >> 28 == stamp(t, c) { (word & ID.to_u64()).to_u32() } else { 0 }
+}
+
+@inline(always)
+priv fn fixed_put(mut k: Machine, t: u32, c: u32, v: u32) {
+    if c < 1048576 { k.constants[fixed_slot(t, c)] = (stamp(t, c) << 28) | v.to_u64() }
+}
+
+
 // Head normal form for beta and zeta. Recursors, projections and
 // definitions at the head are left for `core` and `whnf`.
 @inline
@@ -1637,7 +1655,7 @@ priv fn eval_fixed(mut k: Machine, s: Store, t: u32, f: Frame) -> u32 fails { Pr
         .Sort => { let l = s.rows[t.to_u64()].first; let u = k.level(s, l, c)?; k.intern(.Sort(u))? },
         _ => { fail bad("unreachable term") },
     }
-    k.constants[fixed_slot(t, c)] = (pair(t, c), r)
+    fixed_put(mut k, t, c, r)
     r
 }
 
@@ -1649,11 +1667,11 @@ priv fn eval_other(mut k: Machine, s: Store, t: u32, f: Frame) -> u32 fails { Pr
         .Lam | .Pi if s.rows[t.to_u64()].bits == 0 => {
             // Without variables the value is the same wherever this stands.
             let c: u32 = if s.rows[t.to_u64()].has_levels() { f.context } else { 0 }
-            let (have, v) = k.constants[fixed_slot(t, c)]
-            if have == pair(t, c) && v != 0 { return v }
+            let v = fixed_get(k, t, c)
+            if v != 0 { return v }
             let env = k.close(s, t, f)?
             let r = k.intern(if s.rows[t.to_u64()].tag == .Lam { .Lam(t, env) } else { .Pi(t, env) })?
-            k.constants[fixed_slot(t, c)] = (pair(t, c), r)
+            fixed_put(mut k, t, c, r)
             r
         },
         .Lam | .Pi => {
@@ -1710,8 +1728,8 @@ priv fn eval_application(mut k: Machine, s: Store, t: u32, f: Frame) -> u32 fail
     if s.rows[t.to_u64()].bits == 0 {
         // Without variables the value is the same wherever this stands.
         let c: u32 = if parametric { f.context } else { 0 }
-        let (have, v) = k.constants[fixed_slot(t, c)]
-        if have == pair(t, c) && v != 0 { return v }
+        let v = fixed_get(k, t, c)
+        if v != 0 { return v }
         return eval_spine(mut k, s, t, f, KEPT_FIXED)?
     }
     let bits = s.rows[t.to_u64()].bits
@@ -1855,8 +1873,7 @@ priv fn eval_long(mut k: Machine, s: Store, t: u32, f: Frame, kept: u32) -> u32 
 @inline(always)
 priv fn fixed_value(k: Machine, s: Store, t: u32, f: Frame) -> u32 {
     let c: u32 = if s.rows[t.to_u64()].has_levels() { f.context } else { 0 }
-    let (have, v) = k.constants[fixed_slot(t, c)]
-    if have == pair(t, c) { v } else { 0 }
+    fixed_get(k, t, c)
 }
 
 @inline(always)
@@ -1864,7 +1881,7 @@ priv fn keep_value(mut k: Machine, s: Store, t: u32, f: Frame, kept: u32, r: u32
     match kept {
         KEPT_FIXED => {
             let c: u32 = if s.rows[t.to_u64()].has_levels() { f.context } else { 0 }
-            k.constants[fixed_slot(t, c)] = (pair(t, c), r)
+            fixed_put(mut k, t, c, r)
         },
         KEPT_NEAR => {
             let bits = s.rows[t.to_u64()].bits

@@ -445,3 +445,38 @@ test "a list of levels keeps its number while their table grows" {
     for j in 0..lists.len() { assert k.lists[first.to_u64() + j] == lists[j] }
     assert k.list_slots.len() >= 2 * k.lists.len()
 }
+
+// Astra. Low term bits are omitted because the context and slot recover
+// them exactly. Make many collisions there and at the context cutoff.
+test "the compact constant cache cannot confuse omitted term bits" {
+    let k = Machine {}
+    let cases: Vec<u32> = [0, 1, 15, 65535, 65536, 1048574, 1048575]
+    let terms: Vec<u32> = [0, 1, 2147483647, 2147483648, 4294967294]
+    for t in terms {
+        for c in cases {
+            for value in [1u32, 262143, 262144, ID - 1] {
+                fixed_put(mut k, t, c, value)
+                assert fixed_get(k, t, c) == value
+                let clash = t ^ 65536
+                assert fixed_slot(t, c) == fixed_slot(clash, c)
+                assert fixed_get(k, clash, c) == 0
+                // A high, unstorable context aliases the same low bits.
+                let huge = c | 1048576
+                assert fixed_slot(t, huge) == fixed_slot(t, c)
+                assert fixed_get(k, t, huge) == 0
+                fixed_put(mut k, t, huge, ID - 2)
+                assert fixed_get(k, t, c) == value
+                // Keep the high term bits and change only the omitted part.
+                for other in cases {
+                    if other == c { continue }
+                    let a = t ^ (fixed_slot(t, c) ^ fixed_slot(t, other)).to_u32()
+                    assert fixed_slot(a, other) == fixed_slot(t, c)
+                    assert fixed_get(k, a, other) == 0
+                }
+                fixed_put(mut k, clash, c, ID - 2)
+                assert fixed_get(k, t, c) == 0
+                assert fixed_get(k, clash, c) == ID - 2
+            }
+        }
+    }
+}
