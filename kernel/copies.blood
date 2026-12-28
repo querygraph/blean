@@ -240,11 +240,12 @@ priv fn Copies.spines_alike(mut c: Copies, s: Store, w: Sides, t: u32, x: u32, d
         f = s.rows[f.to_u64()].first
         g = s.rows[g.to_u64()].first
         let (p, q) = (s.rows[y.to_u64()], s.rows[z.to_u64()])
-        if p.bits == 0 || q.bits == 0 {
+        if p.tag == .Var {
+            if q.tag != .Var || !same_place(w, p.first, q.first, deep) { return false }
+        } else if p.bits == 0 || q.bits == 0 {
             if y != z { return false }
-        } else if !same_form(p, q) { return false } else if p.tag == .Var {
-            if !same_place(w, p.first, q.first, deep) { return false }
         } else {
+            if !same_form(p, q) { return false }
             others[m & 15] = pair(y, z)
             m = m.wrapping_add(1)
         }
@@ -273,7 +274,9 @@ priv fn Copies.alike(mut c: Copies, s: Store, w: Sides, t: u32, x: u32, deep: u3
             // Copies on their own, and the same variables.
             .Lam | .Pi => { return c.apart_alike(s, w, a, b, d) },
             .App => {
-                if a == b || p.size() >= LARGE { return c.apart_alike(s, w, a, b, d) }
+                if a == b || (p.size() >= LARGE && (p.repeated() || q.repeated())) {
+                    return c.apart_alike(s, w, a, b, d)
+                }
                 return c.spines_alike(s, w, a, b, d)
             },
             .Proj => {
@@ -332,6 +335,10 @@ priv fn moves(w: Sides, a: u64, b: u64, deep: u32) -> bool {
     if (a & bound) != (b & bound) { return false }
     let (x, y) = (a >> deep.to_u64(), b >> deep.to_u64())
     if w.even { return (x << w.i) == (y << w.j) }
+    // If both use every variable of their whole, both rank lists
+    // start at zero and have the same length. Bound variables were
+    // checked separately above.
+    if x == w.u && y == w.v { return true }
     while x != 0 && y != 0 {
         // The numbers below the lowest one left.
         let (i, j) = (~x & x.wrapping_sub(1), ~y & y.wrapping_sub(1))
