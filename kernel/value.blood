@@ -376,7 +376,8 @@ pub struct Machine {
     active: Vec<u32> = [],
     levels: Levels = Levels {},
     lists: Vec<Vec<u32>> = [[]],
-    list_ids: Map<Vec<u32>, u32> = Map.new(),
+    // Where the lists are, by their hash.
+    list_slots: Vec<u32> = [],
     // The last value of a sort, constant or closed application by term and context,
     // at a slot of its own.
     constants: [(u64, u32); 65536] = no_constants(),
@@ -564,8 +565,7 @@ pub fn Machine.reset(mut k: Machine, s: Store) {
     if k.ops.is_empty() || worn(k) {
         k.levels = Levels {}
         k.lists = [[]]
-        k.list_ids = Map.new()
-        k.list_ids.insert([], 0)
+        k.list_slots = []
         k.contexts = [(0, 0)]
         k.context_ids.clear()
         k.level_memo.clear()
@@ -1273,13 +1273,49 @@ priv fn close_long(mut k: Machine, s: Store, child: u32, f: Frame) -> u32 fails 
 
 // --- Universes -------------------------------------------------------
 
-pub fn Machine.level_list(mut k: Machine, move us: Vec<u32>) -> u32 {
-    if us.is_empty() { return 0 }
-    if k.list_ids.lookup(us) is .Some(id) { return id }
+pub fn Machine.level_list(mut k: Machine, us: Vec<u32>) -> u32 {
+    k.tmp.clear()
+    for u in us { k.tmp.push(u) }
+    list_of_levels(mut k)
+}
+
+// The number of the list in `tmp`.
+priv fn list_of_levels(mut k: Machine) -> u32 {
+    if k.tmp.is_empty() { return 0 }
+    if k.lists.len() * 2 > k.list_slots.len() { more_lists(mut k) }
+    let mask = k.list_slots.len() - 1
+    let i = (hash_cells(k.tmp.view_of()) >> 7) & mask
+    loop {
+        let id = k.list_slots[i]
+        if id == 0 { break }
+        if same_levels(k.lists[id.to_u64()], k.tmp) { return id }
+        i = i.wrapping_add(1) & mask
+    }
     let id = k.lists.len().to_u32()
-    k.lists.push(us.clone())
-    k.list_ids.insert(move us, id)
+    k.list_slots[i] = id
+    let us: Vec<u32> = Vec.with_capacity(k.tmp.len())
+    for u in k.tmp { us.push(u) }
+    k.lists.push(move us)
     id
+}
+
+@inline
+priv fn same_levels(a: Vec<u32>, b: Vec<u32>) -> bool {
+    if a.len() != b.len() { return false }
+    for i in 0..a.len() { if a[i] != b[i] { return false } }
+    true
+}
+
+@cold
+priv fn more_lists(mut k: Machine) {
+    let slots: Vec<u32> = Vec.filled(std.num.max(k.list_slots.len() * 2, 1024), 0)
+    let mask = slots.len() - 1
+    for id in 1..k.lists.len() {
+        let i = (hash_cells(k.lists[id].view_of()) >> 7) & mask
+        while slots[i] != 0 { i = (i + 1) & mask }
+        slots[i] = id.to_u32()
+    }
+    k.list_slots = move slots
 }
 
 // The environment that only gives universe parameters their levels.
@@ -1304,19 +1340,20 @@ pub fn Machine.context(mut k: Machine, params: u32, us: u32) -> u32 fails { Prob
 // The canonical form of a stored level.
 pub fn Machine.level(mut k: Machine, s: Store, l: u32, context: u32) -> u32 fails { Problem } {
     if l == 0 { return 0 }
+    if s.levels[l.to_u64()] is .Param(name) {
+        let (params, us) = k.contexts[context.to_u64()]
+        for i in 0..s.lists[params.to_u64()].len() {
+            if s.lists[params.to_u64()][i] == name { return k.lists[us.to_u64()][i] }
+        }
+        fail bad("undeclared universe parameter")
+    }
     let c: u32 = if s.level_params[l.to_u64()] { context } else { 0 }
     let key = pair(c, l)
     let hit = k.level_memo.get(key)
     if hit != NONE { return hit }
     let r: u32 = match s.levels[l.to_u64()] {
         .Zero => 0,
-        .Param(name) => {
-            let (params, us) = k.contexts[c.to_u64()]
-            let at = for i in 0..s.lists[params.to_u64()].len() {
-                if s.lists[params.to_u64()][i] == name { break i }
-            } else { fail bad("undeclared universe parameter") }
-            k.lists[us.to_u64()][at]
-        },
+        .Param(_) => { fail bad("unreachable level") },
         .Succ(a) => { let x = k.level(s, a, c)?; k.levels.succ(x)? },
         .Max(a, b) => {
             let x = k.level(s, a, c)?
@@ -1344,8 +1381,7 @@ priv fn levels_in(mut k: Machine, s: Store, us: u32, c: u32) -> u32 fails { Prob
 priv fn new_levels(mut k: Machine, s: Store, us: u32, c: u32) -> u32 fails { Problem } {
     k.tmp.clear()
     for i in 0..s.lists[us.to_u64()].len() { let u = k.level(s, s.lists[us.to_u64()][i], c)?; k.tmp.push(u) }
-    let list = k.list_ids.lookup(k.tmp) ?? NONE
-    if list == NONE { list = k.level_list(k.tmp.clone()) }
+    let list = list_of_levels(mut k)
     k.list_memo.put(pair(c, us), list)
     list
 }
@@ -2125,7 +2161,8 @@ pub fn Machine.number(mut k: Machine, s: Store, n: std.bigint.BigInt) -> u32 fai
     // otherwise fill the memory in few steps.
     spend(mut k, n.bit_len() / 32)
     if k.left < 0 { fail limit("declaration work") }
-    if s.nat_ids.lookup(n) is .Some(id) { return k.intern(.Nat(id))? }
+    // Hashing takes a look at every digit.
+    if n.bit_len() <= s.longest && s.nat_ids.lookup(n) is .Some(id) { return k.intern(.Nat(id))? }
     if k.nat_ids.lookup(n) is .Some(id) { return k.intern(.Nat(id))? }
     let id = BIG + (s.nats.len() + k.nats.len()).to_u32()
     k.kept += n.bit_len() / 16 + APIECE
@@ -2182,7 +2219,7 @@ priv fn check_type(mut k: Machine, s: Store, decl: Decl) -> (u32, Frame, u32) fa
     // This stops at the most parameters a level can have, so it comes first.
     for i in 0..s.lists[decl.params.to_u64()].len() { us.push(k.levels.parameter(i.to_u32())?) }
     distinct(s, decl.params)?
-    let list = k.level_list(move us)
+    let list = k.level_list(us)
     let a = outside(mut k, s, decl.ty, decl.params, list)?
     let sort = k.infer(s, decl.ty, a, true)?
     let level = k.sort_of(s, sort)?
@@ -2217,7 +2254,7 @@ pub fn Machine.check_decl(mut k: Machine, s: Store, d: u32) fails { Problem } {
     // This stops at the most parameters a level can have, so it comes first.
     for i in 0..s.lists[decl.params.to_u64()].len() { us.push(k.levels.parameter(i.to_u32())?) }
     distinct(s, decl.params)?
-    let list = k.level_list(move us)
+    let list = k.level_list(us)
     let a = outside(mut k, s, decl.ty, decl.params, list)?
     if decl.kind != .Axiom && s.rows[decl.ty.to_u64()].tag == .Pi
         && check_binders(mut k, s, decl, a, list)? {

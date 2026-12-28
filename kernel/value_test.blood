@@ -427,3 +427,21 @@ test "a single key, a quiet session and a table that grew" {
     for x in k.key_slots { assert x == 0 }
     assert key_node(mut k, .Var(16))? == 1
 }
+
+test "a list of levels keeps its number while their table grows" {
+    let s = Store.new(true)
+    let k = Machine { fence: MACHINE_FUEL }
+    prepare_machine(mut k, s)
+    let lists: Vec<Vec<u32>> = []
+    for i in 7u32..900 { lists.push([i]); lists.push([i, 0]); lists.push([0, i]); lists.push([i, i, 0]) }
+    let first = k.lists.len().to_u32()
+    for again in [false, true] {
+        for j in 0..lists.len() {
+            assert k.level_list(lists[j]) == first + j.to_u32()
+            assert again || k.lists.len() == first.to_u64() + j + 1
+        }
+        assert k.level_list([]) == 0
+    }
+    for j in 0..lists.len() { assert k.lists[first.to_u64() + j] == lists[j] }
+    assert k.list_slots.len() >= 2 * k.lists.len()
+}

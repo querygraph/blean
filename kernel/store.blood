@@ -301,6 +301,8 @@ pub struct Store {
     name_slots: Vec<u32> = Vec.filled(1024, 0),
     nats: Vec<std.bigint.BigInt> = [],
     nat_ids: Map<std.bigint.BigInt, u32> = Map.new(),
+    // The bits of the longest of them.
+    longest: u64 = 0,
     strings: Vec<str> = [],
     string_ids: Map<str, u32> = Map.new(),
     bytes: Vec<Vec<u8>> = [],
@@ -656,6 +658,7 @@ pub fn Store.number(mut s: Store, move n: std.bigint.BigInt) -> u32 {
     if n.bit_len() < 32 { return n.to_u64_wrapping().to_u32() }
     if s.nat_ids.lookup(n) is .Some(id) { return id }
     let id = BIG + s.nats.len().to_u32()
+    s.longest = std.num.max(s.longest, n.bit_len())
     s.nats.push(n.clone())
     s.nat_ids.insert(move n, id)
     id

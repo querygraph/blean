@@ -593,7 +593,7 @@ priv fn proof_arguments(mut k: Machine, s: Store, name: u32) -> u64 fails { Prob
     let decl = s.decls[d.to_u64()]
     let us: Vec<u32> = []
     for i in 0..s.lists[decl.params.to_u64()].len() { us.push(k.levels.parameter(i.to_u32())?) }
-    let list = k.level_list(move us)
+    let list = k.level_list(us)
     let ty = instance_value(mut k, s, decl.ty, decl.params, list)?
     let r = one << 63
     let i: u64 = 0
