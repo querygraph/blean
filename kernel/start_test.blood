@@ -1,0 +1,74 @@
+namespace blean.kernel
+
+// The whole file against its first part, see `start_difference`.
+
+// A name, two terms and, for `n` over 0, that many definitions.
+priv fn some_store(n: u64) -> Store fails { Problem } {
+    let s = Store.new(false)
+    let prop = s.node(.Sort(0))?
+    let _ = s.node(.Pi(prop, prop))?
+    for i in 0..n {
+        let name = s.name(Component { parent: 0, text: "d$i", number: .None })?
+        let d = s.declare(Decl { name, kind: .Def, params: 0, ty: prop, body: prop })?
+        s.tasks.push(.Declare(d))
+    }
+    s
+}
+
+priv fn difference(a: Store, b: Store) -> str needs { std.tasks.Tasks } { start_difference(a, 2, 1, b) }
+
+test "a file starts with its first part and with nothing else" {
+    provide { std.tasks.PoolTasks } {
+        assert difference(some_store(2)?, some_store(2)?) == ""
+        assert difference(some_store(2)?, some_store(5)?) == ""
+        assert difference(some_store(5)?, some_store(2)?) == "sizes"
+        let b = some_store(3)?
+        b.decls[1].body = 1
+        assert difference(some_store(2)?, b) == "declarations"
+        assert difference(some_store(1)?, b) == ""
+        let c = some_store(3)?
+        c.rows[1].payload = 1
+        assert difference(some_store(2)?, c) == "names or terms"
+        let d = some_store(3)?
+        d.tasks[1] = .Declare(2)
+        assert difference(some_store(2)?, d) == "tasks"
+    }
+}
+
+test "nothing that is built in may come later" {
+    provide { std.tasks.PoolTasks } {
+        let b = some_store(3)?
+        b.known.nat = 1
+        assert difference(some_store(2)?, b) == "built-in names"
+        let c = some_store(3)?
+        c.native = 1
+        assert difference(some_store(2)?, c) == "built-in names"
+    }
+}
+
+test "getAsNat! may come later, but then only later" {
+    provide { std.tasks.PoolTasks } {
+        // The definitions have the names 1 to 3.
+        let b = some_store(3)?
+        b.known.get = 3
+        b.native = BYTES_GET
+        assert difference(some_store(2)?, b) == ""
+        assert difference(some_store(3)?, b) == "built-in names"
+        b.native = BYTES_GET | 1
+        assert difference(some_store(2)?, b) == "built-in names"
+        b.native = BYTES_GET
+        b.known.size = 3
+        assert difference(some_store(2)?, b) == "built-in names"
+    }
+}
+
+test "a name may be declared later, but only there" {
+    provide { std.tasks.PoolTasks } {
+        let a = some_store(1)?
+        let _ = a.name(Component { parent: 0, text: "d1", number: .None })?
+        assert difference(a, some_store(2)?) == ""
+        let b = some_store(2)?
+        b.decl_of[2] = 1
+        assert difference(a, b) == "names or terms"
+    }
+}

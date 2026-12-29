@@ -140,7 +140,7 @@ priv const NONE: u32 = 4294967295
 priv const BIG: u32 = 2147483648
 
 // Names the kernel gives a meaning, once their declarations qualify.
-@derive(Copy)
+@derive(Copy, Eq)
 pub struct Known {
     nat: u32 = NONE, zero: u32 = NONE, succ: u32 = NONE,
     yes: u32 = NONE, no: u32 = NONE,

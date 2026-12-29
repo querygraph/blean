@@ -132,6 +132,12 @@ priv fn execute(r: Request) -> u8
         let mode = blean.kernel.Mode {
             reference: std.sys.Env.var("BLEAN_REFERENCE") is .Some(_), notes: std.sys.Env.var("BLEAN_NOTES") is .Some(_),
         }
+        // Where to cut any file in two, in percent, for tests. 0 is nowhere. With a
+        // plus sign in front only a large file is cut.
+        if std.sys.Env.var("BLEAN_START") is .Some(x) {
+            mode.all_of_start = !x.starts_with("+")
+            mode.start = std.num.parse_u64(x.strip_prefix("+") ?? x) ?? 0
+        }
         let notes = ""
         defer { if mode.notes { std.sys.Stdio.eprintln(notes.trim()) } }
         let total = blean.kernel.check_export(r.file, workers, mode, mut notes)?

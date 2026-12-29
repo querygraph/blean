@@ -120,6 +120,97 @@ pub fn graph_difference(a: Store, b: Store) -> str {
     ""
 }
 
+// How `b` differs from the first `rows` terms and `levels` levels of `a`, and from all of
+// its names, literals and declarations, or an empty text. Both come from the fast reader,
+// so equal things have equal ids. Only the uses of a term may differ, for more can follow.
+//
+// Whatever is built in must be the same too, so that nothing of that kind comes later.
+// Only `ByteArray.getAsNat!` may, as it does in Mathlib. While it has no declaration, no
+// term with it has a type, so nothing that passed uses it.
+pub fn start_difference(a: Store, rows: u64, levels: u64, b: Store) -> str needs { std.tasks.Tasks } {
+    if a.legacy != b.legacy || rows > a.rows.len() || rows > b.rows.len() || levels > a.levels.len() || levels > b.levels.len() ||
+        a.lists.len() > b.lists.len() || a.nats.len() > b.nats.len() || a.strings.len() > b.strings.len() ||
+        a.names.len() > b.names.len() || a.details.len() > b.details.len() || a.decls.len() > b.decls.len() ||
+        a.inductives.len() > b.inductives.len() || a.constructors.len() > b.constructors.len() ||
+        a.recursors.len() > b.recursors.len() || a.blocks.len() > b.blocks.len() || a.tasks.len() > b.tasks.len() { return "sizes" }
+    let known = b.known
+    let native = b.native
+    if a.known.get == NONE && known.get != NONE && b.decl_of[known.get.to_u64()].to_u64() > a.decls.len() {
+        known.get = NONE
+        native = native & ~BYTES_GET
+    }
+    if a.known != known || a.native != native { return "built-in names" }
+    for i in 0..levels { if a.levels[i] != b.levels[i] || a.level_params[i] != b.level_params[i] { return "levels" } }
+    for i in 0..a.lists.len() { if a.lists[i] != b.lists[i] { return "lists" } }
+    for i in 0..a.nats.len() { if a.nats[i] != b.nats[i] { return "numbers" } }
+    for i in 0..a.strings.len() { if a.strings[i] != b.strings[i] { return "strings" } }
+    for i in 0..a.details.len() { if a.details[i] != b.details[i] { return "operands" } }
+    for i in 0..a.decls.len() {
+        let (x, y) = (a.decls[i], b.decls[i])
+        if x.name != y.name || x.kind != y.kind || x.safety != y.safety || x.params != y.params || x.ty != y.ty ||
+            x.body != y.body || x.height != y.height || x.extra != y.extra { return "declarations" }
+    }
+    for i in 0..a.inductives.len() {
+        let x = a.inductives.get_view(i) ?? { return "inductive types" }
+        let y = b.inductives.get_view(i) ?? { return "inductive types" }
+        if x.decl != y.decl || x.block != y.block || x.np != y.np || x.ni != y.ni || x.fields != y.fields ||
+            x.ctors != y.ctors || x.all != y.all || x.nested != y.nested || x.recursive != y.recursive ||
+            x.impredicative != y.impredicative || x.k != y.k || x.projections != y.projections ||
+            x.eta != y.eta || x.large != y.large { return "inductive types" }
+    }
+    for i in 0..a.constructors.len() {
+        let (x, y) = (a.constructors[i], b.constructors[i])
+        if x.decl != y.decl || x.family != y.family || x.induct != y.induct || x.index != y.index ||
+            x.np != y.np || x.nf != y.nf { return "constructors" }
+    }
+    for i in 0..a.recursors.len() {
+        let x = a.recursors.get_view(i) ?? { return "recursors" }
+        let y = b.recursors.get_view(i) ?? { return "recursors" }
+        if x.decl != y.decl || x.np != y.np || x.ni != y.ni || x.motives != y.motives || x.minors != y.minors ||
+            x.k != y.k || x.major != y.major || x.large != y.large || x.all != y.all ||
+            x.rules.len() != y.rules.len() { return "recursors" }
+        for j in 0..x.rules.len() {
+            let (p, q) = (x.rules[j], y.rules[j])
+            if p.ctor != q.ctor || p.nf != q.nf || p.rhs != q.rhs { return "rules" }
+        }
+    }
+    for i in 0..a.blocks.len() {
+        let x = a.blocks.get_view(i) ?? { return "blocks" }
+        let y = b.blocks.get_view(i) ?? { return "blocks" }
+        if x.types != y.types || x.ctors != y.ctors || x.recs != y.recs { return "blocks" }
+    }
+    for i in 0..a.tasks.len() {
+        let same = match a.tasks[i] {
+            .Declare(d) => b.tasks[i] is .Declare(e) && d == e,
+            .Induct(d) => b.tasks[i] is .Induct(e) && d == e,
+        }
+        if !same { return "tasks" }
+    }
+    // Names and terms are many.
+    let parts: u64 = 64
+    let good: Vec<bool> = Vec.filled(parts, false)
+    std.tasks.par_for_chunks_mut(mut good.slice_mut(0, parts), 1, { k, mut out => out[0] = same_part(a, rows, b, k, parts) })
+    for g in good { if !g { return "names or terms" } }
+    ""
+}
+
+// The same for one of `parts` equal parts of the names and terms.
+priv fn same_part(a: Store, rows: u64, b: Store, k: u64, parts: u64) -> bool {
+    let n = a.names.len()
+    for i in n * k / parts..n * (k + 1) / parts {
+        // The declaration of a name can still follow. Nothing that passed used it.
+        let (x, y) = (a.decl_of[i], b.decl_of[i])
+        if a.names[i] != b.names[i] || x != y && (x != 0 || y.to_u64() <= a.decls.len()) { return false }
+    }
+    for i in rows * k / parts..rows * (k + 1) / parts {
+        let (x, y) = (a.rows[i], b.rows[i])
+        if x.first != y.first || x.payload != y.payload || x.tag != y.tag || x.args != y.args ||
+            a.mask_of(x) != b.mask_of(y) || a.flags_at(i) != b.flags_at(i) ||
+            ((x.packed ^ y.packed) & ~(ONE_USE | MORE_USES)) != 0 { return false }
+    }
+    true
+}
+
 // For tests: which reader takes a file, and whether both agree on it. A small
 // file is also read in small blocks, down to a single term each.
 pub fn compare_readers(file: str, workers: u64) -> str

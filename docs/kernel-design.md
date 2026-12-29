@@ -234,6 +234,30 @@ run with one atomic increment. The length is set once per file to the task count
 divided by four times the requested worker count, rounded down and clamped to
 1–128. At eight workers, 96 tasks give runs of three and 4,096 give runs of 128.
 
+A large file can take longer to come from the disk than the threads need to read it.
+In the Arena only five of eight threads were busy on average, probably because of that. So the
+first 30% of a file of 64 MiB or more are loaded by themselves first, up to
+where a block starts, and checked while the whole file is loaded. The first part of an
+export is an export of its own. It has its own store, which is complete before any
+worker sees it, and its declarations see nothing that comes later. Once the whole file
+is there, that work stops, also in the middle of a declaration.
+
+What passed counts only if the whole file starts with the same graph: levels, lists,
+literals, names, terms, declarations, inductive types and tasks (`start_difference`).
+What is built in must be the same too. If `Nat`, `Bool`, `String`, one of their
+operations or `eagerReduce` comes only later, nothing counts. The one exception is
+`ByteArray.getAsNat!`, for Mathlib has it behind the cut. The first part has no declaration
+of it then, so nothing that passed there uses it. The first part settles only definitions,
+theorems and opaque constants. Inductive types, quotients and axioms are always checked
+in the whole file, and so is everything that did not pass or was not reached. What goes
+wrong in the first part says nothing. That part is read twice, the second time from memory.
+Meanwhile one thread reads on from its end and drops the text, so that the disk does not
+stop.
+
+`BLEAN_START=n` cuts any file in two at `n` percent, reads it in blocks of five terms
+and lets the first part finish, for tests. `BLEAN_START=+n` moves the cut in large files,
+and 0 is no cut.
+
 In the second pass, the file is read again with an index
 and the reference checks what was left, in file order. If the first pass used
 the fast reader, the two graphs are compared first, and if they differ

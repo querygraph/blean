@@ -8,7 +8,7 @@ namespace blean.kernel
 // at once. It is filled in blocks, each by one thread, which reads the part of
 // the file with those terms. Names, levels and declarations go to a thread that
 // takes them block by block, in the order of the file.
-priv const TERMS: u64 = 32768
+pub const TERMS: u64 = 32768
 // Terms that may be added at the end later without moving the table.
 priv const SPARE: u64 = 1024
 // The distance of the places where the file is looked at first.
@@ -861,6 +861,21 @@ priv fn read_text(fd: std.os.Fd, size: u64, from: u64, to: u64, mut into: std.by
     }
 }
 
+// Read the file from `from` on and drop the text, until `stop` is set. The system keeps it
+// in memory, so whoever reads there soon need not wait for the disk.
+pub fn read_ahead(file: str, from: u64, stop: std.sync.Atomic<u64>) needs { std.sys.Fs } {
+    let fd = try { std.sys.Fs.open(file, .Read)? } catch { std.sys.IoError { .. } => { return } }
+    let text = std.bytes.Bytes.new()
+    let at = from
+    while stop.load(.Relaxed) == 0 {
+        text.clear()
+        let n = try { std.sys.Fs.read_at(fd, at, 1048576, mut text)? } catch { std.sys.IoError { .. } => 0 }
+        if n == 0 { break }
+        at += n
+    }
+    try { std.sys.Fs.close(move fd)? } catch { std.sys.IoError { .. } => () }
+}
+
 // Parse the lines of a block, which `b` has from `start` to `end`. The table has
 // room for as many terms as there must be.
 //
@@ -1443,17 +1458,48 @@ priv fn add_uses(mut out: [Row], i: u64, word: u64) {
 // The file's store without an index, or none if `load` has to read it.
 pub fn load_fast(file: str, workers: u64) -> Option<Store> needs { std.sys.Fs, std.tasks.Tasks } { load_blocks(file, workers, TERMS) }
 
+// The first part of a file. That is an export of its own, in which everything has the
+// id that it has in the whole file. `finish` adds rows and levels behind these.
+// `end` is where the part ends in the file.
+pub struct Start { store: Store, rows: u64, levels: u64, end: u64 }
+
+// About `percent` of the file, up to where a block of terms starts. So its blocks are
+// those of the whole file, and lists and literals get the same ids too. None for a
+// file of less than `least` bytes, and for one that is not regular.
+pub fn load_start(file: str, workers: u64, block: u64, percent: u64, least: u64) -> Option<Start> needs { std.sys.Fs, std.tasks.Tasks } {
+    if percent == 0 || percent >= 100 { return .None }
+    let fd = try { std.sys.Fs.open(file, .Read)? } catch { std.sys.IoError { .. } => { return .None } }
+    let size = try { std.sys.Fs.size(fd)? } catch { std.sys.IoError { .. } => 0 }
+    let end = if size < least || size > LARGEST_FILE { 0 } else { block_start(fd, size, block, size * percent / 100) }
+    let r = if end == 0 { Option<Start>.None } else { load_open(fd, end, workers, block) }
+    try { std.sys.Fs.close(move fd)? } catch { std.sys.IoError { .. } => () }
+    r
+}
+
+// Where the block with the first term from `at` on starts. 0 if none is near, and for
+// the first block.
+priv fn block_start(fd: std.os.Fd, size: u64, block: u64, at: u64) -> u64 needs { std.sys.Fs } {
+    let text = std.bytes.Bytes.new()
+    let near = mark_after(fd, size, at, mut text)
+    let id = near.id / block * block
+    if near.at == 0 || id == 0 { return 0 }
+    if id == near.id { return near.at }
+    let from = find_line(fd, size, id, (Mark { at: 0, id: 0 }, near), mut text)
+    if from == ABSENT { 0 } else { from }
+}
+
 // The same with `block` terms in a block. Tests use small ones.
 pub fn load_blocks(file: str, workers: u64, block: u64) -> Option<Store> needs { std.sys.Fs, std.tasks.Tasks } {
     // What goes wrong here is for the strict reader to say.
     let fd = try { std.sys.Fs.open(file, .Read)? } catch { std.sys.IoError { .. } => { return .None } }
     let size = try { std.sys.Fs.size(fd)? } catch { std.sys.IoError { .. } => 0 }
-    let r = if size == 0 || size > LARGEST_FILE { Option<Store>.None } else { load_open(fd, size, workers, block) }
+    let r = if size == 0 || size > LARGEST_FILE { Option<Start>.None } else { load_open(fd, size, workers, block) }
     try { std.sys.Fs.close(move fd)? } catch { std.sys.IoError { .. } => () }
-    r
+    let Start { store, .. } = r ?? { return .None }
+    .Some(store)
 }
 
-priv fn load_open(fd: std.os.Fd, size: u64, workers: u64, block: u64) -> Option<Store> needs { std.sys.Fs, std.tasks.Tasks } {
+priv fn load_open(fd: std.os.Fd, size: u64, workers: u64, block: u64) -> Option<Start> needs { std.sys.Fs, std.tasks.Tasks } {
     let terms = term_count(fd, size)
     // The line of a term has more than sixteen bytes. So no file can ask for
     // more memory than a few times its own size.
@@ -1497,6 +1543,7 @@ priv fn load_open(fd: std.os.Fd, size: u64, workers: u64, block: u64) -> Option<
     l.store.name_slots = move slots
     let Loader { store, closed: types, .. } = move l
     for t in types { if store.rows[t.to_u64()].bits != 0 { return .None } }
+    let levels = store.levels.len()
     try { finish(mut store)? } catch { Problem { .. } => { return .None } }
-    .Some(store)
+    .Some(Start { store: move store, rows: terms, levels, end: size })
 }

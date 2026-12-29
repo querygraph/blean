@@ -31,12 +31,28 @@ pub struct Outcome {
     tasks: u64 = 0,
     // Tasks that did not pass, and why.
     left: Vec<u64> = [],
+    // Those that passed. Only noted for the first part of a file.
+    passed: Vec<u64> = [],
     notes: str = "",
 }
 
 // `reference` checks with the reference kernel alone, to compare the two.
 @derive(Copy)
-pub struct Mode { reference: bool = false, notes: bool = false, resumed: bool = false }
+pub struct Mode {
+    reference: bool = false, notes: bool = false, resumed: bool = false,
+    // Only the first part of the file is there, see `Early`.
+    early: bool = false,
+    // How much of a large file, in percent, is checked while the rest is read.
+    start: u64 = START_SHARE,
+    // For tests: do so with a file of any size, read in small blocks, and wait for all
+    // of the first part.
+    all_of_start: bool = false,
+}
+
+priv const START_SHARE: u64 = 30
+
+// Below this size reading takes too little time to do anything else meanwhile.
+priv const START_SIZE: u64 = 67108864
 
 // The fast kernel's word is enough to accept a declaration, and nothing
 // else is taken from it.
@@ -263,6 +279,8 @@ priv fn work(move j: Job) -> Outcome {
             defer { if w.mode.reference && i == 0 { w.first.count_down() } }
             let at = if w.mode.reference { w.chosen[i] } else if parts == 0 { i } else { w.order[i].to_u64() }
             if at > w.store.failed[0].load(.Relaxed) {
+                // The whole file is there, or something is wrong with it.
+                if w.mode.early { break }
                 // Only the reference pass is sorted by file position.
                 if w.mode.reference { break }
                 out.tasks += 1
@@ -271,6 +289,7 @@ priv fn work(move j: Job) -> Outcome {
             }
             out.tasks += 1
             if !w.mode.reference && w.wasted.load(.Relaxed) > PATIENCE { out.left.push(at); continue }
+            if w.mode.early && !ordinary(w.store, w.store.tasks[at]) { continue }
             if !w.mode.reference && w.repeated[at] { continue }
             let t = w.store.tasks[at]
             m.task_at = at
@@ -285,6 +304,7 @@ priv fn work(move j: Job) -> Outcome {
                     k.typed = has_types(mut m, w.store, t)?
                     k.decide(w.store, t)?
                 }
+                if w.mode.early { out.passed.push(at) }
             } catch {
                 Problem { why } => {
                     let Reason { message, declined } = why.take()
@@ -312,6 +332,14 @@ priv fn work(move j: Job) -> Outcome {
     })
     work.release()
     out
+}
+
+// The first part of a file settles only these. Inductive types and quotients
+// are checked where the whole file is there.
+priv fn ordinary(s: Store, t: Task) -> bool {
+    let .Declare(d) = t else { return false }
+    let decl = s.decls[d.to_u64()]
+    decl.safety == .Safe && decl.kind is .Def | .Theorem | .Opaque
 }
 
 priv fn task_name(s: Store, t: Task) -> u32 {
@@ -383,13 +411,38 @@ priv fn repeats(s: Store) -> Vec<bool> {
     out
 }
 
-// Run the chosen tasks and return the outcome of all of them.
-priv fn run(move store: Store, workers: u64, mode: Mode, move chosen: Vec<u64>, mut notes: str) -> Outcome
+// Threads at work on a store.
+priv struct Running {
+    work: Shared<Work>,
+    threads: Vec<std.sys.Thread<Outcome>>,
+    tasks: u64,
+    started: u64,
+}
+
+// Run the chosen tasks and return the outcome of all of them. Those in `passed` have
+// passed before.
+priv fn run(move store: Store, workers: u64, mode: Mode, move chosen: Vec<u64>, passed: Vec<u64>, mut notes: str) -> Outcome
     needs { std.sys.Threads } fails { Problem, std.sys.IoError } {
-    let tasks = if mode.reference { chosen.len() } else { store.tasks.len() }
     let t = std.perf.now_ns()
     let ready = admitted(move store)?
     notes.push("built-in types and operations: ${since(t)} ms\n")
+    run_admitted(move ready, workers, mode, move chosen, passed, mut notes)?
+}
+
+priv fn run_admitted(move store: Store, workers: u64, mode: Mode, move chosen: Vec<u64>, passed: Vec<u64>, mut notes: str) -> Outcome
+    needs { std.sys.Threads } fails { Problem, std.sys.IoError } {
+    let Running { work: shared, threads, tasks, started } = launch(move store, workers, mode, move chosen, passed, mut notes)?
+    shared.release()
+    let all = outcome(move threads)
+    if started == 0 { fail limit("thread") }
+    // A worker that vanished must not look like success.
+    if (!mode.reference || all.at == 18446744073709551615) && all.tasks != tasks { fail limit("worker") }
+    all
+}
+
+priv fn launch(move ready: Store, workers: u64, mode: Mode, move chosen: Vec<u64>, passed: Vec<u64>, mut notes: str) -> Running
+    needs { std.sys.Threads } fails { Problem, std.sys.IoError } {
+    let tasks = if mode.reference { chosen.len() } else { ready.tasks.len() }
     let wanted = std.num.clamp(workers, 1, std.num.max(tasks, 1))
     let parts = segments(ready, wanted, mode.reference)
     let (order, ends) = if parts > 0 { by_names(ready, parts) } else { (Vec<u32>.new(), Vec<u64>.new()) }
@@ -400,6 +453,7 @@ priv fn run(move store: Store, workers: u64, mode: Mode, move chosen: Vec<u64>, 
         start = end
     }
     let repeated: Vec<bool> = if mode.reference { [] } else { repeats(ready) }
+    for i in passed { repeated[i] = true }
     let shared = Shared.new(Work {
         repeated: move repeated,
         order: move order, ends: move ends, cursors: move cursors,
@@ -416,20 +470,73 @@ priv fn run(move store: Store, workers: u64, mode: Mode, move chosen: Vec<u64>, 
             .Err(e) => { let Job { work: w } = move e.arg; w.release() },
         }
     }
-    shared.release()
     notes.push("workers: $started of $wanted\n")
+    Running { work: move shared, threads: move threads, tasks, started }
+}
+
+priv fn outcome(move threads: Vec<std.sys.Thread<Outcome>>) -> Outcome {
     let all = Outcome {}
     threads.drain_with { move t =>
         let o = t.join()
         all.tasks += o.tasks
         for i in o.left { all.left.push(i) }
+        for i in o.passed { all.passed.push(i) }
         all.notes.push(o.notes)
         if o.at < all.at { all.at = o.at; all.message = o.message.clone(); all.declined = o.declined }
     }
-    if started == 0 { fail limit("thread") }
-    // A worker that vanished must not look like success.
-    if (!mode.reference || all.at == 18446744073709551615) && all.tasks != tasks { fail limit("worker") }
     all
+}
+
+// A large file can take longer to come from the disk than the threads need to read it.
+// So its first part is loaded by itself and checked while the rest comes. That part is
+// an export of its own, and its declarations see nothing that comes later. So what
+// passes there also passes in the whole file, once that is known to start with the same
+// terms and declarations. Everything else is checked as if nothing had happened,
+// and nothing that goes wrong here counts.
+priv struct Early { running: Running, rows: u64, levels: u64 }
+
+// The whole file. The disk would have nothing to do while the first part is read again,
+// so one thread goes ahead from its end, `ahead`. That is 0 if there is no first part.
+priv fn read_regular(file: str, workers: u64, block: u64, ahead: u64) -> Option<Store> needs { std.sys.Fs, std.sys.Threads, std.tasks.Tasks } {
+    let read: Option<Store> = .None
+    let stop = std.sync.Atomic.new(if ahead == 0 { 1u64 } else { 0u64 })
+    scope {
+        let reader = fork { read_ahead(file, ahead, stop) }
+        read = load_blocks(file, workers, block)
+        stop.store(1, .Relaxed)
+        let _ = reader.join_ok()
+    }
+    let s = read ?? { return .None }
+    try { .Some(admitted(move s)?) } catch { std.sys.IoError { .. } => .None }
+}
+
+priv fn block_size(mode: Mode) -> u64 { if mode.all_of_start { 5 } else { TERMS } }
+
+// `end` becomes the place where the first part ends.
+priv fn begin_early(file: str, workers: u64, mode: Mode, mut end: u64) -> Option<Early>
+    needs { std.sys.Fs, std.sys.Threads, std.tasks.Tasks } {
+    if workers < 2 { return .None }
+    let Start { store, rows, levels, end: cut } = load_start(file, workers, block_size(mode), mode.start, if mode.all_of_start { 0 } else { START_SIZE }) ?? { return .None }
+    let notes = ""
+    let r = try { launch(admitted(move store)?, workers, Mode { early: true, ..mode }, [], [], mut notes)? }
+        catch { Problem { .. } => { return .None }, std.sys.IoError { .. } => { return .None } }
+    end = cut
+    .Some(Early { running: move r, rows, levels })
+}
+
+// Stop that work, and return the tasks that passed.
+priv fn end_early(move e: Early, whole: Store, wait: bool, mut notes: str) -> Vec<u64> needs { std.tasks.Tasks } {
+    let Early { running, rows, levels } = move e
+    let Running { work, threads, .. } = move running
+    // Work on any later task than the first now ends as after a failure.
+    if !wait { work.with({ w => w.store.failed[0].store(0, .Relaxed) }) }
+    let all = outcome(move threads)
+    let other = ""
+    work.with({ w => other = start_difference(w.store, rows, levels, whole) })
+    work.release()
+    if other.is_empty() { return all.passed }
+    notes.push("the first part has other $other\n")
+    []
 }
 
 priv fn since(t: u64) -> u64 { (std.perf.now_ns() - t) / 1000000 }
@@ -443,15 +550,31 @@ pub fn check_export(file: str, workers: u64, mode: Mode, mut notes: str) -> u64
     let paused = false
     let t = std.perf.now_ns()
     if !mode.reference {
-        let store = match load_fast(file, workers) {
+        let ahead: u64 = 0
+        let early = begin_early(file, workers, mode, mut ahead)
+        let begun = since(t)
+        let read = read_regular(file, workers, block_size(mode), ahead)
+        let passed: Vec<u64> = []
+        match move early {
+            .Some(e) => {
+                let u = std.perf.now_ns()
+                match read {
+                    .Some(s) => { passed = end_early(move e, s, mode.all_of_start, mut notes) },
+                    .None => { let _ = end_early(move e, Store.new(false), false, mut notes) },
+                }
+                notes.push("first part: read in $begun ms, ${passed.len()} tasks passed meanwhile, stopped and compared in ${since(u)} ms\n")
+            },
+            .None => {},
+        }
+        let store = match move read {
             .Some(s) => { regular = true; move s },
-            .None => load_file(file)?,
+            .None => admitted(load_file(file)?)?,
         }
         let how = if regular { "in parallel" } else { "the strict way" }
         notes.push("read $how: ${since(t)} ms\n")
         let total = store.decls.len()
         t = std.perf.now_ns()
-        let first = run(move store, workers, mode, [], mut notes)?
+        let first = run_admitted(move store, workers, mode, [], passed, mut notes)?
         notes.push("fast kernel: ${first.tasks} tasks, ${first.left.len()} left, ${since(t)} ms\n${first.notes}")
         if first.left.is_empty() { return total }
         left = first.left.clone()
@@ -480,7 +603,7 @@ pub fn check_export(file: str, workers: u64, mode: Mode, mut notes: str) -> u64
     if whole { left.clear(); for i in 0..store.tasks.len() { left.push(i) } }
     notes.push("read the strict way: ${since(t)} ms\n")
     t = std.perf.now_ns()
-    let last = run(move store, workers, Mode { reference: true, ..mode }, move left, mut notes)?
+    let last = run(move store, workers, Mode { reference: true, ..mode }, move left, [], mut notes)?
     notes.push("reference kernel: ${last.tasks} tasks, ${since(t)} ms\n")
     if last.at != 18446744073709551615 { fail problem(last.message, last.declined) }
     if paused && !whole {
