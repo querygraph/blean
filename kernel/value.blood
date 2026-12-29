@@ -416,6 +416,10 @@ pub struct Machine {
     cut: Table = Table {},
     // How often an odd equality was used. See `equal`.
     pub odd: u64 = 0,
+    // For exports of format 3.1, since the last fresh session: how often did two proofs
+    // count as equal because their types are, and did it matter how one is written?
+    pub loose: u64 = 0,
+    pub looked: bool = false,
     // Pairs found unequal. Only a shortcut to a "no".
     unequal: Table = Table {},
     limit: u32 = 0,
@@ -583,6 +587,8 @@ pub fn Machine.reset(mut k: Machine, s: Store) {
     }
     forget_open(mut k)
     k.ready = true
+    k.loose = 0
+    k.looked = false
 }
 
 // Are there too many levels, lists of them or universe contexts to go on?
@@ -2163,6 +2169,7 @@ priv fn type_applied(mut k: Machine, s: Store, ty: u32, base: u64, n: u64) -> u3
         }
         let mark = k.stack.height
         let f = enter_with(mut k, s, t, env, base + done, taken)?
+        if of && s.legacy { keep_written(mut k, s, t, f, taken)? }
         cur = result(mut k, s, b, f, of)?
         k.stack.truncate(mark)
         done += taken

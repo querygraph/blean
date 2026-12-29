@@ -218,8 +218,9 @@ case that the fast reader takes, there also with blocks of 1, 10 and 1,000 terms
 
 Checking has two passes. In the first, the fast kernel checks all tasks. In format 3.1
 the reference kernel decides some of them there and then, in the same thread and without
-an index. These are 3% to 9% of the declarations of cedar, con-leche, reachability and
-Lean 4.37 itself.
+an index. These are 8% of the declarations of navier-stokes-euler, 5% of those of cedar and 4% of
+con-leche's. It was a third of navier-stokes-euler until two proofs in one argument could
+count as an ordinary equality (section 11). That file then took three times as long.
 
 For parallel checks of at least 8,192 tasks, it cuts the tree of names into 8 to
 64 segments, if task indices fit in 32 bits and there are at most 16 names per
@@ -631,6 +632,21 @@ Lean 4.37 also never reduces a proof that a recursor looks at. `Acc.rec` compute
 `let h := Acc.intro …`. The fast kernel forces such a proof only if no step stands between
 it and what is written. It does not tell the variable from its value, so a `let` with a
 constructor of a proposition as its value counts as an odd equality.
+
+Two different proofs in one argument of a constant are common, so they get a rule of
+their own. If their types are equal in the ordinary way, the pair is *loose* and not odd.
+Reduction and comparing part by part then treat both sides alike, unless it matters how
+one of the two is written. The worker notes that it might (`looked`) when
+
+- a recursor that makes data from a proof looks at one. That is `Acc.rec` and its like. Rule
+  K needs only the type, and structure eta makes a constructor of any proof.
+- a proof takes the place of a variable while a type is inferred without checking, and its
+  type is not equal to the written one in the ordinary way. Lean would use the written one.
+
+If a session has seen both a loose pair and one of these, the reference kernel decides
+the declaration, and the worker starts a fresh session. Where Lean unfolds or takes a
+recursor step before it compares arguments, a loose pair is no more enough than an odd
+one (`in_order`).
 
 Failed argument lists are still remembered by id and not by set: they say
 something about those arguments and nothing about the values.

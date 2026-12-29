@@ -64,7 +64,7 @@ test "an odd pair is found again by its keys, and is still odd" {
     assert !found_same(mut k, a, c) && k.odd == 1
 }
 
-test "two proofs, eta and what rests on them are odd, the rest is not" {
+test "two proofs and eta are odd, a function of two proofs is loose, the rest is neither" {
     let s = Store.new(true)
     let prop = s.append(.Sort(0))?
     let one = s.level(.Succ(0))
@@ -93,7 +93,7 @@ test "two proofs, eta and what rests on them are odd, the rest is not" {
     prepare_machine(mut k, s)
     let odd: u64 = 0
     // Each odd pair is one more, the first time and again.
-    for (x, y) in [(p, q), (fp, fq), (gp, gq), (long, f)] {
+    for (x, y) in [(p, q), (long, f)] {
         let (u, v) = (value_in(mut k, s, x)?, value_in(mut k, s, y)?)
         for _ in 0..2 {
             let before = k.odd
@@ -102,8 +102,15 @@ test "two proofs, eta and what rests on them are odd, the rest is not" {
         assert k.root(u) != k.root(v)
     }
     odd = k.odd
+    // What rests on the two proofs is equal in the ordinary way, but it is noted.
+    assert k.loose == 0
+    for (x, y) in [(fp, fq), (gp, gq)] {
+        let (u, v) = (value_in(mut k, s, x)?, value_in(mut k, s, y)?)
+        assert u != v && k.equal(s, u, v)? && k.odd == odd && k.root(u) == k.root(v) && k.loose != 0
+    }
+    let loose = k.loose
     let (u, v) = (value_in(mut k, s, gi)?, value_in(mut k, s, ga)?)
-    assert u != v && k.equal(s, u, v)? && k.odd == odd && k.root(u) == k.root(v)
+    assert u != v && k.equal(s, u, v)? && k.odd == odd && k.root(u) == k.root(v) && k.loose == loose
 }
 
 test "a comparison that fails leaves no trace of the odd pairs on its way" {

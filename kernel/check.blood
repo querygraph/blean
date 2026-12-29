@@ -83,9 +83,12 @@ priv fn has_types(mut m: Machine, s: Store, t: Task) -> bool fails { Problem } {
 priv fn decide_old(mut m: Machine, mut k: Checker, s: Store, t: Task) -> bool fails { Problem } {
     let before = m.odd
     let sure = try { accepts(mut m, s, t)? } catch { Problem { .. } => { m.ready = false; false } }
-    if sure && m.odd == before { return false }
+    let doubt = m.odd != before || (m.loose != 0 && m.looked)
+    if sure && !doubt { return false }
     let typed = try { !sure && has_types(mut m, s, t)? } catch { Problem { .. } => { m.ready = false; false } }
-    k.typed = typed && m.odd == before
+    doubt = m.odd != before || (m.loose != 0 && m.looked)
+    if m.loose != 0 && m.looked { m.ready = false }
+    k.typed = typed && !doubt
     k.decide(s, t)?
     true
 }

@@ -155,6 +155,14 @@ priv fn reduces(mut k: Machine, s: Store, v: u32, r: u32) fails { Problem } {
     if !s.legacy || never_proof(mut k, s, v)? { k.merge(v, r) }
 }
 
+// Can what this recursor builds depend on how a proof is made? Only `Acc.rec` and its
+// like make data from a proof and need to see its constructor. With rule K the type is
+// enough, and with one constructor and no indices structure eta gives one.
+priv fn shows_proof(s: Store, r: Recursor) -> bool {
+    let fam = s.inductives[r.major.to_u64()]
+    r.large && !r.k && !fam.eta && !never_prop(s, r.major)
+}
+
 // A quotient or recursor step on arguments at `base`, or NONE.
 priv fn eliminate_value(mut k: Machine, s: Store, h: u32, base: u64, n: u64) -> u32 fails { Problem } {
     let .Const(name, us) = k.at(h) else { return NONE }
@@ -184,6 +192,7 @@ priv fn eliminate_value(mut k: Machine, s: Store, h: u32, base: u64, n: u64) -> 
     // For Lean before 4.38 it can matter that a proof is not reduced, not even here.
     let stays = s.legacy && !never_prop(s, r.major) && !is_written(mut k, s, major)? &&
                 is_proof(mut k, s, major)?
+    if s.legacy && !k.looked && shows_proof(s, r) && is_proof(mut k, s, major)? { k.looked = true }
     if !stays { major = k.force(s, major)? }
     if k.constructor(s, major) == NONE {
         if r.k { major = by_type_value(mut k, s, r, major)? }

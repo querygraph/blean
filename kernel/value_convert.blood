@@ -110,6 +110,7 @@ priv fn same_arguments(mut k: Machine, s: Store, a: u32, b: u32, p: Rec, q: Rec,
     let (fence, room, eager) = (k.fence, k.room, k.eager)
     let (base, terms) = (k.stack.height, k.terms.len())
     let before = k.odd
+    let loose = k.loose
     let mine = steps(k) + (if k.hasty { GUESS } else { std.num.max(steps(k) / 8, GUESS) })
     let bounded = mine < fence
     if bounded { stop_at(mut k, mine) }
@@ -132,7 +133,7 @@ priv fn same_arguments(mut k: Machine, s: Store, a: u32, b: u32, p: Rec, q: Rec,
     }
     if bounded { stop_at(mut k, fence) }
     if !r { return false }
-    if k.odd != before && !in_order(mut k, s, a, b)? { k.odd = before; return false }
+    if (k.odd != before || k.loose != loose) && !in_order(mut k, s, a, b)? { k.odd = before; return false }
     if ((p.memo.pool | q.memo.pool) & 1) == 0 || k.eager { compute_first(mut k, s, a)? }
     true
 }
@@ -211,9 +212,10 @@ priv fn compare_values(mut k: Machine, s: Store, a: u32, b: u32) -> bool fails {
     if k.at(a) is .App(_, _) && k.at(b) is .App(_, _) {
         // One function on equal arguments is by far the most common case.
         let before = k.odd
+        let loose = k.loose
         if guess(mut k, s, a, b)? {
             // Lean reduces first and would find the same, except for odd answers.
-            if k.odd == before || in_order(mut k, s, a, b)? {
+            if (k.odd == before && k.loose == loose) || in_order(mut k, s, a, b)? {
                 if !(k.open_value(a) || k.open_value(b)) || k.eager { compute_first(mut k, s, a)? }
                 return true
             }
@@ -656,7 +658,7 @@ priv fn equal_cells(mut k: Machine, s: Store, a: u32, b: u32, d: u32, e: u32, n:
             if j >= 60 || ((skip >> j) & 1) == 0 {
                 if !k.equal(s, u, v)? { return false }
             } else if k.root(u) != k.root(v) {
-                k.odd += 1
+                if s.legacy { k.loose += 1 } else { k.odd += 1 }
                 late = late | (one << j)
             }
         }

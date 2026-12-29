@@ -59,12 +59,12 @@ test "applications are equal only if every argument is" {
         assert v == x || !k.equal(s, v, x)?
         assert k.odd == 0 && k.equal(s, w, u)? && k.odd == 0
     }
-    // Two proofs of one proposition are equal, which holds for that pair.
+    // Two proofs of one proposition are equal, and that is noted.
     for pair in proofs {
         let (t, other) = pair
         let (u, v) = (value_in(mut k, s, t)?, value_in(mut k, s, other)?)
-        let before = k.odd
-        assert k.equal(s, u, v)? && k.odd > before
+        let before = k.odd + k.loose
+        assert k.equal(s, u, v)? && k.odd + k.loose > before
     }
 }
 

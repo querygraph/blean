@@ -317,6 +317,33 @@ priv fn made_proof(k: Machine, s: Store, t: u32) -> bool {
     !never_prop(s, family) && !s.inductives[family.to_u64()].k
 }
 
+// For Lean before 4.38 the type of a variable is the one written at its binder. Here it is
+// that of the value in its place. Two types that were found equal in an ordinary way make
+// no difference, and only a proof is compared by its type alone.
+priv fn written_as(mut k: Machine, s: Store, x: u32, t: u32, f: Frame) fails { Problem } {
+    if k.looked { return }
+    let have = k.type_of(s, x)?
+    if !k.is_prop(s, have)? { return }
+    let want = k.eval(s, t, f)?
+    let before = k.odd
+    if !k.equal(s, have, want)? || k.odd != before { k.looked = true }
+    k.odd = before
+}
+
+// The same for the first `n` binders of the function `t`, whose arguments `f` has. The
+// large old exports of the Arena never come here, and no test does. It is a precaution.
+@inline(never)
+priv fn keep_written(mut k: Machine, s: Store, t: u32, f: Frame, n: u64) fails { Problem } {
+    let b = t
+    let g = Frame { at: f.at.wrapping_sub(n), context: f.context, term: f.term, env: f.env, origin: f.origin }
+    for i in 0..n {
+        let (a, rest) = s.rows[b.to_u64()].parts()
+        written_as(mut k, s, k.place(g.at.wrapping_add(1)), a, g)?
+        g = g.with(1)
+        b = rest
+    }
+}
+
 @inline(never)
 priv fn infer_let(mut k: Machine, s: Store, t: u32, f: Frame, check: bool) -> u32 fails { Problem } {
     let env = k.close(s, t, f)?
@@ -333,7 +360,11 @@ priv fn infer_let(mut k: Machine, s: Store, t: u32, f: Frame, check: bool) -> u3
             // has its value, so the reference kernel decides. See `decide_old`.
             if s.legacy && made_proof(k, s, v) { k.odd += 1 }
             x
-        } else { k.delay(s, v, g)? }
+        } else {
+            let x = k.delay(s, v, g)?
+            if s.legacy { written_as(mut k, s, x, a, g)? }
+            x
+        }
         k.stack.push(x)?
         g = g.with(1)
         e = b
@@ -849,6 +880,11 @@ priv fn infer_application(mut k: Machine, s: Store, t: u32, f: Frame, check: boo
             push_zeros(mut k, n - j)?
         }
         let (dom, rest) = binder(s, b)
+        if of && !check && s.legacy {
+            supply(mut k, s, dom, f, first, terms + j, i - j)?
+            supply_one(mut k, s, f, first + (i - j), terms + i)?
+            written_as(mut k, s, k.place(first + (i - j)), dom, g.with(i - j))?
+        }
         if check {
             let a = argument_of(s, k.terms[terms + i])
             supply(mut k, s, dom, f, first, terms + j, i - j)?
