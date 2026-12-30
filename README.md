@@ -10,6 +10,26 @@ on them for a second opinion.
 
 ## Try it
 
+### Homebrew on Apple Silicon
+
+On macOS 15 or later with the Xcode Command Line Tools, you can install the
+[29 December 2026 Arena snapshot](https://github.com/querygraph/blean/tree/e9a2bf880465e8afc15d3af4238d7e4870863145)
+from the [Homebrew formula](Formula/blean.rb). It builds with Blood 0.0.28
+without changing your installed compiler.
+
+```sh
+brew tap querygraph/blean https://github.com/querygraph/blean.git
+brew trust --formula querygraph/blean/blean
+brew install querygraph/blean/blean
+brew test querygraph/blean/blean
+```
+
+Use `blean native` and `blean export` directly. For `blean check`, install
+Gruszka separately and put it on `PATH` or set `BLEAN_GRUSZKA` to its path.
+When the formula changes, run `brew update` and `brew upgrade querygraph/blean/blean`.
+
+### Build from source
+
 On Apple Silicon macOS 15+, Linux x86-64 or Linux arm64, install Clang 16+
 (or the Xcode Command Line Tools on macOS), current Rust, Python 3 and curl.
 From the repository root run
