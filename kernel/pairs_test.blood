@@ -254,3 +254,39 @@ test "of closed numbers Lean computes the result before it compares arguments" {
     k.eager = true
     assert !in_order(mut k, s, u, v)?
 }
+
+// Whether the machine notes a proof in the place of a variable that was written with
+// another type, when a function with binders of types P and Q gets `x` and `y`.
+priv fn notes_written(s: Store, function: u32, x: u32, y: u32) -> bool fails { Problem } {
+    let k = Machine { fence: MACHINE_FUEL }
+    prepare_machine(mut k, s)
+    let f = value_in(mut k, s, function)?
+    let ty = k.type_of(s, f)?
+    assert k.at(ty) is .PiOf(_, _)
+    let (u, v) = (value_in(mut k, s, x)?, value_in(mut k, s, y)?)
+    let base = k.stack.height
+    k.stack.hold([u, v])?
+    let _ = type_applied(mut k, s, ty, base, 2)?
+    assert k.odd == 0
+    k.looked
+}
+
+test "in old exports a proof of another type than its binder's is noted" {
+    for old in [true, false] {
+        let s = Store.new(old)
+        let prop = s.append(.Sort(0))?
+        let sort = s.append(.Sort(s.level(.Succ(0))))?
+        let claim = an_axiom(mut s, "P", prop)?
+        let other = an_axiom(mut s, "Q", prop)?
+        let p = an_axiom(mut s, "p", claim)?
+        let q = an_axiom(mut s, "q", other)?
+        // P again, behind a definition, and a proof of that.
+        let again = a_definition(mut s, "P2", prop, claim, 1)?
+        let r = an_axiom(mut s, "r", again)?
+        let f = an_axiom(mut s, "F", s.append(.Pi(claim, sort))?)?
+        let fx = s.append(.App(f, s.append(.Var(1))?))?
+        let function = s.append(.Lam(claim, s.append(.Lam(other, fx))?))?
+        assert !notes_written(s, function, p, q)? && !notes_written(s, function, r, q)?
+        assert notes_written(s, function, q, q)? == old && notes_written(s, function, p, p)? == old
+    }
+}

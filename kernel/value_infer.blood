@@ -331,7 +331,7 @@ priv fn written_as(mut k: Machine, s: Store, x: u32, t: u32, f: Frame) fails { P
 }
 
 // The same for the first `n` binders of the function `t`, whose arguments `f` has. The
-// large old exports of the Arena never come here, and no test does. It is a precaution.
+// large old exports of the Arena never come here. It is a precaution, with a unit test.
 @inline(never)
 priv fn keep_written(mut k: Machine, s: Store, t: u32, f: Frame, n: u64) fails { Problem } {
     let b = t
