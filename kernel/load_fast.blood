@@ -76,12 +76,17 @@ pub struct Board {
     done: Vec<std.sync.Latch>,
     // 1 once the file has turned out not to be regular.
     stop: std.sync.Atomic<u32>,
+    // For the report: nanoseconds that the threads spent, summed over them. 0 waiting
+    // for their turn, 1 in reads, 2 on the lines, 3 on what had to wait for other
+    // blocks, 4 handing blocks on.
+    clock: Vec<std.sync.Atomic<u64>>,
 }
 
 pub fn Board.new(terms: u64, levels: u64, block: u64) -> Board {
     let b = Board {
         block, terms: Vec.zeroed_atomic_u64(terms), levels: Vec.zeroed_atomic_u32(levels + 1),
         upper: Vec.zeroed_atomic_u64(2 * (terms + SPARE)), done: [], stop: std.sync.Atomic.new(0u32),
+        clock: Vec.zeroed_atomic_u64(5),
     }
     for _ in 0..(terms + block - 1) / block { b.done.push(std.sync.Latch.new(1)) }
     b.levels[0].store(1, .Relaxed)
@@ -96,6 +101,12 @@ priv fn Board.prepare(b: Board, k: u64) {
     let end = std.num.min(i + b.block, b.terms.len())
     while i < end { b.terms[i].store(0, .Relaxed); i += PAGE / 8 }
 }
+
+// The nanoseconds from `from` to `to`. Nothing may fail because a clock went back.
+priv fn elapsed(from: u64, to: u64) -> u64 { if to > from { to - from } else { 0 } }
+
+// Add the time from `from` to `to` to stage `k` of the clock.
+priv fn Board.spend(b: Board, k: u64, from: u64, to: u64) { let _ = b.clock[k].fetch_add(elapsed(from, to), .Relaxed) }
 
 priv const ONCE: u64 = 35184372088832
 priv const TWICE: u64 = 70368744177664
@@ -1084,10 +1095,13 @@ priv fn read_block(fd: std.os.Fd, plan: Plan, index: u64, mut out: [Row], board:
     needs { std.sys.Fs, std.tasks.Tasks } {
     let r = Rows { index, first: index * board.block }
     defer { board.done[index].count_down() }
+    let asked = std.perf.now_ns()
     // That block waits for this one, so no thread looks at its words yet.
     board.prepare(index + plan.workers)
     if index >= plan.workers { board.done[index - plan.workers].wait() }
     let desk = try { desks.recv()? } catch { std.sync.ChannelClosed {} => { r.regular = false; return r } }
+    let begun = std.perf.now_ns()
+    board.spend(0, asked, begun)
     r.rest = std.mem.take(mut desk.rest)
     let (from, to) = (plan.starts[index], plan.starts[index + 1])
     // The byte before is there to be looked at too.
@@ -1095,11 +1109,16 @@ priv fn read_block(fd: std.os.Fd, plan: Plan, index: u64, mut out: [Row], board:
     try {
         if to <= from || to - from > LONGEST || from < before || board.stop.load(.Relaxed) != 0 { fail Irregular {} }
         read_text(fd, plan.starts[plan.starts.len() - 1], from - before, to, mut desk.text)?
+        let there = std.perf.now_ns()
+        board.spend(1, begun, there)
         if desk.text.len() < to - from + before { fail Irregular {} }
         let b = desk.text.view_of()
         if before == 1 && b[0] != 10 { fail Irregular {} }
         parse_lines(mut r, mut out, board, b, before, to - from + before, desk.shapes)?
+        let parsed = std.perf.now_ns()
+        board.spend(2, there, parsed)
         settle(mut r, mut out, board, b)?
+        board.spend(3, parsed, std.perf.now_ns())
     } catch {
         Irregular {} => { r.regular = false },
         Problem { .. } => { r.regular = false },
@@ -1231,7 +1250,8 @@ priv fn mark_after(fd: std.os.Fd, size: u64, at: u64, mut text: std.bytes.Bytes)
 priv struct Fresh { names: Vec<Component>, hashes: Vec<u64> }
 
 // The names of the file in order, and their index. None if one repeats.
-priv struct Named { names: Vec<Component>, slots: Vec<u32> }
+// `busy` is for the report: the nanoseconds in which names were indexed.
+priv struct Named { names: Vec<Component>, slots: Vec<u32>, busy: u64 }
 
 priv fn index_names(more: std.sync.Channel<Fresh>, size: u64) -> Option<Named> needs { std.tasks.Tasks } {
     let s = Store.new(false)
@@ -1242,9 +1262,11 @@ priv fn index_names(more: std.sync.Channel<Fresh>, size: u64) -> Option<Named> n
     s.names.reserve(slots / 2)
     let good = true
     let near: u32 = 0
+    let busy: u64 = 0
     loop {
         let q = try { more.recv()? } catch { std.sync.ChannelClosed {} => { break } }
         if !good { continue }
+        let from = std.perf.now_ns()
         let Fresh { names, hashes } = move q
         let i: u64 = 0
         for c in move names {
@@ -1255,10 +1277,11 @@ priv fn index_names(more: std.sync.Channel<Fresh>, size: u64) -> Option<Named> n
             if !s.new_name(hashes[i], move c) { good = false; break }
             i += 1
         }
+        busy += elapsed(from, std.perf.now_ns())
     }
     let Store { names, name_slots, .. } = move s
     // No id has all bits set.
-    if good && near != NONE { .Some(Named { names: move names, slots: move name_slots }) } else { .None }
+    if good && near != NONE { .Some(Named { names: move names, slots: move name_slots, busy }) } else { .None }
 }
 
 // Names up to a closing bracket.
@@ -1321,7 +1344,8 @@ priv struct Sent { rows: u64 = 0, names: u64 = 1 }
 // where its pairs of operands begin.
 pub struct Fix { own: Vec<u32>, lists: Vec<u32>, nats: Vec<u32>, strings: Vec<u32>, details: u32 }
 
-priv struct Joined { loader: Loader, fixes: Vec<Fix>, details: Vec<(u32, u32)> }
+// `busy` is for the report: the nanoseconds in which the blocks were joined.
+priv struct Joined { loader: Loader, fixes: Vec<Fix>, details: Vec<(u32, u32)>, busy: u64 }
 
 // Add everything but a block's rows and names. False if the file is not regular
 // after all.
@@ -1397,6 +1421,7 @@ priv fn join_blocks(done: std.sync.Channel<Rows>, more: std.sync.Channel<Fresh>,
     if size >= 4194304 { details.reserve(size / 4096) }
     let waiting: Map<u64, Rows> = Map.new()
     let good = true
+    let busy: u64 = 0
     for want in 0..board.done.len() {
         while !waiting.contains(want) {
             let r = try { done.recv()? } catch { std.sync.ChannelClosed {} => { good = false; break } }
@@ -1405,7 +1430,9 @@ priv fn join_blocks(done: std.sync.Channel<Rows>, more: std.sync.Channel<Fresh>,
         }
         if !good { break }
         let .Some(r) = waiting.remove(want) else { good = false; break }
+        let from = std.perf.now_ns()
         let ok = try { join_block(mut l, mut sent, mut fixes, mut details, more, move r)? } catch { Problem { .. } => false }
+        busy += elapsed(from, std.perf.now_ns())
         if !ok { good = false; break }
     }
     more.close()
@@ -1415,7 +1442,7 @@ priv fn join_blocks(done: std.sync.Channel<Rows>, more: std.sync.Channel<Fresh>,
         if board.level(i.to_u32()) != (if l.store.level_params[i] { 2 } else { 1 }) { return .None }
     }
     if !l.started { return .None }
-    .Some(Joined { loader: move l, fixes: move fixes, details: move details })
+    .Some(Joined { loader: move l, fixes: move fixes, details: move details, busy })
 }
 
 // Give the rows of a block the ids that hold for the whole file, and add the
@@ -1460,10 +1487,11 @@ pub fn load_fast(file: str, workers: u64) -> Option<Store> needs { std.sys.Fs, s
 
 // The first part of a file. That is an export of its own, in which everything has the
 // id that it has in the whole file. `finish` adds rows and levels behind these.
-// `end` is where the part ends in the file. The last three are for the report: the
+// `end` is where the part ends in the file. The rest is for the report: the
 // milliseconds from the start of reading at which the plan of the blocks and the tables
-// were there, the last block was read and joined, and the rows were complete.
-pub struct Start { store: Store, rows: u64, levels: u64, end: u64, planned: u64 = 0, parsed: u64 = 0, fixed: u64 = 0 }
+// were there, the last block was read and joined, and the rows were complete, and what
+// the threads spent on each stage.
+pub struct Start { store: Store, rows: u64, levels: u64, end: u64, planned: u64 = 0, parsed: u64 = 0, fixed: u64 = 0, stages: Stages = Stages {} }
 
 // About `percent` of the file, up to where a block of terms starts. So its blocks are
 // those of the whole file, and lists and literals get the same ids too. None for a
@@ -1523,12 +1551,15 @@ priv fn load_open(fd: std.os.Fd, size: u64, workers: u64, block: u64) -> Option<
     for _ in 0..plan.workers { let _ = desks.send(Desk { text: std.bytes.Bytes.new(), shapes: app_shapes(), rest: Vec.filled(std.num.min(block, terms), 0) }) }
     let joined: Option<Joined> = .None
     let named: Option<Named> = .None
-    let planned = (std.perf.now_ns() - began) / 1000000
+    let planned = elapsed(began, std.perf.now_ns()) / 1000000
     scope {
         let joiner = fork { join_blocks(done, more, board, size) }
         let namer = fork { index_names(more, size) }
         std.tasks.par_for_chunks_mut(mut rows.slice_mut(0, terms), block, { index, mut out =>
-            let _ = done.send(read_block(fd, plan, index, mut out, board, desks))
+            let r = read_block(fd, plan, index, mut out, board, desks)
+            let ready = std.perf.now_ns()
+            let _ = done.send(move r)
+            board.spend(4, ready, std.perf.now_ns())
         })
         done.close()
         joined = joiner.join_ok()
@@ -1537,13 +1568,18 @@ priv fn load_open(fd: std.os.Fd, size: u64, workers: u64, block: u64) -> Option<
     done.release()
     more.release()
     desks.release()
-    let parsed = (std.perf.now_ns() - began) / 1000000
-    let Joined { loader: l, fixes, details } = joined ?? { return .None }
-    let Named { names, slots } = named ?? { return .None }
+    let parsed = elapsed(began, std.perf.now_ns()) / 1000000
+    let Joined { loader: l, fixes, details, busy: joining } = joined ?? { return .None }
+    let Named { names, slots, busy: naming } = named ?? { return .None }
     std.tasks.par_for_chunks_mut(mut rows.slice_mut(0, terms), block, { index, mut out =>
         fix_rows(mut out, board, index * block, fixes[index])
     })
-    let fixed = (std.perf.now_ns() - began) / 1000000
+    let fixed = elapsed(began, std.perf.now_ns()) / 1000000
+    let stages = Stages {
+        waited: board.clock[0].load(.Relaxed) / 1000000, read: board.clock[1].load(.Relaxed) / 1000000,
+        parsed: board.clock[2].load(.Relaxed) / 1000000, settled: board.clock[3].load(.Relaxed) / 1000000,
+        sent: board.clock[4].load(.Relaxed) / 1000000, joined: joining / 1000000, named: naming / 1000000,
+    }
     rows.truncate(terms)
     let Board { upper, .. } = move board
     upper.truncate(2 * terms)
@@ -1556,5 +1592,5 @@ priv fn load_open(fd: std.os.Fd, size: u64, workers: u64, block: u64) -> Option<
     for t in types { if store.rows[t.to_u64()].bits != 0 { return .None } }
     let levels = store.levels.len()
     try { finish(mut store)? } catch { Problem { .. } => { return .None } }
-    .Some(Start { store: move store, rows: terms, levels, end: size, planned, parsed, fixed })
+    .Some(Start { store: move store, rows: terms, levels, end: size, planned, parsed, fixed, stages })
 }

@@ -49,3 +49,30 @@ test "what was spent between two marks is said only if both are known" {
     assert between(c, d) == " (program 9870 ms, Linux 4200 ms, 512345 page faults, 12 of them from the disk, 6744 MB read, 6744 MB of them from the disk)"
     assert between(a, d) == " (program 9870 ms, Linux 4200 ms, 512345 page faults, 12 of them from the disk)"
 }
+
+test "the waiting of the machine's tasks is the total of the line that starts with some" {
+    let b: [u8] = "some avg10=1.50 avg60=0.40 avg300=0.08 total=7654321\nfull avg10=0.00 avg60=0.00 avg300=0.00 total=99000\n"
+    assert waited_in(b) == .Some(7654)
+    assert waited_in("full avg10=0.00 avg60=0.00 avg300=0.00 total=99000\n") == .None
+    assert waited_in("some avg10=1.50 avg60=0.40 avg300=0.08\nfull avg10=0.00 total=99000\n") == .None
+    assert waited_in("some avg10=0.00 total=\n") == .None
+    assert waited_in("some total=5999") == .Some(5)
+    assert waited_in("") == .None
+}
+
+test "the machine's waiting is said only if all three of its files could be read" {
+    let c: [u8] = "some avg10=0.00 avg60=0.00 avg300=0.00 total=1000000\n"
+    let m: [u8] = "some avg10=0.00 avg60=0.00 avg300=0.00 total=2000000\nfull avg10=0.00 avg60=0.00 avg300=0.00 total=1\n"
+    let d: [u8] = "some avg10=0.00 avg60=0.00 avg300=0.00 total=3000000\nfull avg10=0.00 avg60=0.00 avg300=0.00 total=2\n"
+    let a = with_pressure(Spent { known: true }, c, m, d)
+    assert a.pressure && a.for_processor == 1000 && a.for_memory == 2000 && a.for_disk == 3000
+    assert !with_pressure(Spent { known: true }, c, "", d).pressure
+    let b = Spent { program: 50, for_processor: 1500, for_memory: 2000, for_disk: 3250, ..a }
+    assert between(a, b) == " (program 50 ms, Linux 0 ms, 0 page faults, 0 of them from the disk; on the machine some task waited 500 ms for a processor, 0 ms for memory, 250 ms for the disk)"
+    assert between(Spent { known: true }, b) == " (program 50 ms, Linux 0 ms, 0 page faults, 0 of them from the disk)"
+}
+
+test "the line about the threads that read names each of their stages" {
+    let s = Stages { waited: 1, read: 2, parsed: 3, settled: 4, sent: 5, joined: 6, named: 7 }
+    assert stages_line(s) == "blean: its threads together: 1 ms waiting for their turn, 2 ms in reads, 3 ms on the lines, 4 ms on what other blocks had to tell, 5 ms handing blocks on; one thread joined the blocks for 6 ms, one indexed the names for 7 ms\n"
+}

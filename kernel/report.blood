@@ -7,18 +7,31 @@ namespace blean.kernel
 
 // The process up to now: milliseconds in the program and in the system, its page
 // faults, and those of them that had to wait for the disk. With `io` also the bytes it
-// has read, and those of them that came from the disk.
+// has read, and those of them that came from the disk. With `pressure` also for how many
+// milliseconds some task of the machine has waited for a processor, for memory and for
+// the disk, since the machine started.
 @derive(Copy)
 pub struct Spent {
     program: u64 = 0, system: u64 = 0, faults: u64 = 0, disk: u64 = 0, known: bool = false,
     read: u64 = 0, storage: u64 = 0, io: bool = false,
+    for_processor: u64 = 0, for_memory: u64 = 0, for_disk: u64 = 0, pressure: bool = false,
+}
+
+// What the threads that read a file in parallel spent, in milliseconds, summed over
+// them: waiting for their turn, in reads, on the lines, on what had to wait for other
+// blocks, and handing blocks on. Then the one thread that joins the blocks in the order
+// of the file, and the one that indexes the names.
+@derive(Copy)
+pub struct Stages {
+    waited: u64 = 0, read: u64 = 0, parsed: u64 = 0, settled: u64 = 0, sent: u64 = 0,
+    joined: u64 = 0, named: u64 = 0,
 }
 
 // When the parts of reading a file in parallel were done, in milliseconds from the
 // start of the run: the plan of the blocks and the tables, the last block, the rows,
 // and the store.
 @derive(Copy)
-pub struct Reading { planned: u64 = 0, parsed: u64 = 0, fixed: u64 = 0, loaded: u64 = 0 }
+pub struct Reading { planned: u64 = 0, parsed: u64 = 0, fixed: u64 = 0, loaded: u64 = 0, stages: Stages = Stages {} }
 
 // The text of a small file of the system, or nothing.
 priv fn small_file(path: str) -> std.bytes.Bytes needs { std.sys.Fs } {
@@ -104,8 +117,47 @@ pub fn with_reading(move s: Spent, b: [u8]) -> Spent {
     s
 }
 
+// For how many milliseconds some task has waited, as a file in `/proc/pressure` says in
+// the line that starts with `some`: its last word is `total=` and the microseconds.
+pub fn waited_in(b: [u8]) -> Option<u64> {
+    let p: u64 = 0
+    while p < b.len() {
+        let end = std.bytes.find_byte(b, p, b.len(), 10)
+        if starts(b, p, "some ") {
+            let q = p
+            while q + 6 <= end {
+                if starts(b, q, "total=") {
+                    q += 6
+                    let n = count_at(b, mut q) ?? { return .None }
+                    return .Some(n / 1000)
+                }
+                q += 1
+            }
+            return .None
+        }
+        p = end + 1
+    }
+    .None
+}
+
+// The same with the waiting of the machine's tasks, where Linux counts it.
+pub fn with_pressure(move s: Spent, processor: [u8], memory: [u8], disk: [u8]) -> Spent {
+    if waited_in(processor) is .Some(c) {
+        if waited_in(memory) is .Some(m) {
+            if waited_in(disk) is .Some(d) {
+                s.for_processor = c
+                s.for_memory = m
+                s.for_disk = d
+                s.pressure = true
+            }
+        }
+    }
+    s
+}
+
 pub fn spent() -> Spent needs { std.sys.Fs } {
-    with_reading(spent_in(small_file("/proc/self/stat").view_of()), small_file("/proc/self/io").view_of())
+    let s = with_reading(spent_in(small_file("/proc/self/stat").view_of()), small_file("/proc/self/io").view_of())
+    with_pressure(move s, small_file("/proc/pressure/cpu").view_of(), small_file("/proc/pressure/memory").view_of(), small_file("/proc/pressure/io").view_of())
 }
 
 priv fn grown(b: u64, a: u64) -> u64 { if b > a { b - a } else { 0 } }
@@ -116,7 +168,15 @@ pub fn between(a: Spent, b: Spent) -> str {
     let read = if a.io && b.io {
         ", ${grown(b.read, a.read) / 1000000} MB read, ${grown(b.storage, a.storage) / 1000000} MB of them from the disk"
     } else { "" }
-    " (program ${grown(b.program, a.program)} ms, Linux ${grown(b.system, a.system)} ms, ${grown(b.faults, a.faults)} page faults, ${grown(b.disk, a.disk)} of them from the disk$read)"
+    let waited = if a.pressure && b.pressure {
+        "; on the machine some task waited ${grown(b.for_processor, a.for_processor)} ms for a processor, ${grown(b.for_memory, a.for_memory)} ms for memory, ${grown(b.for_disk, a.for_disk)} ms for the disk"
+    } else { "" }
+    " (program ${grown(b.program, a.program)} ms, Linux ${grown(b.system, a.system)} ms, ${grown(b.faults, a.faults)} page faults, ${grown(b.disk, a.disk)} of them from the disk$read$waited)"
+}
+
+// What the threads that read the file did, as a line.
+pub fn stages_line(s: Stages) -> str {
+    "blean: its threads together: ${s.waited} ms waiting for their turn, ${s.read} ms in reads, ${s.parsed} ms on the lines, ${s.settled} ms on what other blocks had to tell, ${s.sent} ms handing blocks on; one thread joined the blocks for ${s.joined} ms, one indexed the names for ${s.named} ms\n"
 }
 
 // The first line: the file, the workers, and the memory that the machine had free and

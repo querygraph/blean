@@ -268,10 +268,15 @@ and 0 is no cut.
 A run on a file of 64 MiB or more also writes a few lines to standard error that say
 where its time went (`report.blood`): the size of the file and the memory that was free
 at first, when the blocks were planned, the last block was read, the rows were complete
-and the workers could start, and when the work was done. For reading and for checking
-they give the time in the program and in the system, the page faults and the bytes read,
-as Linux counts them in `/proc/self/stat` and `/proc/self/io`. Where those cannot be
-read, the lines are shorter. They decide nothing. They are there because a round of the
+and the workers could start, when the first worker had no more to do, and when the work
+was done. For reading and for checking they give the time in the program and in the
+system, the page faults and the bytes read, as Linux counts them in `/proc/self/stat` and
+`/proc/self/io`, and for how long some task of the machine waited for a processor, for
+memory and for the disk, from `/proc/pressure`. One line sums what the threads that read
+the file spent on each stage: waiting for their turn, in reads, on the lines, on what
+other blocks had to tell, and handing blocks on, and says how long the thread that joins
+the blocks and the one that indexes the names were busy. Where a count cannot be read,
+the lines are shorter. They decide nothing. They are there because a round of the
 Arena is the only measurement of Mathlib on its machines, and the time alone does not
 say where it went.
 
