@@ -34,6 +34,8 @@ pub struct Outcome {
     // Those that passed. Only noted for the first part of a file.
     passed: Vec<u64> = [],
     notes: str = "",
+    // Milliseconds on one thread before the workers started, for the report.
+    ordered: u64 = 0,
 }
 
 // `reference` checks with the reference kernel alone, to compare the two.
@@ -49,7 +51,10 @@ pub struct Mode {
     all_of_start: bool = false,
 }
 
-priv const START_SHARE: u64 = 30
+// Nothing, unless `BLEAN_START` asks for it. In the Arena the two rounds with 30 took the
+// most processor time of six and 1 GB more memory: its disk delivers the file about as
+// fast as the threads read it, and memory is short there.
+priv const START_SHARE: u64 = 0
 
 // Below this size reading takes too little time to do anything else meanwhile.
 priv const START_SIZE: u64 = 67108864
@@ -420,6 +425,8 @@ priv struct Running {
     threads: Vec<std.sys.Thread<Outcome>>,
     tasks: u64,
     started: u64,
+    // Milliseconds from the call of `launch` to the start of the first worker.
+    ordered: u64,
 }
 
 // Run the chosen tasks and return the outcome of all of them. Those in `passed` have
@@ -434,9 +441,10 @@ priv fn run(move store: Store, workers: u64, mode: Mode, move chosen: Vec<u64>, 
 
 priv fn run_admitted(move store: Store, workers: u64, mode: Mode, move chosen: Vec<u64>, passed: Vec<u64>, mut notes: str) -> Outcome
     needs { std.sys.Threads } fails { Problem, std.sys.IoError } {
-    let Running { work: shared, threads, tasks, started } = launch(move store, workers, mode, move chosen, passed, mut notes)?
+    let Running { work: shared, threads, tasks, started, ordered } = launch(move store, workers, mode, move chosen, passed, mut notes)?
     shared.release()
     let all = outcome(move threads)
+    all.ordered = ordered
     if started == 0 { fail limit("thread") }
     // A worker that vanished must not look like success.
     if (!mode.reference || all.at == 18446744073709551615) && all.tasks != tasks { fail limit("worker") }
@@ -445,6 +453,7 @@ priv fn run_admitted(move store: Store, workers: u64, mode: Mode, move chosen: V
 
 priv fn launch(move ready: Store, workers: u64, mode: Mode, move chosen: Vec<u64>, passed: Vec<u64>, mut notes: str) -> Running
     needs { std.sys.Threads } fails { Problem, std.sys.IoError } {
+    let began = std.perf.now_ns()
     let tasks = if mode.reference { chosen.len() } else { ready.tasks.len() }
     let wanted = std.num.clamp(workers, 1, std.num.max(tasks, 1))
     let parts = segments(ready, wanted, mode.reference)
@@ -465,6 +474,7 @@ priv fn launch(move ready: Store, workers: u64, mode: Mode, move chosen: Vec<u64
     })
     let threads: Vec<std.sys.Thread<Outcome>> = Vec.new_linear()
     let started: u64 = 0
+    let ordered = since(began)
     for _ in 0..wanted {
         let r = std.sys.Thread.spawn(Job { work: shared.share() },
             std.sys.Thread.Options { stack_bytes: .Some(STACK) }, work)
@@ -474,7 +484,7 @@ priv fn launch(move ready: Store, workers: u64, mode: Mode, move chosen: Vec<u64
         }
     }
     notes.push("workers: $started of $wanted\n")
-    Running { work: move shared, threads: move threads, tasks, started }
+    Running { work: move shared, threads: move threads, tasks, started, ordered }
 }
 
 priv fn outcome(move threads: Vec<std.sys.Thread<Outcome>>) -> Outcome {
@@ -500,16 +510,25 @@ priv struct Early { running: Running, rows: u64, levels: u64 }
 
 // The whole file. The disk would have nothing to do while the first part is read again,
 // so one thread goes ahead from its end, `ahead`. That is 0 if there is no first part.
-priv fn read_regular(file: str, workers: u64, block: u64, ahead: u64) -> Option<Store> needs { std.sys.Fs, std.sys.Threads, std.tasks.Tasks } {
-    let read: Option<Store> = .None
-    let stop = std.sync.Atomic.new(if ahead == 0 { 1u64 } else { 0u64 })
-    scope {
-        let reader = fork { read_ahead(file, ahead, stop) }
-        read = load_blocks(file, workers, block)
-        stop.store(1, .Relaxed)
-        let _ = reader.join_ok()
+// `reading` says when its parts were done, counted from `began`. The store is there
+// before the built-in types and operations are looked for.
+priv fn read_regular(file: str, workers: u64, block: u64, ahead: u64, began: u64, mut reading: Reading) -> Option<Store>
+    needs { std.sys.Fs, std.sys.Threads, std.tasks.Tasks } {
+    let before = since(began)
+    let read: Option<Start> = .None
+    if ahead == 0 {
+        read = load_whole(file, workers, block)
+    } else {
+        let stop = std.sync.Atomic.new(0u64)
+        scope {
+            let reader = fork { read_ahead(file, ahead, stop) }
+            read = load_whole(file, workers, block)
+            stop.store(1, .Relaxed)
+            let _ = reader.join_ok()
+        }
     }
-    let s = read ?? { return .None }
+    let Start { store: s, planned, parsed, fixed, .. } = read ?? { return .None }
+    reading = Reading { planned: before + planned, parsed: before + parsed, fixed: before + fixed, loaded: since(began) }
     try { .Some(admitted(move s)?) } catch { std.sys.IoError { .. } => .None }
 }
 
@@ -519,7 +538,7 @@ priv fn block_size(mode: Mode) -> u64 { if mode.all_of_start { 5 } else { TERMS 
 priv fn begin_early(file: str, workers: u64, mode: Mode, mut end: u64) -> Option<Early>
     needs { std.sys.Fs, std.sys.Threads, std.tasks.Tasks } {
     if workers < 2 { return .None }
-    let Start { store, rows, levels, end: cut } = load_start(file, workers, block_size(mode), mode.start, if mode.all_of_start { 0 } else { START_SIZE }) ?? { return .None }
+    let Start { store, rows, levels, end: cut, .. } = load_start(file, workers, block_size(mode), mode.start, if mode.all_of_start { 0 } else { START_SIZE }) ?? { return .None }
     let notes = ""
     let r = try { launch(admitted(move store)?, workers, Mode { early: true, ..mode }, [], [], mut notes)? }
         catch { Problem { .. } => { return .None }, std.sys.IoError { .. } => { return .None } }
@@ -545,18 +564,25 @@ priv fn end_early(move e: Early, whole: Store, wait: bool, mut notes: str) -> Ve
 priv fn since(t: u64) -> u64 { (std.perf.now_ns() - t) / 1000000 }
 
 // The number of declarations, once every task has succeeded. `notes` says
-// how each phase went, also when this fails.
-pub fn check_export(file: str, workers: u64, mode: Mode, mut notes: str) -> u64
+// how each phase went, also when this fails. `report` gets a few lines about a large
+// file, see report.blood.
+pub fn check_export(file: str, workers: u64, mode: Mode, mut notes: str, mut report: str) -> u64
     needs { std.sys.Fs, std.sys.Threads, std.tasks.Tasks } fails { Problem, std.sys.IoError } {
     let left: Vec<u64> = []
     let regular = false
     let paused = false
     let t = std.perf.now_ns()
+    let began = t
+    let size = file_size(file)
+    let large = size >= START_SIZE
+    let before = if large { spent() } else { Spent {} }
+    if large && !mode.resumed { report.push(at_first(size, workers)) }
     if !mode.reference {
         let ahead: u64 = 0
         let early = begin_early(file, workers, mode, mut ahead)
         let begun = since(t)
-        let read = read_regular(file, workers, block_size(mode), ahead)
+        let reading = Reading {}
+        let read = read_regular(file, workers, block_size(mode), ahead, began, mut reading)
         let passed: Vec<u64> = []
         match move early {
             .Some(e) => {
@@ -566,6 +592,7 @@ pub fn check_export(file: str, workers: u64, mode: Mode, mut notes: str) -> u64
                     .None => { let _ = end_early(move e, Store.new(false), false, mut notes) },
                 }
                 notes.push("first part: read in $begun ms, ${passed.len()} tasks passed meanwhile, stopped and compared in ${since(u)} ms\n")
+                if large { report.push("blean: first part read after $begun ms, ${passed.len()} tasks passed meanwhile\n") }
             },
             .None => {},
         }
@@ -575,10 +602,20 @@ pub fn check_export(file: str, workers: u64, mode: Mode, mut notes: str) -> u64
         }
         let how = if regular { "in parallel" } else { "the strict way" }
         notes.push("read $how: ${since(t)} ms\n")
+        let ready = if large { spent() } else { Spent {} }
+        if large {
+            let there = if regular {
+                "read in parallel: blocks planned after ${reading.planned} ms, last block after ${reading.parsed} ms, rows after ${reading.fixed} ms, store after ${reading.loaded} ms, "
+            } else { "read the strict way: " }
+            report.push("blean: ${there}ready after ${since(began)} ms${between(before, ready)}\n")
+        }
         let total = store.decls.len()
         t = std.perf.now_ns()
         let first = run_admitted(move store, workers, mode, [], passed, mut notes)?
         notes.push("fast kernel: ${first.tasks} tasks, ${first.left.len()} left, ${since(t)} ms\n${first.notes}")
+        if large {
+            report.push("blean: work ordered in ${first.ordered} ms, ${first.tasks} tasks done after ${since(began)} ms, ${first.left.len()} left${between(ready, spent())}\n")
+        }
         if first.left.is_empty() { return total }
         left = first.left.clone()
         left.sort()
@@ -608,13 +645,15 @@ pub fn check_export(file: str, workers: u64, mode: Mode, mut notes: str) -> u64
     t = std.perf.now_ns()
     let last = run(move store, workers, Mode { reference: true, ..mode }, move left, [], mut notes)?
     notes.push("reference kernel: ${last.tasks} tasks, ${since(t)} ms\n")
+    if large { report.push("blean: reference kernel: ${last.tasks} tasks, done after ${since(began)} ms\n") }
     if last.at != 18446744073709551615 { fail problem(last.message, last.declined) }
     if paused && !whole {
         // The reference kernel cleared the suspected errors. Check every
         // task, including all those skipped, with pausing now disabled.
         if mode.resumed { fail limit("missing tasks") }
         notes.push("resuming the complete check\n")
-        return check_export(file, workers, Mode { resumed: true, ..mode }, mut notes)?
+        if large { report.push("blean: the complete check starts again\n") }
+        return check_export(file, workers, Mode { resumed: true, ..mode }, mut notes, mut report)?
     }
     total
 }

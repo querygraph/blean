@@ -236,12 +236,18 @@ divided by four times the requested worker count, rounded down and clamped to
 1–128. At eight workers, 96 tasks give runs of three and 4,096 give runs of 128.
 
 A large file can take longer to come from the disk than the threads need to read it.
-In the Arena only five of eight threads were busy on average, probably because of that. So the
-first 30% of a file of 64 MiB or more are loaded by themselves first, up to
-where a block starts, and checked while the whole file is loaded. The first part of an
-export is an export of its own. It has its own store, which is complete before any
-worker sees it, and its declarations see nothing that comes later. Once the whole file
-is there, that work stops, also in the middle of a declaration.
+For such a disk, `BLEAN_START=+30` loads the first 30% of a file of 64 MiB or more by
+themselves first, up to where a block starts, and checks them while the whole file is
+loaded. The first part of an export is an export of its own. It has its own store, which
+is complete before any worker sees it, and its declarations see nothing that comes later.
+Once the whole file is there, that work stops, also in the middle of a declaration.
+
+This is off unless it is asked for. It was on in two rounds of the Arena, and of six
+rounds those two took the most processor time on Mathlib, 52.6 and 55.0 s against 41.0 to
+47.9 s, and 1 GB more memory. The Arena's disk delivers the file about as fast as the
+threads read it, at some 2.9 GB/s by another checker's report, and only about 2 GB of its
+memory are free. On Morrobay under such conditions, with two workers, Mathlib took 53.2
+and 59.4 s with the first part and 48.0 and 49.6 s without it.
 
 What passed counts only if the whole file starts with the same graph: levels, lists,
 literals, names, terms, declarations, inductive types and tasks (`start_difference`).
@@ -256,8 +262,18 @@ Meanwhile one thread reads on from its end and drops the text, so that the disk 
 stop.
 
 `BLEAN_START=n` cuts any file in two at `n` percent, reads it in blocks of five terms
-and lets the first part finish, for tests. `BLEAN_START=+n` moves the cut in large files,
+and lets the first part finish, for tests. `BLEAN_START=+n` sets the cut in large files,
 and 0 is no cut.
+
+A run on a file of 64 MiB or more also writes a few lines to standard error that say
+where its time went (`report.blood`): the size of the file and the memory that was free
+at first, when the blocks were planned, the last block was read, the rows were complete
+and the workers could start, and when the work was done. For reading and for checking
+they give the time in the program and in the system, the page faults and the bytes read,
+as Linux counts them in `/proc/self/stat` and `/proc/self/io`. Where those cannot be
+read, the lines are shorter. They decide nothing. They are there because a round of the
+Arena is the only measurement of Mathlib on its machines, and the time alone does not
+say where it went.
 
 In the second pass, the file is read again with an index
 and the reference checks what was left, in file order. If the first pass used

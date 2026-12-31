@@ -1460,8 +1460,10 @@ pub fn load_fast(file: str, workers: u64) -> Option<Store> needs { std.sys.Fs, s
 
 // The first part of a file. That is an export of its own, in which everything has the
 // id that it has in the whole file. `finish` adds rows and levels behind these.
-// `end` is where the part ends in the file.
-pub struct Start { store: Store, rows: u64, levels: u64, end: u64 }
+// `end` is where the part ends in the file. The last three are for the report: the
+// milliseconds from the start of reading at which the plan of the blocks and the tables
+// were there, the last block was read and joined, and the rows were complete.
+pub struct Start { store: Store, rows: u64, levels: u64, end: u64, planned: u64 = 0, parsed: u64 = 0, fixed: u64 = 0 }
 
 // About `percent` of the file, up to where a block of terms starts. So its blocks are
 // those of the whole file, and lists and literals get the same ids too. None for a
@@ -1490,16 +1492,22 @@ priv fn block_start(fd: std.os.Fd, size: u64, block: u64, at: u64) -> u64 needs 
 
 // The same with `block` terms in a block. Tests use small ones.
 pub fn load_blocks(file: str, workers: u64, block: u64) -> Option<Store> needs { std.sys.Fs, std.tasks.Tasks } {
+    let Start { store, .. } = load_whole(file, workers, block) ?? { return .None }
+    .Some(store)
+}
+
+// The same, and when its parts were done.
+pub fn load_whole(file: str, workers: u64, block: u64) -> Option<Start> needs { std.sys.Fs, std.tasks.Tasks } {
     // What goes wrong here is for the strict reader to say.
     let fd = try { std.sys.Fs.open(file, .Read)? } catch { std.sys.IoError { .. } => { return .None } }
     let size = try { std.sys.Fs.size(fd)? } catch { std.sys.IoError { .. } => 0 }
     let r = if size == 0 || size > LARGEST_FILE { Option<Start>.None } else { load_open(fd, size, workers, block) }
     try { std.sys.Fs.close(move fd)? } catch { std.sys.IoError { .. } => () }
-    let Start { store, .. } = r ?? { return .None }
-    .Some(store)
+    r
 }
 
 priv fn load_open(fd: std.os.Fd, size: u64, workers: u64, block: u64) -> Option<Start> needs { std.sys.Fs, std.tasks.Tasks } {
+    let began = std.perf.now_ns()
     let terms = term_count(fd, size)
     // The line of a term has more than sixteen bytes. So no file can ask for
     // more memory than a few times its own size.
@@ -1515,6 +1523,7 @@ priv fn load_open(fd: std.os.Fd, size: u64, workers: u64, block: u64) -> Option<
     for _ in 0..plan.workers { let _ = desks.send(Desk { text: std.bytes.Bytes.new(), shapes: app_shapes(), rest: Vec.filled(std.num.min(block, terms), 0) }) }
     let joined: Option<Joined> = .None
     let named: Option<Named> = .None
+    let planned = (std.perf.now_ns() - began) / 1000000
     scope {
         let joiner = fork { join_blocks(done, more, board, size) }
         let namer = fork { index_names(more, size) }
@@ -1528,11 +1537,13 @@ priv fn load_open(fd: std.os.Fd, size: u64, workers: u64, block: u64) -> Option<
     done.release()
     more.release()
     desks.release()
+    let parsed = (std.perf.now_ns() - began) / 1000000
     let Joined { loader: l, fixes, details } = joined ?? { return .None }
     let Named { names, slots } = named ?? { return .None }
     std.tasks.par_for_chunks_mut(mut rows.slice_mut(0, terms), block, { index, mut out =>
         fix_rows(mut out, board, index * block, fixes[index])
     })
+    let fixed = (std.perf.now_ns() - began) / 1000000
     rows.truncate(terms)
     let Board { upper, .. } = move board
     upper.truncate(2 * terms)
@@ -1545,5 +1556,5 @@ priv fn load_open(fd: std.os.Fd, size: u64, workers: u64, block: u64) -> Option<
     for t in types { if store.rows[t.to_u64()].bits != 0 { return .None } }
     let levels = store.levels.len()
     try { finish(mut store)? } catch { Problem { .. } => { return .None } }
-    .Some(Start { store: move store, rows: terms, levels, end: size })
+    .Some(Start { store: move store, rows: terms, levels, end: size, planned, parsed, fixed })
 }

@@ -1,0 +1,134 @@
+namespace blean.kernel
+
+// What a run on a large file says about itself on standard error. Such a run often
+// happens on a machine that nobody can look at, and then these lines are all that tells
+// where its time went. They come from Linux's own counts of the process. Where those are
+// missing, the lines are shorter. Nothing here decides anything.
+
+// The process up to now: milliseconds in the program and in the system, its page
+// faults, and those of them that had to wait for the disk. With `io` also the bytes it
+// has read, and those of them that came from the disk.
+@derive(Copy)
+pub struct Spent {
+    program: u64 = 0, system: u64 = 0, faults: u64 = 0, disk: u64 = 0, known: bool = false,
+    read: u64 = 0, storage: u64 = 0, io: bool = false,
+}
+
+// When the parts of reading a file in parallel were done, in milliseconds from the
+// start of the run: the plan of the blocks and the tables, the last block, the rows,
+// and the store.
+@derive(Copy)
+pub struct Reading { planned: u64 = 0, parsed: u64 = 0, fixed: u64 = 0, loaded: u64 = 0 }
+
+// The text of a small file of the system, or nothing.
+priv fn small_file(path: str) -> std.bytes.Bytes needs { std.sys.Fs } {
+    let text = std.bytes.Bytes.new()
+    let fd = try { std.sys.Fs.open(path, .Read)? } catch { std.sys.IoError { .. } => { return text } }
+    loop {
+        let n = try { std.sys.Fs.read_at(fd, text.len(), 65536, mut text)? } catch { std.sys.IoError { .. } => 0 }
+        if n == 0 || text.len() > 1048576 { break }
+    }
+    try { std.sys.Fs.close(move fd)? } catch { std.sys.IoError { .. } => () }
+    text
+}
+
+// The size of a file in bytes, or 0.
+pub fn file_size(file: str) -> u64 needs { std.sys.Fs } {
+    let fd = try { std.sys.Fs.open(file, .Read)? } catch { std.sys.IoError { .. } => { return 0 } }
+    let size = try { std.sys.Fs.size(fd)? } catch { std.sys.IoError { .. } => 0 }
+    try { std.sys.Fs.close(move fd)? } catch { std.sys.IoError { .. } => () }
+    size
+}
+
+// The number whose digits start at `p`. `p` ends behind them. None if there is no digit,
+// or more than fit.
+priv fn count_at(b: [u8], mut p: u64) -> Option<u64> {
+    let n: u64 = 0
+    let from = p
+    while p < b.len() && b[p] >= 48 && b[p] <= 57 {
+        if n > 1000000000000000 { return .None }
+        n = n * 10 + (b[p] - 48).to_u64()
+        p += 1
+    }
+    if p == from { .None } else { .Some(n) }
+}
+
+// What `/proc/self/stat` says. Its second word is the program's name in brackets. That
+// name may hold blanks and brackets itself, so the words are counted from the last
+// bracket: the word behind it is the third. The page faults are the tenth word, those
+// from the disk the twelfth, and the times in the program and in the system the
+// fourteenth and fifteenth, in hundredths of a second.
+pub fn spent_in(b: [u8]) -> Spent {
+    let p = b.len()
+    while p > 0 && b[p - 1] != 41 { p -= 1 }
+    if p == 0 { return Spent {} }
+    let out = Spent {}
+    let word: u64 = 2
+    while p < b.len() && word < 15 {
+        while p < b.len() && b[p] == 32 { p += 1 }
+        word += 1
+        if word == 10 || word == 12 || word == 14 || word == 15 {
+            let n = count_at(b, mut p) ?? { return Spent {} }
+            if word == 10 { out.faults = n } else if word == 12 { out.disk = n } else if word == 14 { out.program = n * 10 } else { out.system = n * 10 }
+        }
+        while p < b.len() && b[p] != 32 { p += 1 }
+    }
+    out.known = word == 15
+    out
+}
+
+// The number that a line of `b` gives behind `key`, which is how the line starts.
+pub fn number_under(b: [u8], key: [u8]) -> Option<u64> {
+    let p: u64 = 0
+    while p < b.len() {
+        if starts(b, p, key) {
+            p += key.len()
+            while p < b.len() && b[p] == 32 { p += 1 }
+            return count_at(b, mut p)
+        }
+        while p < b.len() && b[p] != 10 { p += 1 }
+        p += 1
+    }
+    .None
+}
+
+// The same with what `/proc/self/io` says about reading, where that may be read.
+pub fn with_reading(move s: Spent, b: [u8]) -> Spent {
+    if number_under(b, "rchar:") is .Some(read) {
+        if number_under(b, "read_bytes:") is .Some(storage) {
+            s.read = read
+            s.storage = storage
+            s.io = true
+        }
+    }
+    s
+}
+
+pub fn spent() -> Spent needs { std.sys.Fs } {
+    with_reading(spent_in(small_file("/proc/self/stat").view_of()), small_file("/proc/self/io").view_of())
+}
+
+priv fn grown(b: u64, a: u64) -> u64 { if b > a { b - a } else { 0 } }
+
+// What the process spent from `a` to `b`, in brackets, or nothing if that is not known.
+pub fn between(a: Spent, b: Spent) -> str {
+    if !a.known || !b.known { return "" }
+    let read = if a.io && b.io {
+        ", ${grown(b.read, a.read) / 1000000} MB read, ${grown(b.storage, a.storage) / 1000000} MB of them from the disk"
+    } else { "" }
+    " (program ${grown(b.program, a.program)} ms, Linux ${grown(b.system, a.system)} ms, ${grown(b.faults, a.faults)} page faults, ${grown(b.disk, a.disk)} of them from the disk$read)"
+}
+
+// The first line: the file, the workers, and the memory that the machine had free and
+// had given to files before this run took any.
+pub fn at_first(size: u64, workers: u64) -> str needs { std.sys.Fs } {
+    let text = small_file("/proc/meminfo")
+    let b = text.view_of()
+    let memory = ""
+    if number_under(b, "MemFree:") is .Some(free) {
+        if number_under(b, "Cached:") is .Some(files) {
+            memory = ", at first ${free / 1024} MB free and ${files / 1024} MB with files"
+        }
+    }
+    "blean: ${size / 1000000} MB, $workers workers$memory\n"
+}

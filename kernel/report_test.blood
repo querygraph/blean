@@ -1,0 +1,51 @@
+namespace blean.kernel
+
+// What a large run says about itself, see report.blood.
+
+test "times and faults are counted from the last bracket of the program's name" {
+    let s = spent_in("4242 (a (b) c) R 1 4242 4242 34816 -1 4194304 1234 0 56 0 789 1011 0 0 20 0 9 0 100 2000 300 18446744073709551615 1 1 0\n")
+    assert s.known
+    assert s.faults == 1234
+    assert s.disk == 56
+    assert s.program == 7890
+    assert s.system == 10110
+    assert !s.io
+}
+
+test "a line that ends early, has no bracket or no number there is not known" {
+    assert !spent_in("").known
+    assert !spent_in("4242 blean R 1 4242 4242 34816 -1 4194304 1234 0 56 0 789 1011").known
+    assert !spent_in("4242 (blean) R 1 4242 4242 34816 -1 4194304 1234 0 56 0 789").known
+    assert !spent_in("4242 (blean) R 1 4242 4242 34816 -1 4194304 x 0 56 0 789 1011 0").known
+    assert !spent_in("4242 (blean) R 1 4242 4242 34816 -1 4194304 1234 0 56 0 99999999999999999999 1011 0").known
+    assert spent_in("4242 (blean) R 1 4242 4242 34816 -1 4194304 1234 0 56 0 789 1011").known
+}
+
+test "a number is read from the line that starts with its name" {
+    let b: [u8] = "MemTotal:       16000000 kB\nMemFree:         2212000 kB\nSwapCached:            7 kB\nCached:  11688000 kB\n"
+    assert number_under(b, "MemFree:") == .Some(2212000)
+    assert number_under(b, "Cached:") == .Some(11688000)
+    assert number_under(b, "MemAvailable:") == .None
+    assert number_under("Cached: kB\n", "Cached:") == .None
+    assert number_under("", "Cached:") == .None
+}
+
+test "what was read is known only with both of its numbers" {
+    let s = with_reading(Spent { known: true }, "rchar: 6744548877\nwchar: 40\nsyscr: 7000\nread_bytes: 6744551424\nwrite_bytes: 0\n")
+    assert s.io && s.read == 6744548877 && s.storage == 6744551424
+    assert !with_reading(Spent { known: true }, "rchar: 6744548877\nwchar: 40\n").io
+    assert !with_reading(Spent { known: true }, "").io
+}
+
+test "what was spent between two marks is said only if both are known" {
+    let a = Spent { program: 100, system: 20, faults: 5, disk: 1, known: true }
+    let b = Spent { program: 9970, system: 4220, faults: 512350, disk: 13, known: true }
+    assert between(a, b) == " (program 9870 ms, Linux 4200 ms, 512345 page faults, 12 of them from the disk)"
+    assert between(b, a) == " (program 0 ms, Linux 0 ms, 0 page faults, 0 of them from the disk)"
+    assert between(Spent {}, b) == ""
+    assert between(a, Spent {}) == ""
+    let c = Spent { read: 1000000, storage: 0, io: true, ..a }
+    let d = Spent { read: 6745000000, storage: 6744000000, io: true, ..b }
+    assert between(c, d) == " (program 9870 ms, Linux 4200 ms, 512345 page faults, 12 of them from the disk, 6744 MB read, 6744 MB of them from the disk)"
+    assert between(a, d) == " (program 9870 ms, Linux 4200 ms, 512345 page faults, 12 of them from the disk)"
+}

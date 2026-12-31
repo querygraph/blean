@@ -140,7 +140,10 @@ priv fn execute(r: Request) -> u8
         }
         let notes = ""
         defer { if mode.notes { std.sys.Stdio.eprintln(notes.trim()) } }
-        let total = blean.kernel.check_export(r.file, workers, mode, mut notes)?
+        // A large file says on standard error where its time went, also when it fails.
+        let report = ""
+        defer { if !report.is_empty() { std.sys.Stdio.eprintln(report.trim()) } }
+        let total = blean.kernel.check_export(r.file, workers, mode, mut notes, mut report)?
         std.sys.Stdio.write_out("checked $total declarations (Blood)\n")?
         return 0
     }
